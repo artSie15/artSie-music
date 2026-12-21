@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="artsong_secure_music_sources.xml" />
+        <exclude domain="sharedpref" path="artsong_secure_ytm_auth.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="artsong_secure_music_sources.xml" />
+        <exclude domain="sharedpref" path="artsong_secure_ytm_auth.xml" />
+    </device-transfer>
+</data-extraction-rules>

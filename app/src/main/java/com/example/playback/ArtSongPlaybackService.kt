@@ -1,0 +1,358 @@
+package com.example.playback
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.example.ArtSongApplication
+import com.example.MainActivity
+import com.example.data.remote.InnerTubeClient
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import java.io.FileNotFoundException
+import java.util.concurrent.TimeUnit
+
+@OptIn(UnstableApi::class)
+class ArtSongPlaybackService : MediaLibraryService() {
+
+    private var mediaLibrarySession: MediaLibrarySession? = null
+    private lateinit var player: ExoPlayer
+
+    companion object {
+        const val CHANNEL_ID = "artsong_playback_channel"
+        const val ROOT_ID = "artsong_root"
+        const val NODE_LOCAL = "artsong_local"
+        const val NODE_LIKED = "artsong_liked"
+        const val NODE_HIRES = "artsong_hires"
+        const val CMD_TOGGLE_BIT_PERFECT = "com.artsong.CMD_TOGGLE_BIT_PERFECT"
+        const val CMD_SET_SKIP_SILENCE = "com.artsong.CMD_SET_SKIP_SILENCE"
+        const val ARG_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): DefaultAudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(true)
+                    .setAudioProcessors(arrayOf(StudioAudioProcessor()))
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .forceEnableMediaCodecAsynchronousQueueing()
+
+        // Keep startup nearly instant (200ms) while buffering up to 3 minutes ahead so
+        // online audio keeps playing smoothly through brief network drops and CDN stalls.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 60_000,
+                /* maxBufferMs = */ 180_000,
+                /* bufferForPlaybackMs = */ 200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+            )
+            .setBackBuffer(/* backBufferDurationMs = */ 30_000, /* retainBackBufferFromKeyframe = */ true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        val appContainer = (applicationContext as? ArtSongApplication)?.container
+        val dataSourceFactory = if (appContainer != null) {
+            appContainer.streamCacheProvider.buildCacheDataSourceFactory()
+        } else {
+            val baseHttpClient = OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+
+            val streamCallFactory = Call.Factory { request ->
+                val url = request.url.toString()
+                val patchedBuilder = request.newBuilder()
+                    .header("User-Agent", InnerTubeClient.userAgentForStreamUrl(url))
+                InnerTubeClient.originForStreamUrl(url)?.let { origin ->
+                    patchedBuilder.header("Origin", origin)
+                    patchedBuilder.header("Referer", "$origin/")
+                }
+                baseHttpClient.newCall(patchedBuilder.build())
+            }
+
+            DefaultDataSource.Factory(
+                this,
+                RangeChunkingDataSource.Factory(OkHttpDataSource.Factory(streamCallFactory))
+            )
+        }
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+
+        // Retry transient network hiccups quickly; fail fast on expired/fatal HTTP statuses
+        // so PlaybackManager immediately refreshes the signed stream URL.
+        val loadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(6) {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val cause = loadErrorInfo.exception
+                if (cause is HttpDataSource.InvalidResponseCodeException) {
+                    val code = cause.responseCode
+                    if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410 || code == 416) {
+                        return C.TIME_UNSET
+                    }
+                }
+                if (cause is DataSourceException && cause.reason == DataSourceException.POSITION_OUT_OF_RANGE) {
+                    return C.TIME_UNSET
+                }
+                if (cause is ParserException || cause is FileNotFoundException) {
+                    return C.TIME_UNSET
+                }
+                return ((loadErrorInfo.errorCount - 1) * 400L).coerceAtMost(2_500L)
+            }
+        }
+
+        val baseMediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+
+        val mediaSourceFactory = object : MediaSource.Factory {
+            override fun setDrmSessionManagerProvider(
+                drmSessionManagerProvider: DrmSessionManagerProvider
+            ): MediaSource.Factory {
+                baseMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                return this
+            }
+
+            override fun setLoadErrorHandlingPolicy(
+                loadErrorHandlingPolicy: LoadErrorHandlingPolicy
+            ): MediaSource.Factory {
+                baseMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                return this
+            }
+
+            override fun getSupportedTypes(): IntArray = baseMediaSourceFactory.supportedTypes
+
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val videoUri = mediaItem.localConfiguration?.uri?.toString()
+                val companion = VideoCompanionAudioRegistry.get(videoUri)
+                    ?: return baseMediaSourceFactory.createMediaSource(mediaItem)
+                val videoSource = baseMediaSourceFactory.createMediaSource(mediaItem)
+                val audioItemBuilder = MediaItem.Builder()
+                    .setMediaId("${mediaItem.mediaId}_video_audio")
+                    .setUri(Uri.parse(companion.url))
+                companion.cacheKey?.let { audioItemBuilder.setCustomCacheKey(it) }
+                if (companion.isHls) {
+                    audioItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                }
+                val audioSource = baseMediaSourceFactory.createMediaSource(audioItemBuilder.build())
+                return MergingMediaSource(/* adjustPeriodTimeOffsets = */ true, videoSource, audioSource)
+            }
+        }
+
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
+            .build()
+
+        val sessionActivityIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+            .setSessionActivity(sessionActivityIntent)
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        return mediaLibrarySession
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = mediaLibrarySession?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        mediaLibrarySession?.run {
+            player.release()
+            release()
+            mediaLibrarySession = null
+        }
+        super.onDestroy()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "artSie Playback",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "High-fidelity playback controls and background audio service"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(CMD_TOGGLE_BIT_PERFECT, Bundle.EMPTY))
+                .add(SessionCommand(CMD_SET_SKIP_SILENCE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == CMD_SET_SKIP_SILENCE) {
+                val enabled = args.getBoolean(ARG_SKIP_SILENCE_ENABLED, false)
+                player.skipSilenceEnabled = enabled
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val rootItem = MediaItem.Builder()
+                .setMediaId(ROOT_ID)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("artSie")
+                        .setIsBrowsable(true)
+                        .setIsPlayable(false)
+                        .build()
+                )
+                .build()
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem, params))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val app = applicationContext as? ArtSongApplication
+            val items = when (parentId) {
+                ROOT_ID -> listOf(
+                    browsableNode(NODE_LOCAL, "Local Hi-Res Library"),
+                    browsableNode(NODE_HIRES, "Hi-Res Masters (24-bit+)"),
+                    browsableNode(NODE_LIKED, "Liked Music")
+                )
+                NODE_LOCAL, NODE_HIRES, NODE_LIKED -> {
+                    val snapshot = app?.container?.playbackManager?.librarySnapshot?.value.orEmpty()
+                    val filtered = when (parentId) {
+                        NODE_HIRES -> snapshot.filter { it.isHiRes }
+                        NODE_LIKED -> snapshot.filter { it.isLiked }
+                        else -> snapshot
+                    }
+                    filtered.take(50).map { track ->
+                        MediaItem.Builder()
+                            .setMediaId(track.id)
+                            .setUri(track.uri)
+                            .setMediaMetadata(
+                                MediaMetadata.Builder()
+                                    .setTitle(track.title)
+                                    .setArtist(track.artist)
+                                    .setAlbumTitle(track.album)
+                                    .setIsBrowsable(false)
+                                    .setIsPlayable(true)
+                                    .build()
+                            )
+                            .build()
+                    }
+                }
+                else -> emptyList()
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+        }
+
+        private fun browsableNode(id: String, title: String): MediaItem {
+            return MediaItem.Builder()
+                .setMediaId(id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setIsBrowsable(true)
+                        .setIsPlayable(false)
+                        .build()
+                )
+                .build()
+        }
+    }
+}

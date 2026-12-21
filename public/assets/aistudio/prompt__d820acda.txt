@@ -1,0 +1,30 @@
+Modify the Home tab of my music player app called "artSong".
+
+Currently the Home tab only has Online Music).
+
+I want to combine Online Music and this other online music into **one single Home tab** (no separate sub-tabs).
+
+Known unofficial endpoints:
+- Search tracks: GET https://search-api.monochrome.st/default/search/tracks?q={query}&limit=20
+- Stream a track: https://tracks.monochrome.st/track/{id}
+
+### What I want in the Home tab:
+
+1. One single search bar at the top
+2. Source selector (chips or segmented control) with three options:
+   - Both (default)
+   - Y Music
+   - M Music
+3. When "Both" is selected → search both sources and merge the results
+4. Each song should show a small badge indicating the source (Y or M)
+5. Keep all existing Online Y Music features (Quick Picks, Charts, Downloads, Radio, etc.)
+6. When a M Music track is played, try to stream it using the endpoints above
+7. the bottom mini-player working for both sources
+8. Handle errors gracefully (show message if a Monochrome track cannot be streamed)
+
+Please make the combined Online tab feel clean, modern, and native to the existing design of artSong.
+
+upgrade the floating liquid glass music mini player bar, frosted translucent glass with realistic refraction and soft blur, rounded pill shape, soft white specular highlight along the top edge, subtle light refraction and chromatic aberration, clean Apple-style Liquid Glass material, soft lighting, high detail, photorealistic UI element, isolated on transparent background,
+allow to seetru all tab content behind the mini player , slightly liquid refraction, wavy distortion under the glass, 
+
+update the now playing layout to much the photo reference,

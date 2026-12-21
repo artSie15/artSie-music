@@ -1,0 +1,300 @@
+package com.example.data.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ThemeMode(val label: String, val isLight: Boolean) {
+    LIGHT("Light", isLight = true),
+    ROSE("Rose", isLight = true),
+    SUNSET_UI("Sunset UI", isLight = true),
+    MIDNIGHT("Midnight", isLight = false),
+    DEEP_SPACE("Deep Space", isLight = false),
+    AURORA("Aurora", isLight = false),
+    CUSTOM("Custom", isLight = false)
+}
+
+@Serializable
+enum class LibraryFastScrollMode(val label: String) {
+    ALPHABET("Alphabet (A-Z)"),
+    SCROLL_BAR("Scroll bar")
+}
+
+@Serializable
+enum class HomeMusicSource(val label: String) {
+    BOTH("Both"),
+    Y_MUSIC("Y Music"),
+    OPEN_MUSIC("Open")
+}
+
+@Serializable
+enum class NowPlayingSkin(val label: String) {
+    DEFAULT("Default"),
+    VINYL("Vinyl"),
+    POSTER("Poster")
+}
+
+@Serializable
+enum class VinylFinish(val label: String) {
+    SHIMMER("Shimmer"),
+    METALLIC("Metallic"),
+    GLITTER("Glitter"),
+    PICTURE_DISC("Picture disc"),
+    PINWHEEL("Pinwheel"),
+    TRI_COLOR("Tri-Color"),
+    CLASSIC_BLACK("Classic Wax"),
+    AMBER_TRANSLUCENT("Amber Smoke"),
+    BRUSHED_GOLD("Gold Master"),
+    COBALT_CLEAR("Cobalt Ice");
+
+    companion object {
+        val featuredEntries: List<VinylFinish> = listOf(
+            SHIMMER,
+            METALLIC,
+            GLITTER,
+            PICTURE_DISC,
+            PINWHEEL,
+            TRI_COLOR
+        )
+    }
+}
+
+@Serializable
+enum class KeepScreenOnMode(val label: String) {
+    OFF("Off"),
+    NOW_PLAYING("Now Playing"),
+    ALWAYS("Always")
+}
+
+@Serializable
+enum class AutoplayMode(val label: String) {
+    OFF("Off"),
+    FAMILIAR("Familiar"),
+    DISCOVERY("Discovery")
+}
+
+@Serializable
+enum class LyricsAnimationStyle(val label: String) {
+    KARAOKE_GLOW("Karaoke Glow"),
+    SPRING_SLIDE("Spring Slide"),
+    TYPEWRITER_FADE("Editorial Fade"),
+    MINIMAL_FOCUS("Minimal Focus")
+}
+
+@Serializable
+enum class DownloadLocationMode(val label: String) {
+    PUBLIC_MUSIC_ARTSONG("Public Music/artSie"),
+    CUSTOM_SAF("Custom SAF Folder"),
+    PRIVATE_HIDDEN("Private Offline Package")
+}
+
+@Serializable
+enum class ReplayGainMode(val label: String) {
+    OFF("Off"),
+    TRACK("Track"),
+    ALBUM("Album"),
+    SMART("Smart")
+}
+
+@Serializable
+enum class EqualizerPreset(val label: String, val gainsDb: List<Float>) {
+    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    BASS_BOOST("Bass Boost", listOf(6.0f, 5.5f, 4.0f, 2.0f, 0.5f, 0f, 0f, 0f, 0.5f, 1.0f)),
+    VOCAL("Vocal", listOf(-2.0f, -1.5f, -0.5f, 1.0f, 3.0f, 4.0f, 3.0f, 1.5f, 0f, -1.0f)),
+    ROCK("Rock", listOf(4.5f, 3.5f, 2.0f, 0.5f, -1.5f, -1.0f, 1.5f, 3.0f, 4.0f, 4.5f)),
+    ELECTRONIC("Electronic", listOf(5.0f, 4.5f, 2.0f, 0f, -1.5f, 1.0f, 0.5f, 2.5f, 4.0f, 4.5f)),
+    ACOUSTIC("Acoustic", listOf(3.0f, 2.5f, 1.5f, 0.5f, 1.0f, 1.5f, 2.5f, 3.0f, 2.5f, 1.5f)),
+    CLASSICAL("Classical", listOf(3.5f, 3.0f, 2.0f, 1.0f, -0.5f, -0.5f, 0f, 1.5f, 2.5f, 3.5f)),
+    JAZZ("Jazz", listOf(3.0f, 2.0f, 1.0f, 1.5f, -1.0f, -1.0f, 0f, 1.5f, 2.5f, 3.0f)),
+    POP("Pop", listOf(-1.0f, 1.0f, 3.0f, 4.0f, 3.0f, 0.5f, -1.0f, -1.0f, 1.0f, 2.0f)),
+    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f));
+
+    companion object {
+        val selectablePresets: List<EqualizerPreset> = listOf(
+            FLAT,
+            BASS_BOOST,
+            VOCAL,
+            ROCK,
+            ELECTRONIC,
+            ACOUSTIC,
+            CLASSICAL,
+            JAZZ,
+            POP
+        )
+        val bandLabels: List<String> = listOf(
+            "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz",
+            "1k Hz", "2k Hz", "4k Hz", "8k Hz", "16k Hz"
+        )
+        val bandFrequenciesHz: FloatArray = floatArrayOf(
+            31f, 62f, 125f, 250f, 500f,
+            1000f, 2000f, 4000f, 8000f, 16000f
+        )
+        val speedPresets: List<Float> = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+    }
+}
+
+@Serializable
+data class UserPreferences(
+    val themeMode: ThemeMode = ThemeMode.DEEP_SPACE,
+    val customTextColorArgb: Long = 0xFFF1F5FBL,
+    val customAccentColorArgb: Long = 0xFF8B93FFL,
+    val customTealColorArgb: Long = 0xFF3FDCA8L,
+    val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.VINYL,
+    val vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
+    val spinCoverArt: Boolean = true,
+    val vinylCoverDynamicBlur: Boolean = true,
+    val vinylLandscapeFullDisc: Boolean = true,
+    val dynamicCoverColorBgEnabled: Boolean = true,
+    val nowPlayingBgBlurEnabled: Boolean = true,
+    val nowPlayingBgBlurDp: Float = 14f,
+    val wallpaperEnabled: Boolean = true,
+    val customWallpaperPath: String? = null,
+    val wallpaperBlurDp: Float = 0f,
+    val wallpaperDimAlpha: Float = 0.35f,
+    val voiceButtonEnabled: Boolean = true,
+    val voiceSpokenFeedbackEnabled: Boolean = true,
+    val keepScreenOnMode: KeepScreenOnMode = KeepScreenOnMode.NOW_PLAYING,
+    val disableBlendEffects: Boolean = false,
+    val liquidGlassEnabled: Boolean = true,
+    val reduceDynamicBlur: Boolean = false,
+    val reduceAnimation: Boolean = false,
+    val preferMusicOnly: Boolean = true,
+    val bitPerfectMode: Boolean = true,
+    val directUsbDacEnabled: Boolean = true,
+    val leadInSilenceMs: Int = 120,
+    val safeVolumeCapPercent: Int = 100,
+    val hardwareVolumeControl: Boolean = true,
+    val seamlessQualityUpgrade: Boolean = true,
+    val losslessLookAheadCount: Int = 3,
+    val pauseOnHeadphoneUnplug: Boolean = true,
+    val pauseOnPhoneCall: Boolean = true,
+    val autoplayMode: AutoplayMode = AutoplayMode.FAMILIAR,
+    val playKeepsShuffle: Boolean = true,
+    val eqPreset: EqualizerPreset = EqualizerPreset.FLAT,
+    val eqBandGainsDb: List<Float> = List(10) { 0f },
+    val stereoBalance: Float = 0f,
+    val spatialAudioEnabled: Boolean = false,
+    val toneBassDb: Float = 0f,
+    val toneMidDb: Float = 0f,
+    val toneTrebleDb: Float = 0f,
+    val crossfadeSeconds: Int = 3,
+    val fadeOnPlayPauseSkipMs: Int = 180,
+    val skipSilenceEnabled: Boolean = false,
+    val loudnessNormalizationEnabled: Boolean = false,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
+    val continueToNextAlbum: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val sleepTimerFadeOutEnabled: Boolean = true,
+    val autoRomanizeLyrics: Boolean = true,
+    val lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
+    val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.PUBLIC_MUSIC_ARTSONG,
+    val downloadCustomSafUri: String? = null,
+    val downloadFolderTemplate: String = "{album_artist}/{album}",
+    val downloadFilenameTemplate: String = "{track_num} - {title}",
+    val downloadPerPlaylistFolder: Boolean = true,
+    val tagAlbumArtistOnDownload: Boolean = true,
+    val libraryFastScrollMode: LibraryFastScrollMode = LibraryFastScrollMode.ALPHABET,
+    val filterNonMusicAudio: Boolean = true,
+    val skipNomediaFolders: Boolean = true,
+    val ignoreShortAudioSeconds: Int = 15,
+    val songCacheLimitMb: Int = 512,
+    val showCachedSongsFolder: Boolean = false,
+    val activeProfileName: String = "Primary Listener"
+) {
+    val normalizedEqBands: List<Float>
+        get() = if (eqBandGainsDb.size == 10) {
+            eqBandGainsDb.map { it.coerceIn(-12f, 12f) }
+        } else {
+            List(10) { idx -> eqBandGainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
+        }
+
+    val hasActiveStudioDsp: Boolean
+        get() = normalizedEqBands.any { kotlin.math.abs(it) > 0.05f } ||
+            kotlin.math.abs(toneBassDb) > 0.05f ||
+            kotlin.math.abs(toneMidDb) > 0.05f ||
+            kotlin.math.abs(toneTrebleDb) > 0.05f ||
+            kotlin.math.abs(stereoBalance) > 0.01f ||
+            spatialAudioEnabled ||
+            loudnessNormalizationEnabled ||
+            replayGainMode != ReplayGainMode.OFF
+}
+
+@Serializable
+enum class QualityBadge(val label: String) {
+    BIT_PERFECT("Bit-Perfect"),
+    ORIGINAL_QUALITY("Original Quality"),
+    LOSSLESS_UPGRADED("Seamless FLAC"),
+    ADAPTIVE_MIX("Adaptive Mix")
+}
+
+@Serializable
+data class PipelineStage(
+    val stageName: String,
+    val detail: String,
+    val spec: String,
+    val isBypassed: Boolean = false
+)
+
+@Serializable
+data class LookAheadEntry(
+    val trackId: String,
+    val title: String,
+    val formatBadge: String,
+    val isCached: Boolean,
+    val upgradedFromLossy: Boolean = false
+)
+
+@Serializable
+data class AudioPipelineState(
+    val sourceStage: PipelineStage = PipelineStage("Source", "Idle", "—"),
+    val decoderStage: PipelineStage = PipelineStage("Decoder", "Standby", "PCM Float"),
+    val dspStage: PipelineStage = PipelineStage("DSP", "Bit-Perfect Bypass", "0 dB Gain", isBypassed = true),
+    val outputStage: PipelineStage = PipelineStage("Output", "Device Speaker", "24b/48kHz"),
+    val badge: QualityBadge = QualityBadge.ORIGINAL_QUALITY,
+    val fidelityScore: Int = 92,
+    val usbDacConnected: Boolean = false,
+    val usbDacName: String? = null,
+    val activeSampleRateHz: Int = 48000,
+    val activeBitDepth: Int = 24,
+    val leadInActive: Boolean = false,
+    val lookAheadQueue: List<LookAheadEntry> = emptyList()
+)
+
+@Serializable
+data class LyricWord(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+@Serializable
+data class LyricLine(
+    val timestampMs: Long,
+    val text: String,
+    val romanizedText: String? = null,
+    val words: List<LyricWord> = emptyList()
+)
+
+@Serializable
+data class LyricsDocument(
+    val trackId: String,
+    val provider: String,
+    val isSynced: Boolean,
+    val offsetMs: Long = 0L,
+    val estimatedBpm: Int = 104,
+    val beatOffsetMs: Long = 0L,
+    val hasRealLyrics: Boolean = true,
+    val isOnlineSource: Boolean = false,
+    val onlineLyricsRemoved: Boolean = false,
+    val lines: List<LyricLine> = emptyList()
+)
+
+@Serializable
+data class PartySessionState(
+    val roomCode: String = "",
+    val hostName: String = "Local Host",
+    val isHost: Boolean = false,
+    val isActive: Boolean = false,
+    val connectedPeers: List<String> = emptyList(),
+    val statusNote: String = "Ready to start or join a manual queue session",
+    val lastError: String? = null
+)

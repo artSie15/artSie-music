@@ -1,0 +1,1040 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.model.EqualizerPreset
+import com.example.data.model.ReplayGainMode
+import com.example.data.model.UserPreferences
+import com.example.ui.components.LiquidGlassCard
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Thick Material 3 expressive bar slider with vertical indicator thumb, gap split,
+ * and trailing end-dot matching the EQ Studio and Playback controls design.
+ */
+@Composable
+fun StudioBarSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+    trackHeight: Dp = 16.dp,
+    thumbHeight: Dp = 26.dp,
+    contentDescriptionLabel: String? = null
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val onValueChangeState by rememberUpdatedState(onValueChange)
+    val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .alpha(if (enabled) 1f else 0.42f)
+            .semantics {
+                if (contentDescriptionLabel != null) {
+                    contentDescription = contentDescriptionLabel
+                }
+                progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange)
+                setProgress { target ->
+                    if (!enabled) return@setProgress false
+                    onValueChangeState(target.coerceIn(valueRange.start, valueRange.endInclusive))
+                    true
+                }
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    onValueChangeState(valueRange.start + f * rangeSpan)
+                }
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (change.position.x / w).coerceIn(0f, 1f)
+                    onValueChangeState(valueRange.start + f * rangeSpan)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(thumbHeight)
+        ) {
+            val w = size.width
+            val h = size.height
+            val centerY = h / 2f
+            val trkH = trackHeight.toPx().coerceAtMost(h)
+            val trkTop = centerY - trkH / 2f
+            val cornerR = CornerRadius(trkH / 2f, trkH / 2f)
+            val smallCornerR = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            val thumbW = 4.dp.toPx()
+            val gap = 5.5.dp.toPx()
+            val usableW = (w - thumbW).coerceAtLeast(1f)
+            val thumbCenterX = (thumbW / 2f) + fraction * usableW
+
+            // Active left bar
+            val activeEnd = (thumbCenterX - thumbW / 2f - gap).coerceAtLeast(0f)
+            if (activeEnd > 2f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(0f, trkTop),
+                    size = Size(activeEnd, trkH),
+                    cornerRadius = cornerR
+                )
+            }
+
+            // Inactive right bar
+            val inactiveStart = (thumbCenterX + thumbW / 2f + gap).coerceAtMost(w)
+            val inactiveW = (w - inactiveStart).coerceAtLeast(0f)
+            if (inactiveW > 2f) {
+                drawRoundRect(
+                    color = inactiveColor,
+                    topLeft = Offset(inactiveStart, trkTop),
+                    size = Size(inactiveW, trkH),
+                    cornerRadius = cornerR
+                )
+                // Subtle dot indicator near right end
+                val dotR = 2.dp.toPx()
+                val dotX = (w - trkH / 2f).coerceAtLeast(inactiveStart + dotR)
+                if (dotX < w - dotR && inactiveW > trkH) {
+                    drawCircle(
+                        color = activeColor.copy(alpha = 0.85f),
+                        radius = dotR,
+                        center = Offset(dotX, centerY)
+                    )
+                }
+            }
+
+            // Crisp vertical indicator thumb
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(thumbCenterX - thumbW / 2f, 0f),
+                size = Size(thumbW, h),
+                cornerRadius = smallCornerR
+            )
+        }
+    }
+}
+
+@Composable
+fun EqualizerAndSpatialSection(
+    prefs: UserPreferences,
+    onOpenEqStudio: () -> Unit,
+    onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val sectionTitle = stringResource(R.string.eq_section_title)
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings_eq_spatial_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Section Header
+            Text(
+                text = sectionTitle,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    letterSpacing = 1.0.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // Clickable EQ Summary Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenEqStudio)
+                    .padding(vertical = 10.dp, horizontal = 2.dp)
+                    .testTag("eq_summary_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.GraphicEq,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = stringResource(R.string.eq_row_title),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = prefs.eqPreset.label,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = activeColor
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = stringResource(R.string.eq_modal_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // Spatial Audio toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdatePrefs { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) } }
+                    .padding(vertical = 2.dp)
+                    .testTag("spatial_audio_row"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.spatial_audio_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                    )
+                    Text(
+                        text = stringResource(R.string.spatial_audio_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = prefs.spatialAudioEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdatePrefs { it.copy(spatialAudioEnabled = enabled) }
+                    },
+                    modifier = Modifier.testTag("spatial_audio_switch")
+                )
+            }
+
+            // 3-band Quick Tone Sliders: Bass / Mid / Treble
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                QuickToneSliderColumn(
+                    label = stringResource(R.string.tone_bass),
+                    valueDb = prefs.toneBassDb,
+                    onValueChange = { v -> onUpdatePrefs { it.copy(toneBassDb = snapHalfDb(v)) } },
+                    testTag = "tone_bass_slider",
+                    modifier = Modifier.weight(1f)
+                )
+                QuickToneSliderColumn(
+                    label = stringResource(R.string.tone_mid),
+                    valueDb = prefs.toneMidDb,
+                    onValueChange = { v -> onUpdatePrefs { it.copy(toneMidDb = snapHalfDb(v)) } },
+                    testTag = "tone_mid_slider",
+                    modifier = Modifier.weight(1f)
+                )
+                QuickToneSliderColumn(
+                    label = stringResource(R.string.tone_treble),
+                    valueDb = prefs.toneTrebleDb,
+                    onValueChange = { v -> onUpdatePrefs { it.copy(toneTrebleDb = snapHalfDb(v)) } },
+                    testTag = "tone_treble_slider",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToneSliderColumn(
+    label: String,
+    valueDb: Float,
+    onValueChange: (Float) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        StudioBarSlider(
+            value = valueDb.coerceIn(-12f, 12f),
+            onValueChange = onValueChange,
+            valueRange = -12f..12f,
+            trackHeight = 14.dp,
+            thumbHeight = 24.dp,
+            contentDescriptionLabel = "$label ${formatDbPlain(valueDb)}",
+            modifier = Modifier.testTag(testTag)
+        )
+        Text(
+            text = formatDbPlain(valueDb),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+fun PlaybackSettingsSection(
+    prefs: UserPreferences,
+    sleepTimerRemainingMs: Long?,
+    onOpenSleepTimer: () -> Unit,
+    onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val surfacePillColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, outlineColor),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings_playback_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.playback_section_title),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    letterSpacing = 1.0.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Crossfade
+            Column {
+                Text(
+                    text = stringResource(R.string.playback_crossfade_label, prefs.crossfadeSeconds),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                )
+                StudioBarSlider(
+                    value = prefs.crossfadeSeconds.toFloat(),
+                    onValueChange = { v ->
+                        onUpdatePrefs { it.copy(crossfadeSeconds = v.roundToInt().coerceIn(0, 12)) }
+                    },
+                    valueRange = 0f..12f,
+                    trackHeight = 14.dp,
+                    thumbHeight = 24.dp,
+                    contentDescriptionLabel = "Crossfade ${prefs.crossfadeSeconds} seconds",
+                    modifier = Modifier.testTag("playback_crossfade_slider")
+                )
+            }
+
+            // Fade on play / pause / skip
+            Column {
+                Text(
+                    text = stringResource(R.string.playback_fade_label, prefs.fadeOnPlayPauseSkipMs),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                )
+                StudioBarSlider(
+                    value = prefs.fadeOnPlayPauseSkipMs.toFloat(),
+                    onValueChange = { v ->
+                        val snapped = ((v / 20f).roundToInt() * 20).coerceIn(0, 1000)
+                        onUpdatePrefs { it.copy(fadeOnPlayPauseSkipMs = snapped) }
+                    },
+                    valueRange = 0f..1000f,
+                    trackHeight = 14.dp,
+                    thumbHeight = 24.dp,
+                    contentDescriptionLabel = "Fade on play pause skip ${prefs.fadeOnPlayPauseSkipMs} milliseconds",
+                    modifier = Modifier.testTag("playback_fade_slider")
+                )
+            }
+
+            // Skip silence
+            CompactSettingsToggleRow(
+                title = stringResource(R.string.playback_skip_silence),
+                checked = prefs.skipSilenceEnabled,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(skipSilenceEnabled = v) } },
+                testTag = "playback_skip_silence_switch"
+            )
+
+            // Loudness normalization
+            CompactSettingsToggleRow(
+                title = stringResource(R.string.playback_loudness_norm),
+                checked = prefs.loudnessNormalizationEnabled,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(loudnessNormalizationEnabled = v) } },
+                testTag = "playback_loudness_norm_switch"
+            )
+
+            // ReplayGain 4-way pill segmented control
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.playback_replay_gain),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReplayGainMode.entries.forEach { mode ->
+                        val selected = prefs.replayGainMode == mode
+                        Surface(
+                            color = if (selected) activeColor else surfacePillColor,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            shape = CircleShape,
+                            border = if (selected) null else BorderStroke(1.dp, outlineColor),
+                            onClick = { onUpdatePrefs { it.copy(replayGainMode = mode) } },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("replay_gain_${mode.name.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Play resets shuffle (linked to !playKeepsShuffle)
+            CompactSettingsToggleRow(
+                title = stringResource(R.string.playback_play_resets_shuffle),
+                checked = !prefs.playKeepsShuffle,
+                onCheckedChange = { reset -> onUpdatePrefs { it.copy(playKeepsShuffle = !reset) } },
+                testTag = "playback_play_resets_shuffle_switch"
+            )
+
+            // Continue to next album
+            CompactSettingsToggleRow(
+                title = stringResource(R.string.playback_continue_next_album),
+                checked = prefs.continueToNextAlbum,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(continueToNextAlbum = v) } },
+                testTag = "playback_continue_next_album_switch"
+            )
+
+            // Speed pills row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.playback_speed),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EqualizerPreset.speedPresets.forEach { spd ->
+                        val selected = abs(prefs.playbackSpeed - spd) < 0.02f
+                        val label = if (spd == 1.0f || spd == 1.5f) {
+                            String.format(Locale.US, "%.1fx", spd)
+                        } else {
+                            String.format(Locale.US, "%.2fx", spd)
+                        }
+                        Surface(
+                            color = if (selected) activeColor else surfacePillColor,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            shape = CircleShape,
+                            border = if (selected) null else BorderStroke(1.dp, outlineColor),
+                            onClick = { onUpdatePrefs { it.copy(playbackSpeed = spd) } },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("playback_speed_${label.replace(".", "_")}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sleep timer row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.playback_sleep_timer),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                )
+                val timerActive = sleepTimerRemainingMs != null && sleepTimerRemainingMs > 0L
+                val timerLabel = if (timerActive) {
+                    formatSleepRemaining(sleepTimerRemainingMs!!)
+                } else {
+                    stringResource(R.string.playback_sleep_timer_off_set)
+                }
+                Surface(
+                    color = if (timerActive) activeColor else surfacePillColor,
+                    contentColor = if (timerActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    shape = CircleShape,
+                    border = if (timerActive) null else BorderStroke(1.dp, outlineColor),
+                    onClick = onOpenSleepTimer,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("playback_sleep_timer_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        if (timerActive) {
+                            Icon(
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = timerLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium)
+                        )
+                    }
+                }
+            }
+
+            // Fade out before pausing toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onUpdatePrefs { it.copy(sleepTimerFadeOutEnabled = !it.sleepTimerFadeOutEnabled) }
+                    }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.playback_sleep_timer_fade_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                    )
+                    Text(
+                        text = stringResource(R.string.playback_sleep_timer_fade_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = prefs.sleepTimerFadeOutEnabled,
+                    onCheckedChange = { v ->
+                        onUpdatePrefs { it.copy(sleepTimerFadeOutEnabled = v) }
+                    },
+                    modifier = Modifier.testTag("playback_sleep_timer_fade_switch")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSettingsToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+/**
+ * Full 10-band ISO Studio Equalizer modal dialog with preset chips, reset, and Stereo L/R Balance.
+ */
+@Composable
+fun EqualizerStudioDialog(
+    prefs: UserPreferences,
+    onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+    val bands = prefs.normalizedEqBands
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        LiquidGlassCard(
+            cornerRadius = 28.dp,
+            shadowElevation = 24.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 560.dp)
+                .heightIn(max = 760.dp)
+                .testTag("equalizer_studio_dialog")
+        ) {
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.eq_modal_title),
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = stringResource(R.string.eq_modal_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("eq_modal_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_close_equalizer)
+                        )
+                    }
+                }
+
+                // Preset Chips Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EqualizerPreset.selectablePresets.forEach { preset ->
+                        val selected = prefs.eqPreset == preset
+                        Surface(
+                            color = if (selected) activeColor else Color.Transparent,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            shape = CircleShape,
+                            border = if (selected) null else BorderStroke(1.dp, outlineColor),
+                            onClick = {
+                                onUpdatePrefs {
+                                    it.copy(
+                                        eqPreset = preset,
+                                        eqBandGainsDb = preset.gainsDb.toList()
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("eq_preset_${preset.name.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                // Multi-band EQ Header + Reset
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.eq_multiband_header,
+                            prefs.eqPreset.label.uppercase(Locale.US)
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            letterSpacing = 1.0.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onUpdatePrefs {
+                                it.copy(
+                                    eqPreset = EqualizerPreset.FLAT,
+                                    eqBandGainsDb = EqualizerPreset.FLAT.gainsDb.toList()
+                                )
+                            }
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, outlineColor),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("eq_reset_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.eq_reset),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+
+                // 10 ISO Bands
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    EqualizerPreset.bandLabels.forEachIndexed { idx, freqLabel ->
+                        val gain = bands.getOrElse(idx) { 0f }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = freqLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.width(52.dp),
+                                maxLines = 1
+                            )
+                            StudioBarSlider(
+                                value = gain,
+                                onValueChange = { next ->
+                                    val snapped = snapHalfDb(next)
+                                    val updated = bands.toMutableList().apply { set(idx, snapped) }
+                                    onUpdatePrefs {
+                                        it.copy(
+                                            eqPreset = EqualizerPreset.CUSTOM,
+                                            eqBandGainsDb = updated
+                                        )
+                                    }
+                                },
+                                valueRange = -12f..12f,
+                                trackHeight = 14.dp,
+                                thumbHeight = 24.dp,
+                                contentDescriptionLabel = "$freqLabel ${formatDbSigned(gain)}",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("eq_band_slider_$idx")
+                            )
+                            Text(
+                                text = formatDbSigned(gain),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = activeColor,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(58.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = outlineColor
+                )
+
+                // Stereo L/R Balance Header + Center button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.eq_balance_header),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            letterSpacing = 1.0.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { onUpdatePrefs { it.copy(stereoBalance = 0f) } },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, outlineColor),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("eq_balance_center_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.eq_balance_center),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+
+                val bal = prefs.stereoBalance.coerceIn(-1f, 1f)
+                val balanceText = when {
+                    abs(bal) < 0.02f -> stringResource(R.string.eq_balance_centered)
+                    bal < 0f -> stringResource(R.string.eq_balance_left, (abs(bal) * 100f).roundToInt())
+                    else -> stringResource(R.string.eq_balance_right, (bal * 100f).roundToInt())
+                }
+                Text(
+                    text = balanceText,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                StudioBarSlider(
+                    value = bal,
+                    onValueChange = { next ->
+                        val snapped = if (abs(next) < 0.04f) 0f else (next * 20f).roundToInt() / 20f
+                        onUpdatePrefs { it.copy(stereoBalance = snapped.coerceIn(-1f, 1f)) }
+                    },
+                    valueRange = -1f..1f,
+                    trackHeight = 14.dp,
+                    thumbHeight = 24.dp,
+                    contentDescriptionLabel = "Stereo Balance $balanceText",
+                    modifier = Modifier.testTag("eq_stereo_balance_slider")
+                )
+            }
+            }
+        }
+    }
+}
+
+@Composable
+fun SleepTimerDialog(
+    sleepTimerRemainingMs: Long?,
+    onSelectMinutes: (Int?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val presets = listOf(null, 5, 10, 15, 30, 45, 60, 90)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(stringResource(R.string.playback_sleep_timer_dialog_title))
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sleep_timer_dialog")
+            ) {
+                if (sleepTimerRemainingMs != null && sleepTimerRemainingMs > 0L) {
+                    Text(
+                        text = "Active: ${formatSleepRemaining(sleepTimerRemainingMs)} remaining",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                presets.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { mins ->
+                            val isOffOption = mins == null
+                            val isSelected = isOffOption && (sleepTimerRemainingMs == null || sleepTimerRemainingMs <= 0L)
+                            OutlinedButton(
+                                onClick = {
+                                    onSelectMinutes(mins)
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = if (isSelected) {
+                                    ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    )
+                                } else {
+                                    ButtonDefaults.outlinedButtonColors()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("sleep_timer_option_${mins ?: "off"}")
+                            ) {
+                                Text(
+                                    text = if (mins == null) {
+                                        stringResource(R.string.playback_sleep_timer_off)
+                                    } else {
+                                        stringResource(R.string.playback_sleep_timer_minutes, mins)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.color_picker_cancel))
+            }
+        }
+    )
+}
+
+private fun snapHalfDb(value: Float): Float {
+    val snapped = ((value * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+    return if (abs(snapped) < 0.01f) 0f else snapped
+}
+
+private fun formatDbSigned(value: Float): String {
+    val safe = if (abs(value) < 0.05f) 0f else value
+    return if (safe >= 0f) {
+        String.format(Locale.US, "+%.1f dB", safe)
+    } else {
+        String.format(Locale.US, "%.1f dB", safe)
+    }
+}
+
+private fun formatDbPlain(value: Float): String {
+    val safe = if (abs(value) < 0.05f) 0f else value
+    return String.format(Locale.US, "%.1f dB", safe)
+}
+
+private fun formatSleepRemaining(remainingMs: Long): String {
+    val totalSec = (remainingMs / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}

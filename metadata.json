@@ -1,0 +1,6 @@
+{
+  "name": "artSie",
+  "description": "High-fidelity local and streaming Android music player with audiophile bit-perfect pipeline, Vinyl and Poster skins, synced lyrics with auto-romanization, and template-based downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
