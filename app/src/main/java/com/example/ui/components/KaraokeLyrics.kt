@@ -263,13 +263,13 @@ private fun staggeredWordProgressLinear(
 
 private data class WordExitTransform(
     val translationYPx: Float,
-    val scale: Float,
-    val alpha: Float
+    val scale: Float
 )
 
 /**
- * 3-phase per-word exit transform for local word progress [localT] in [0f, 1f]:
- * 1) slide upward smoothly, 2) zoom in cleanly, 3) fade out smoothly.
+ * Staggered per-word exit motion for local word progress [localT] in [0f, 1f]:
+ * 1) slide upward smoothly, 2) zoom in cleanly.
+ * Fading is applied at the line level so the entire line dissolves smoothly together.
  */
 private fun computeWordExitTransform(
     localT: Float,
@@ -287,11 +287,7 @@ private fun computeWordExitTransform(
     val zoomP = FLUID_EXIT_EASE.transform(((t - 0.20f) / 0.56f).coerceIn(0f, 1f))
     val scale = 1f + maxZoomDelta * zoomP
 
-    // Phase 3: Fade smoothly (holds crisp through slide-up, dissolves cleanly as zoom peaks)
-    val fadeP = ((t - 0.44f) / 0.56f).coerceIn(0f, 1f)
-    val alpha = (1f - fadeP).pow(1.45f).coerceIn(0f, 1f)
-
-    return WordExitTransform(translationYPx = ty, scale = scale, alpha = alpha)
+    return WordExitTransform(translationYPx = ty, scale = scale)
 }
 
 /**
@@ -334,15 +330,15 @@ fun KaraokeSweepLine(
     val lineTransitionModifier = Modifier.graphicsLayer {
         clip = false
         if (!reduceAnimation && exitProgressProvider != null) {
-            // Keep line wrapper unscaled & unshifted so each word visibly slides up,
-            // zooms in, and fades out sequentially; apply soft optical blur only during fade tail.
+            // Keep line wrapper unscaled & unshifted so each word visibly slides up and zooms in
+            // sequentially, while fading and softly blurring the entire line together.
             val raw = exitProgressProvider().coerceIn(0f, 1f)
-            val blurPhase = ((raw - 0.34f) / 0.66f).coerceIn(0f, 1f)
+            val fadePhase = ((raw - 0.36f) / 0.64f).coerceIn(0f, 1f)
             scaleX = 1f
             scaleY = 1f
             translationY = 0f
-            alpha = 1f
-            renderEffect = getCachedBlurEffect(maxBlurPx * 0.72f * blurPhase)
+            alpha = (1f - fadePhase).pow(1.45f).coerceIn(0f, 1f)
+            renderEffect = getCachedBlurEffect(maxBlurPx * 0.72f * fadePhase)
         } else if (!reduceAnimation && enterProgressProvider != null) {
             val raw = enterProgressProvider().coerceIn(0f, 1f)
             val wp = FLUID_ENTER_EASE.transform(raw)
@@ -526,14 +522,13 @@ private fun KaraokeSweepWord(
             var s = 1f + 0.025f * settleMix
             var tx = 0f
             var ty = 0f
-            var a = 1f
 
             if (!reduceAnimation && arcPulse > 0f) {
                 s += 0.115f * arcPulse
                 ty -= liftPx * arcPulse
             }
 
-            // Overlapping word-by-word gentle sweep-in wave
+            // Overlapping word-by-word gentle sweep-in wave (fade stays line-level)
             if (!reduceAnimation && enterProgressProvider != null && exitProgressProvider == null) {
                 val wp = staggeredWordProgress(
                     globalProgress = enterProgressProvider(),
@@ -545,10 +540,9 @@ private fun KaraokeSweepWord(
                 tx -= enterShiftXPx * (1f - wp)
                 ty += enterShiftYPx * (1f - wp)
                 s *= 0.92f + 0.08f * wp
-                a *= wp
             }
 
-            // 3-phase staggered word-by-word exit: slide upward -> zoom in -> fade smoothly
+            // Staggered word-by-word exit motion: slide upward -> zoom in (fade stays line-level)
             if (!reduceAnimation && exitProgressProvider != null) {
                 val localT = staggeredWordProgressLinear(
                     globalProgress = exitProgressProvider(),
@@ -563,14 +557,13 @@ private fun KaraokeSweepWord(
                 )
                 ty += xform.translationYPx
                 s *= xform.scale
-                a *= xform.alpha
             }
 
             translationX = tx
             translationY = ty
             scaleX = s
             scaleY = s
-            alpha = a.coerceIn(0f, 1f)
+            alpha = 1f
         }
     ) {
         when {
