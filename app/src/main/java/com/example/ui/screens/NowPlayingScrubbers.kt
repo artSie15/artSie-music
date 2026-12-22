@@ -489,7 +489,7 @@ fun CurvedPosterScrubber(
         val tSpan = (tEnd - tStart).coerceAtLeast(0.05f)
         val startPt = PosterCurveGeometry.pointOnCurve(tStart, wPx, leftY, rightY, ctrlYOffset = archDip)
         val endPt = PosterCurveGeometry.pointOnCurve(tEnd, wPx, leftY, rightY, ctrlYOffset = archDip)
-        val labelGapPx = with(density) { 8.dp.toPx() }
+        val labelGapPx = with(density) { 6.dp.toPx() }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
@@ -563,7 +563,7 @@ fun CurvedPosterScrubber(
             }
         }
 
-        // Elapsed time aligned snugly over the exact starting point of the scrubber curve
+        // Elapsed time aligned snugly below the exact starting point of the scrubber curve
         Text(
             text = formatDuration(seekState.displayPositionMs),
             style = MaterialTheme.typography.labelSmall.copy(
@@ -574,15 +574,14 @@ fun CurvedPosterScrubber(
             modifier = Modifier.layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
                 val x = startPt.x.roundToInt().coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
-                val y = (startPt.y - placeable.height - labelGapPx).roundToInt()
-                    .coerceIn(0, (constraints.maxHeight - placeable.height).coerceAtLeast(0))
+                val y = (startPt.y + labelGapPx).roundToInt().coerceAtLeast(0)
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     placeable.placeRelative(x, y)
                 }
             }
         )
 
-        // Total duration aligned snugly over the exact ending point of the scrubber curve
+        // Total duration aligned snugly below the exact ending point of the scrubber curve
         Text(
             text = formatDuration(seekState.durationMs),
             style = MaterialTheme.typography.labelSmall.copy(shadow = labelShadow),
@@ -591,8 +590,7 @@ fun CurvedPosterScrubber(
                 val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
                 val x = (endPt.x - placeable.width).roundToInt()
                     .coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
-                val y = (endPt.y - placeable.height - labelGapPx).roundToInt()
-                    .coerceIn(0, (constraints.maxHeight - placeable.height).coerceAtLeast(0))
+                val y = (endPt.y + labelGapPx).roundToInt().coerceAtLeast(0)
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     placeable.placeRelative(x, y)
                 }

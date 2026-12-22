@@ -1983,6 +1983,41 @@ class ArtSongCoreTests {
             c0.angleRad != c1.angleRad || c0.radiusFrac != c1.radiusFrac || c0.color != c1.color
         )
     }
+
+    @Test
+    fun decodeAndParseLrcHandlesBomEncodingsAndTimestampVariants() {
+        val sample = "[ti:Test Song]\n[00:05.25] First line\n[00:10:50] Second colon ms\n[00:15.1234] Third four digit\n[ 00:20.00 ] [00:40.00] Chorus"
+        val utf8BomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sample.toByteArray(Charsets.UTF_8)
+        val decodedUtf8Bom = LyricsEngine.decodeLyricsBytes(utf8BomBytes)
+        val parsed = LyricsEngine.parseLrcStatic(decodedUtf8Bom, autoRomanize = false, trackDurationMs = 60_000L)
+        assertEquals(5, parsed.size)
+        assertEquals(5_250L, parsed[0].timestampMs)
+        assertEquals("First line", parsed[0].text)
+        assertEquals(10_500L, parsed[1].timestampMs)
+        assertEquals("Second colon ms", parsed[1].text)
+        assertEquals(15_123L, parsed[2].timestampMs)
+        assertEquals("Third four digit", parsed[2].text)
+        assertEquals(20_000L, parsed[3].timestampMs)
+        assertEquals("Chorus", parsed[3].text)
+        assertEquals(40_000L, parsed[4].timestampMs)
+        assertEquals("Chorus", parsed[4].text)
+
+        // UTF-16LE with BOM
+        val utf16LeBytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "[00:01.00] Hello".toByteArray(Charsets.UTF_16LE)
+        val decodedUtf16Le = LyricsEngine.decodeLyricsBytes(utf16LeBytes)
+        val parsedLe = LyricsEngine.parseLrcStatic(decodedUtf16Le, autoRomanize = false)
+        assertEquals(1, parsedLe.size)
+        assertEquals("Hello", parsedLe[0].text)
+
+        // UTF-16BE with BOM
+        val utf16BeBytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + "[00:02.00] World".toByteArray(Charsets.UTF_16BE)
+        val decodedUtf16Be = LyricsEngine.decodeLyricsBytes(utf16BeBytes)
+        val parsedBe = LyricsEngine.parseLrcStatic(decodedUtf16Be, autoRomanize = false)
+        assertEquals(1, parsedBe.size)
+        assertEquals("World", parsedBe[0].text)
+
+        // Hybrid / metadata-only timestamp fallback strips metadata & blank tags
+        val hybrid = "[ar:Artist]\n[ti:Title]\n[00:00.00]\nPlain line one\nPlain line two"
+        assertEquals("Plain line one\nPlain line two", LyricsEngine.stripLrcTagsForPlainFallback(hybrid))
+    }
 }
-
-

@@ -159,6 +159,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1215,29 +1216,8 @@ fun NowPlayingScreen(
                     onOpenPipelineInspector = onOpenPipelineInspector,
                     onOpenQueue = { showQueueSheet = true },
                     onTogglePlayPause = onTogglePlayPause,
-                    onNext = {
-                        swipeDirection = 1
-                        if (!prefs.reduceAnimation && nextTrack != null) {
-                            coverSlideState.triggerTransition(
-                                direction = 1,
-                                outgoingTrack = track,
-                                incomingTrack = nextTrack
-                            )
-                        }
-                        onNext()
-                    },
-                    onPrevious = {
-                        swipeDirection = -1
-                        val curPos = positionFlow?.value ?: playbackState.positionMs
-                        if (!prefs.reduceAnimation && curPos <= 3_500L && prevTrack != null) {
-                            coverSlideState.triggerTransition(
-                                direction = -1,
-                                outgoingTrack = track,
-                                incomingTrack = prevTrack
-                            )
-                        }
-                        onPrevious()
-                    },
+                    onCycleRepeat = onCycleRepeat,
+                    onToggleVideoMode = onToggleVideoMode,
                     onToggleLike = { onToggleLike(track) },
                     onSetVolumePercent = onSetVolumePercent
                 )
@@ -1280,31 +1260,8 @@ fun NowPlayingScreen(
                             onOpenPipelineInspector = onOpenPipelineInspector,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
-                            onNext = {
-                                swipeDirection = 1
-                                if (!prefs.reduceAnimation && nextTrack != null) {
-                                    coverSlideState.triggerTransition(
-                                        direction = 1,
-                                        outgoingTrack = track,
-                                        incomingTrack = nextTrack
-                                    )
-                                }
-                                onNext()
-                            },
-                            onPrevious = {
-                                swipeDirection = -1
-                                val curPos = positionFlow?.value ?: playbackState.positionMs
-                                if (!prefs.reduceAnimation && curPos <= 3_500L && prevTrack != null) {
-                                    coverSlideState.triggerTransition(
-                                        direction = -1,
-                                        outgoingTrack = track,
-                                        incomingTrack = prevTrack
-                                    )
-                                }
-                                onPrevious()
-                            },
-                            onToggleShuffle = onToggleShuffle,
                             onCycleRepeat = onCycleRepeat,
+                            onToggleVideoMode = onToggleVideoMode,
                             onToggleLike = { onToggleLike(track) },
                             onSetVolumePercent = onSetVolumePercent
                         )
@@ -1339,19 +1296,8 @@ fun NowPlayingScreen(
                             onOpenPipelineInspector = onOpenPipelineInspector,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
-                            onNext = {
-                                swipeDirection = 1
-                                vinylSwipeState.triggerTrackTransition(direction = 1, targetTrack = nextTrack)
-                                onNext()
-                            },
-                            onPrevious = {
-                                swipeDirection = -1
-                                val curPos = positionFlow?.value ?: playbackState.positionMs
-                                if ((curPos <= 3_500L || prevTrack == null) && prevTrack != null) {
-                                    vinylSwipeState.triggerTrackTransition(direction = -1, targetTrack = prevTrack)
-                                }
-                                onPrevious()
-                            },
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleVideoMode = onToggleVideoMode,
                             onToggleLike = { onToggleLike(track) },
                             onSetVolumePercent = onSetVolumePercent
                         )
@@ -1388,29 +1334,8 @@ fun NowPlayingScreen(
                             onOpenPipelineInspector = onOpenPipelineInspector,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
-                            onNext = {
-                                swipeDirection = 1
-                                if (!prefs.reduceAnimation && nextTrack != null) {
-                                    coverSlideState.triggerTransition(
-                                        direction = 1,
-                                        outgoingTrack = track,
-                                        incomingTrack = nextTrack
-                                    )
-                                }
-                                onNext()
-                            },
-                            onPrevious = {
-                                swipeDirection = -1
-                                val curPos = positionFlow?.value ?: playbackState.positionMs
-                                if (!prefs.reduceAnimation && curPos <= 3_500L && prevTrack != null) {
-                                    coverSlideState.triggerTransition(
-                                        direction = -1,
-                                        outgoingTrack = track,
-                                        incomingTrack = prevTrack
-                                    )
-                                }
-                                onPrevious()
-                            },
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleVideoMode = onToggleVideoMode,
                             onToggleLike = { onToggleLike(track) },
                             onSetVolumePercent = onSetVolumePercent
                         )
@@ -1615,6 +1540,7 @@ fun NowPlayingScreen(
                 vinylFinish = prefs.vinylFinish,
                 spinCoverArt = prefs.spinCoverArt,
                 vinylCoverDynamicBlur = prefs.vinylCoverDynamicBlur,
+                showVolumeSlider = prefs.showNowPlayingVolumeSlider,
                 positionMs = currentPosMs,
                 durationMs = playbackState.durationMs.takeIf { it > 0L } ?: track.durationMs,
                 audioSpecLabel = formattedAudioSpec,
@@ -1806,10 +1732,8 @@ private fun DefaultNowPlayingSkin(
     onOpenPipelineInspector: () -> Unit,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit
 ) {
@@ -1918,15 +1842,14 @@ private fun DefaultNowPlayingSkin(
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
                     isCompact = true,
+                    showVolumeSlider = prefs.showNowPlayingVolumeSlider,
                     onOpenMoreMenu = onOpenMoreMenu,
                     onOpenLyrics = onOpenLyrics,
                     onOpenPipelineInspector = onOpenPipelineInspector,
                     onOpenQueue = onOpenQueue,
                     onTogglePlayPause = onTogglePlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
+                    onToggleVideoMode = onToggleVideoMode,
                     onToggleLike = onToggleLike,
                     onSetVolumePercent = onSetVolumePercent,
                     modifier = controlsModifier
@@ -2038,15 +1961,14 @@ private fun DefaultNowPlayingSkin(
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
                     isCompact = false,
+                    showVolumeSlider = prefs.showNowPlayingVolumeSlider,
                     onOpenMoreMenu = onOpenMoreMenu,
                     onOpenLyrics = onOpenLyrics,
                     onOpenPipelineInspector = onOpenPipelineInspector,
                     onOpenQueue = onOpenQueue,
                     onTogglePlayPause = onTogglePlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
+                    onToggleVideoMode = onToggleVideoMode,
                     onToggleLike = onToggleLike,
                     onSetVolumePercent = onSetVolumePercent,
                     modifier = controlsModifier.padding(horizontal = 22.dp, vertical = 12.dp)
@@ -2069,15 +1991,14 @@ private fun DefaultControlsBody(
     foregroundTint: Color,
     reduceAnimation: Boolean,
     isCompact: Boolean,
+    showVolumeSlider: Boolean,
     onOpenMoreMenu: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -2161,30 +2082,28 @@ private fun DefaultControlsBody(
             accentColor = accentColor
         )
 
-        // Main Transport Controls
+        // Main Transport Controls (Repeat | Play/Pause | Audio/Video switch)
+        val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+        val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+        val repeatDesc = repeatModeContentDescription(playbackState.repeatMode)
+        val canToggleVideo = track.canPlayVideoMode
+        val isVideoActive = playbackState.isVideoModeActive
+        val videoToggleIcon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo
+        val videoToggleDesc = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!isCompact) {
-                IconButton(onClick = onToggleShuffle, modifier = Modifier.minimumInteractiveComponentSize()) {
-                    Icon(
-                        imageVector = Icons.Filled.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = if (playbackState.shuffleEnabled) secondaryAccent else foregroundTint.copy(alpha = 0.56f)
-                    )
-                }
-            }
             IconButton(
-                onClick = onPrevious,
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_prev_btn")
+                onClick = onCycleRepeat,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_repeat_btn")
             ) {
                 Icon(
-                    imageVector = Icons.Filled.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = accentColor,
-                    modifier = Modifier.size(if (isCompact) 34.dp else 42.dp)
+                    imageVector = repeatIcon,
+                    contentDescription = repeatDesc,
+                    tint = if (repeatActive) accentColor else foregroundTint.copy(alpha = 0.56f),
+                    modifier = Modifier.size(if (isCompact) 28.dp else 32.dp)
                 )
             }
             IconButton(
@@ -2201,35 +2120,39 @@ private fun DefaultControlsBody(
                     modifier = Modifier.size(if (isCompact) 42.dp else 50.dp)
                 )
             }
-            IconButton(
-                onClick = onNext,
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_next_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.SkipNext,
-                    contentDescription = "Next",
-                    tint = accentColor,
-                    modifier = Modifier.size(if (isCompact) 34.dp else 42.dp)
-                )
-            }
-            if (!isCompact) {
-                IconButton(onClick = onCycleRepeat, modifier = Modifier.minimumInteractiveComponentSize()) {
-                    Icon(
-                        imageVector = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (playbackState.repeatMode != RepeatModeState.OFF) secondaryAccent else foregroundTint.copy(alpha = 0.56f)
-                    )
+            if (canToggleVideo) {
+                IconButton(
+                    onClick = onToggleVideoMode,
+                    enabled = !playbackState.isLoadingVideo,
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_av_switch_btn")
+                ) {
+                    if (playbackState.isLoadingVideo) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(if (isCompact) 22.dp else 24.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = videoToggleIcon,
+                            contentDescription = videoToggleDesc,
+                            tint = if (isVideoActive) accentColor else foregroundTint.copy(alpha = 0.85f),
+                            modifier = Modifier.size(if (isCompact) 28.dp else 32.dp)
+                        )
+                    }
                 }
             }
         }
 
         // Volume Bar
-        SlimVolumeBar(
-            volumePercent = playbackState.volumePercent,
-            accentColor = secondaryAccent,
-            trackColor = foregroundTint.copy(alpha = 0.20f),
-            onVolumeChange = onSetVolumePercent
-        )
+        if (showVolumeSlider) {
+            SlimVolumeBar(
+                volumePercent = playbackState.volumePercent,
+                accentColor = secondaryAccent,
+                trackColor = foregroundTint.copy(alpha = 0.20f),
+                onVolumeChange = onSetVolumePercent
+            )
+        }
 
         // Bottom Utility Bar (Lyrics | Output Route | Queue) + Device Name
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
@@ -2299,8 +2222,8 @@ private fun VinylNowPlayingSkin(
     onOpenPipelineInspector: () -> Unit,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit
 ) {
@@ -2450,12 +2373,18 @@ private fun VinylNowPlayingSkin(
                             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+                            val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+                            val canToggleVideo = track.canPlayVideoMode
+                            val isVideoActive = playbackState.isVideoModeActive
                             VinylGlassCircleButton(
-                                icon = Icons.Filled.FastRewind,
-                                contentDescription = "Previous",
-                                onClick = onPrevious,
+                                icon = repeatIcon,
+                                contentDescription = repeatModeContentDescription(playbackState.repeatMode),
+                                onClick = onCycleRepeat,
                                 tintColor = foregroundTint,
-                                tag = "now_playing_prev_btn"
+                                iconTint = if (repeatActive) accent else foregroundTint,
+                                isActive = repeatActive,
+                                tag = "now_playing_repeat_btn"
                             )
                             VinylGlassCircleButton(
                                 icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -2464,13 +2393,19 @@ private fun VinylNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_play_pause"
                             )
-                            VinylGlassCircleButton(
-                                icon = Icons.Filled.FastForward,
-                                contentDescription = "Next",
-                                onClick = onNext,
-                                tintColor = foregroundTint,
-                                tag = "now_playing_next_btn"
-                            )
+                            if (canToggleVideo) {
+                                VinylGlassCircleButton(
+                                    icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                    contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                    onClick = onToggleVideoMode,
+                                    tintColor = foregroundTint,
+                                    iconTint = if (isVideoActive) accent else foregroundTint,
+                                    enabled = !playbackState.isLoadingVideo,
+                                    isActive = isVideoActive,
+                                    isLoading = playbackState.isLoadingVideo,
+                                    tag = "now_playing_av_switch_btn"
+                                )
+                            }
                             VinylGlassCircleButton(
                                 icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                                 contentDescription = "Like track",
@@ -2504,12 +2439,14 @@ private fun VinylNowPlayingSkin(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         )
 
-                        SlimVolumeBar(
-                            volumePercent = playbackState.volumePercent,
-                            accentColor = foregroundTint,
-                            trackColor = foregroundTint.copy(alpha = 0.20f),
-                            onVolumeChange = onSetVolumePercent
-                        )
+                        if (prefs.showNowPlayingVolumeSlider) {
+                            SlimVolumeBar(
+                                volumePercent = playbackState.volumePercent,
+                                accentColor = foregroundTint,
+                                trackColor = foregroundTint.copy(alpha = 0.20f),
+                                onVolumeChange = onSetVolumePercent
+                            )
+                        }
                     }
 
                     // Bottom utility icons (Lyrics | Headphones | Queue)
@@ -2673,12 +2610,18 @@ private fun VinylNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 iconTint = if (track.isLiked) accent else foregroundTint
                             )
+                            val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+                            val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+                            val canToggleVideo = track.canPlayVideoMode
+                            val isVideoActive = playbackState.isVideoModeActive
                             VinylGlassCircleButton(
-                                icon = Icons.Filled.FastRewind,
-                                contentDescription = "Previous",
-                                onClick = onPrevious,
+                                icon = repeatIcon,
+                                contentDescription = repeatModeContentDescription(playbackState.repeatMode),
+                                onClick = onCycleRepeat,
                                 tintColor = foregroundTint,
-                                tag = "now_playing_prev_btn"
+                                iconTint = if (repeatActive) accent else foregroundTint,
+                                isActive = repeatActive,
+                                tag = "now_playing_repeat_btn"
                             )
                             VinylGlassCircleButton(
                                 icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -2687,13 +2630,19 @@ private fun VinylNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_play_pause"
                             )
-                            VinylGlassCircleButton(
-                                icon = Icons.Filled.FastForward,
-                                contentDescription = "Next",
-                                onClick = onNext,
-                                tintColor = foregroundTint,
-                                tag = "now_playing_next_btn"
-                            )
+                            if (canToggleVideo) {
+                                VinylGlassCircleButton(
+                                    icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                    contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                    onClick = onToggleVideoMode,
+                                    tintColor = foregroundTint,
+                                    iconTint = if (isVideoActive) accent else foregroundTint,
+                                    enabled = !playbackState.isLoadingVideo,
+                                    isActive = isVideoActive,
+                                    isLoading = playbackState.isLoadingVideo,
+                                    tag = "now_playing_av_switch_btn"
+                                )
+                            }
                         }
                     }
 
@@ -2708,12 +2657,14 @@ private fun VinylNowPlayingSkin(
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
 
-                    SlimVolumeBar(
-                        volumePercent = playbackState.volumePercent,
-                        accentColor = foregroundTint,
-                        trackColor = foregroundTint.copy(alpha = 0.20f),
-                        onVolumeChange = onSetVolumePercent
-                    )
+                    if (prefs.showNowPlayingVolumeSlider) {
+                        SlimVolumeBar(
+                            volumePercent = playbackState.volumePercent,
+                            accentColor = foregroundTint,
+                            trackColor = foregroundTint.copy(alpha = 0.20f),
+                            onVolumeChange = onSetVolumePercent
+                        )
+                    }
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2758,32 +2709,60 @@ private fun VinylNowPlayingSkin(
 }
 
 @Composable
+private fun repeatModeContentDescription(mode: RepeatModeState): String = when (mode) {
+    RepeatModeState.OFF -> stringResource(R.string.cd_repeat_off)
+    RepeatModeState.ALL -> stringResource(R.string.cd_repeat_all)
+    RepeatModeState.ONE -> stringResource(R.string.cd_repeat_one)
+}
+
+@Composable
+private fun audioVideoSwitchContentDescription(canToggleVideo: Boolean, isVideoActive: Boolean): String = when {
+    !canToggleVideo -> stringResource(R.string.cd_video_unavailable)
+    isVideoActive -> stringResource(R.string.cd_exit_video_mode)
+    else -> stringResource(R.string.cd_switch_to_video)
+}
+
+@Composable
 private fun VinylGlassCircleButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
     tintColor: Color = Color.White,
     iconTint: Color = tintColor,
+    enabled: Boolean = true,
+    isActive: Boolean = false,
+    isLoading: Boolean = false,
     tag: String? = null
 ) {
+    val containerColor = if (isActive) iconTint.copy(alpha = 0.22f) else tintColor.copy(alpha = 0.12f)
+    val borderColor = if (isActive) iconTint.copy(alpha = 0.55f) else tintColor.copy(alpha = 0.14f)
     Surface(
-        color = tintColor.copy(alpha = 0.12f),
-        border = BorderStroke(0.6.dp, tintColor.copy(alpha = 0.14f)),
+        color = containerColor,
+        border = BorderStroke(if (isActive) 1.dp else 0.6.dp, borderColor),
         shape = CircleShape,
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .size(42.dp)
+            .alpha(if (enabled || isLoading) 1f else 0.38f)
             .clip(CircleShape)
-            .clickable { onClick() }
+            .clickable(enabled = enabled && !isLoading) { onClick() }
             .let { m -> if (tag != null) m.testTag(tag) else m }
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = iconTint,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -2823,8 +2802,8 @@ private fun PosterNowPlayingSkin(
     onOpenPipelineInspector: () -> Unit,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit
 ) {
@@ -2977,12 +2956,18 @@ private fun PosterNowPlayingSkin(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+                        val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+                        val canToggleVideo = track.canPlayVideoMode
+                        val isVideoActive = playbackState.isVideoModeActive
                         VinylGlassCircleButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous",
-                            onClick = onPrevious,
+                            icon = repeatIcon,
+                            contentDescription = repeatModeContentDescription(playbackState.repeatMode),
+                            onClick = onCycleRepeat,
                             tintColor = foregroundTint,
-                            tag = "now_playing_prev_btn"
+                            iconTint = if (repeatActive) accent else foregroundTint,
+                            isActive = repeatActive,
+                            tag = "now_playing_repeat_btn"
                         )
                         VinylGlassCircleButton(
                             icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -2991,13 +2976,19 @@ private fun PosterNowPlayingSkin(
                             tintColor = foregroundTint,
                             tag = "now_playing_play_pause"
                         )
-                        VinylGlassCircleButton(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = "Next",
-                            onClick = onNext,
-                            tintColor = foregroundTint,
-                            tag = "now_playing_next_btn"
-                        )
+                        if (canToggleVideo) {
+                            VinylGlassCircleButton(
+                                icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                onClick = onToggleVideoMode,
+                                tintColor = foregroundTint,
+                                iconTint = if (isVideoActive) accent else foregroundTint,
+                                enabled = !playbackState.isLoadingVideo,
+                                isActive = isVideoActive,
+                                isLoading = playbackState.isLoadingVideo,
+                                tag = "now_playing_av_switch_btn"
+                            )
+                        }
                         VinylGlassCircleButton(
                             icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                             contentDescription = "Like track",
@@ -3035,12 +3026,14 @@ private fun PosterNowPlayingSkin(
                             .testTag("poster_audio_spec_label")
                     )
 
-                    SlimVolumeBar(
-                        volumePercent = playbackState.volumePercent,
-                        accentColor = foregroundTint,
-                        trackColor = foregroundTint.copy(alpha = 0.20f),
-                        onVolumeChange = onSetVolumePercent
-                    )
+                    if (prefs.showNowPlayingVolumeSlider) {
+                        SlimVolumeBar(
+                            volumePercent = playbackState.volumePercent,
+                            accentColor = foregroundTint,
+                            trackColor = foregroundTint.copy(alpha = 0.20f),
+                            onVolumeChange = onSetVolumePercent
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3180,12 +3173,18 @@ private fun PosterNowPlayingSkin(
                             iconTint = if (track.isLiked) accent else foregroundTint,
                             tag = "now_playing_like_btn"
                         )
+                        val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+                        val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+                        val canToggleVideo = track.canPlayVideoMode
+                        val isVideoActive = playbackState.isVideoModeActive
                         VinylGlassCircleButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous",
-                            onClick = onPrevious,
+                            icon = repeatIcon,
+                            contentDescription = repeatModeContentDescription(playbackState.repeatMode),
+                            onClick = onCycleRepeat,
                             tintColor = foregroundTint,
-                            tag = "now_playing_prev_btn"
+                            iconTint = if (repeatActive) accent else foregroundTint,
+                            isActive = repeatActive,
+                            tag = "now_playing_repeat_btn"
                         )
                         VinylGlassCircleButton(
                             icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -3194,13 +3193,19 @@ private fun PosterNowPlayingSkin(
                             tintColor = foregroundTint,
                             tag = "now_playing_play_pause"
                         )
-                        VinylGlassCircleButton(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = "Next",
-                            onClick = onNext,
-                            tintColor = foregroundTint,
-                            tag = "now_playing_next_btn"
-                        )
+                        if (canToggleVideo) {
+                            VinylGlassCircleButton(
+                                icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                onClick = onToggleVideoMode,
+                                tintColor = foregroundTint,
+                                iconTint = if (isVideoActive) accent else foregroundTint,
+                                enabled = !playbackState.isLoadingVideo,
+                                isActive = isVideoActive,
+                                isLoading = playbackState.isLoadingVideo,
+                                tag = "now_playing_av_switch_btn"
+                            )
+                        }
                     }
                 }
 
@@ -3220,12 +3225,14 @@ private fun PosterNowPlayingSkin(
                         .testTag("poster_audio_spec_label")
                 )
 
-                SlimVolumeBar(
-                    volumePercent = playbackState.volumePercent,
-                    accentColor = foregroundTint,
-                    trackColor = foregroundTint.copy(alpha = 0.20f),
-                    onVolumeChange = onSetVolumePercent
-                )
+                if (prefs.showNowPlayingVolumeSlider) {
+                    SlimVolumeBar(
+                        volumePercent = playbackState.volumePercent,
+                        accentColor = foregroundTint,
+                        trackColor = foregroundTint.copy(alpha = 0.20f),
+                        onVolumeChange = onSetVolumePercent
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

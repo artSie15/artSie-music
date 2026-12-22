@@ -420,9 +420,10 @@ class LyricsEngine(
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
-    private val customCacheDir: File by lazy {
-        File(context.filesDir, "lyrics_cache").apply { mkdirs() }
-    }
+    private fun ensureCacheDir(): File =
+        File(context.filesDir, "lyrics_cache").apply {
+            if (!exists()) mkdirs()
+        }
 
     private val offsetPrefs by lazy {
         context.getSharedPreferences(OFFSET_PREFS_NAME, Context.MODE_PRIVATE)
@@ -438,7 +439,7 @@ class LyricsEngine(
 
     fun isOnlineLyricsSuppressed(trackId: String): Boolean {
         return runCatching {
-            File(customCacheDir, "${safeFileKey(trackId)}.no_online").exists()
+            File(ensureCacheDir(), "${safeFileKey(trackId)}.no_online").exists()
         }.getOrDefault(false)
     }
 
@@ -628,10 +629,13 @@ class LyricsEngine(
         track: Track,
         autoRomanize: Boolean
     ): LyricsDocument = withContext(Dispatchers.IO) {
-        val remoteFile = File(customCacheDir, "${safeFileKey(track.id)}.remote.lrc")
-        val markerFile = File(customCacheDir, "${safeFileKey(track.id)}.no_online")
+        val dir = ensureCacheDir()
+        val remoteFile = File(dir, "${safeFileKey(track.id)}.remote.lrc")
+        val markerFile = File(dir, "${safeFileKey(track.id)}.no_online")
         runCatching { if (remoteFile.exists()) remoteFile.delete() }
-        runCatching { markerFile.writeText("removed") }
+            .onFailure { logger.log("Lyrics", "Failed removing cached online lyrics: ${it.message}") }
+        runCatching { markerFile.writeText("removed", Charsets.UTF_8) }
+            .onFailure { logger.log("Lyrics", "Failed writing no_online marker: ${it.message}") }
         logger.log("Lyrics", "Removed online lyrics for '${track.title}' (ready for custom/imported .LRC)")
         loadLyricsForTrack(track, autoRomanize)
     }
@@ -640,7 +644,7 @@ class LyricsEngine(
         track: Track,
         autoRomanize: Boolean
     ): LyricsDocument = withContext(Dispatchers.IO) {
-        val markerFile = File(customCacheDir, "${safeFileKey(track.id)}.no_online")
+        val markerFile = File(ensureCacheDir(), "${safeFileKey(track.id)}.no_online")
         runCatching { if (markerFile.exists()) markerFile.delete() }
         logger.log("Lyrics", "Restored online lyrics lookup for '${track.title}'")
         loadLyricsForTrack(track, autoRomanize)
@@ -651,19 +655,64 @@ class LyricsEngine(
         rawText: String,
         autoRomanize: Boolean
     ): LyricsDocument = withContext(Dispatchers.IO) {
-        val cleaned = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
-        val targetFile = File(customCacheDir, "${safeFileKey(track.id)}.lrc")
+        val cleaned = normalizeRawLyricsText(rawText)
+        val dir = ensureCacheDir()
+        val targetFile = File(dir, "${safeFileKey(track.id)}.lrc")
         if (cleaned.isBlank()) {
-            runCatching { targetFile.delete() }
+            runCatching { if (targetFile.exists()) targetFile.delete() }
             return@withContext loadLyricsForTrack(track, autoRomanize)
         }
         val audioBeatProfile = detectOrLoadBeatProfile(track)
-        val hasTimestamps = LRC_LINE_CHECK.containsMatchIn(cleaned)
-        val lrcContent = if (hasTimestamps) cleaned else convertPlainTextToTimedLrc(cleaned, track.durationMs, audioBeatProfile)
-        runCatching { targetFile.writeText(lrcContent) }
+        val parsedDirect = if (LRC_LINE_CHECK.containsMatchIn(cleaned)) {
+            parseLrc(cleaned, autoRomanize, track.durationMs, audioBeatProfile)
+        } else {
+            emptyList()
+        }
+        val lrcContent = if (parsedDirect.isNotEmpty()) {
+            cleaned
+        } else {
+            val plainFallback = stripLrcTagsForPlainFallback(cleaned)
+            if (plainFallback.isNotBlank()) {
+                convertPlainTextToTimedLrc(plainFallback, track.durationMs, audioBeatProfile)
+            } else {
+                ""
+            }
+        }
+        if (lrcContent.isBlank()) {
+            runCatching { if (targetFile.exists()) targetFile.delete() }
+            logger.log("Lyrics", "No readable lyric lines found when saving for '${track.title}'")
+            return@withContext LyricsDocument(
+                trackId = track.id,
+                provider = "Main Lyrics (.LRC)",
+                isSynced = false,
+                offsetMs = getSavedOffsetMs(track),
+                estimatedBpm = audioBeatProfile?.bpm ?: estimateRhythmBpm(emptyList(), track),
+                beatOffsetMs = audioBeatProfile?.firstBeatMs ?: 0L,
+                hasRealLyrics = false,
+                isOnlineSource = false,
+                onlineLyricsRemoved = isOnlineLyricsSuppressed(track.id),
+                lines = emptyList()
+            )
+        }
+        val tmpFile = File(dir, "${safeFileKey(track.id)}.lrc.tmp")
+        try {
+            tmpFile.writeText(lrcContent, Charsets.UTF_8)
+            if (!tmpFile.renameTo(targetFile)) {
+                targetFile.writeText(lrcContent, Charsets.UTF_8)
+                runCatching { tmpFile.delete() }
+            }
+        } catch (e: Exception) {
+            runCatching { tmpFile.delete() }
+            logger.log("Lyrics", "Failed saving main .LRC for '${track.title}': ${e.message}")
+            throw e
+        }
         val persistedOffsetMs = getSavedOffsetMs(track)
-        logger.log("Lyrics", "Saved main .LRC lyrics for '${track.title}' (${lrcContent.lines().size} lines, offset=${persistedOffsetMs}ms)")
-        val lines = parseLrc(lrcContent, autoRomanize, track.durationMs, audioBeatProfile)
+        val lines = if (parsedDirect.isNotEmpty()) {
+            parsedDirect
+        } else {
+            parseLrc(lrcContent, autoRomanize, track.durationMs, audioBeatProfile)
+        }
+        logger.log("Lyrics", "Saved main .LRC lyrics for '${track.title}' (${lines.size} lines, offset=${persistedOffsetMs}ms)")
         LyricsDocument(
             trackId = track.id,
             provider = "Main Lyrics (.LRC)",
@@ -695,7 +744,7 @@ class LyricsEngine(
     }
 
     fun normalizeToLrcForExport(rawText: String, trackDurationMs: Long): String {
-        val cleaned = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
+        val cleaned = normalizeRawLyricsText(rawText)
         if (cleaned.isBlank()) return ""
         return if (LRC_LINE_CHECK.containsMatchIn(cleaned)) cleaned
         else convertPlainTextToTimedLrc(cleaned, trackDurationMs)
@@ -706,22 +755,22 @@ class LyricsEngine(
 
     private fun findCustomCachedLrc(track: Track): String? {
         return runCatching {
-            val f = File(customCacheDir, "${safeFileKey(track.id)}.lrc")
-            if (f.exists() && f.isFile) f.readText() else null
+            val f = File(ensureCacheDir(), "${safeFileKey(track.id)}.lrc")
+            if (f.exists() && f.isFile) decodeLyricsBytes(f.readBytes()).takeIf { it.isNotBlank() } else null
         }.getOrNull()
     }
 
     private fun findCachedRemoteLrc(track: Track): String? {
         return runCatching {
-            val f = File(customCacheDir, "${safeFileKey(track.id)}.remote.lrc")
-            if (f.exists() && f.isFile) f.readText().takeIf { it.isNotBlank() } else null
+            val f = File(ensureCacheDir(), "${safeFileKey(track.id)}.remote.lrc")
+            if (f.exists() && f.isFile) decodeLyricsBytes(f.readBytes()).takeIf { it.isNotBlank() } else null
         }.getOrNull()
     }
 
     private fun saveCachedRemoteLrc(track: Track, lrcText: String) {
         runCatching {
-            val f = File(customCacheDir, "${safeFileKey(track.id)}.remote.lrc")
-            f.writeText(lrcText)
+            val f = File(ensureCacheDir(), "${safeFileKey(track.id)}.remote.lrc")
+            f.writeText(lrcText, Charsets.UTF_8)
         }
     }
 
@@ -731,7 +780,7 @@ class LyricsEngine(
         }
         if (track.sourceType == SourceType.STREAMING) return null
 
-        val cacheFile = File(customCacheDir, "${safeFileKey(track.id)}.beat.txt")
+        val cacheFile = File(ensureCacheDir(), "${safeFileKey(track.id)}.beat.txt")
         if (cacheFile.exists() && cacheFile.isFile) {
             val cached = runCatching {
                 val parts = cacheFile.readText().trim().split(",")
@@ -937,7 +986,7 @@ class LyricsEngine(
                         ?: parent.findFile("$baseName.txt")
                     if (sibling != null && sibling.exists()) {
                         context.contentResolver.openInputStream(sibling.uri)?.use { stream ->
-                            val txt = stream.bufferedReader().readText()
+                            val txt = decodeLyricsBytes(stream.readBytes())
                             if (txt.isNotBlank()) return@runCatching SidecarResult(txt)
                         }
                     }
@@ -953,7 +1002,7 @@ class LyricsEngine(
         for (name in candidates) {
             val file = File(parent, name)
             if (file.exists() && file.isFile && file.canRead()) {
-                val text = runCatching { file.readText() }.getOrNull()
+                val text = runCatching { decodeLyricsBytes(file.readBytes()) }.getOrNull()
                 if (!text.isNullOrBlank()) return text
             }
         }
@@ -1051,8 +1100,15 @@ class LyricsEngine(
         autoRomanize: Boolean,
         beatProfile: OfflineAudioBeatProfile? = null
     ): List<LyricLine> {
-        val hasTimestamps = LRC_LINE_CHECK.containsMatchIn(raw)
-        val normalized = if (hasTimestamps) raw else convertPlainTextToTimedLrc(raw, trackDurationMs, beatProfile)
+        val cleaned = normalizeRawLyricsText(raw)
+        if (cleaned.isBlank()) return emptyList()
+        if (LRC_LINE_CHECK.containsMatchIn(cleaned)) {
+            val parsed = parseLrc(cleaned, autoRomanize, trackDurationMs, beatProfile)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        val plainFallback = stripLrcTagsForPlainFallback(cleaned)
+        if (plainFallback.isBlank()) return emptyList()
+        val normalized = convertPlainTextToTimedLrc(plainFallback, trackDurationMs, beatProfile)
         return parseLrc(normalized, autoRomanize, trackDurationMs, beatProfile)
     }
 
@@ -1307,13 +1363,71 @@ class LyricsEngine(
 
     companion object {
         private const val OFFSET_PREFS_NAME = "artsong_lyrics_offsets"
-        private val LRC_LINE_CHECK = Regex("\\[\\d{1,3}:\\d{2}(?:\\.\\d{1,3})?]")
+        private val LRC_LINE_CHECK = Regex("\\[\\s*\\d{1,3}:\\d{2}(?:[.:]\\d{1,6})?\\s*]")
+        private val LRC_META_TAG_LINE = Regex("^\\[(?:ti|ar|al|au|by|offset|re|ve|length|la|id|hash|sign|total|lr):[^]]*]\\s*$", RegexOption.IGNORE_CASE)
         private val AUDIO_EXT_REGEX = Regex("\\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|aiff|aif)$", RegexOption.IGNORE_CASE)
         private val LEADING_TRACK_NUM_REGEX = Regex("^(?:track\\s*)?\\d{1,3}\\s*[.\\-_)]\\s*", RegexOption.IGNORE_CASE)
         private val NOISE_TAG_REGEX = Regex(
             "(?:\\(|\\[)[^)\\]]*(?:official|audio|video|lyric|lyrics|visualizer|hd|hq|remaster|flac|mp3|320kbps|24bit|24-bit|hi-res|hires|explicit|clean)[^)\\]]*(?:\\)|\\])",
             RegexOption.IGNORE_CASE
         )
+
+        fun normalizeRawLyricsText(raw: String): String {
+            if (raw.isEmpty()) return ""
+            return raw
+                .removePrefix("\uFEFF")
+                .replace("\uFEFF", "")
+                .replace("\u0000", "")
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .trim()
+        }
+
+        fun decodeLyricsBytes(bytes: ByteArray): String {
+            if (bytes.isEmpty()) return ""
+            val decoded = when {
+                bytes.size >= 3 &&
+                    (bytes[0].toInt() and 0xFF) == 0xEF &&
+                    (bytes[1].toInt() and 0xFF) == 0xBB &&
+                    (bytes[2].toInt() and 0xFF) == 0xBF ->
+                    String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+                bytes.size >= 2 &&
+                    (bytes[0].toInt() and 0xFF) == 0xFF &&
+                    (bytes[1].toInt() and 0xFF) == 0xFE ->
+                    String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+                bytes.size >= 2 &&
+                    (bytes[0].toInt() and 0xFF) == 0xFE &&
+                    (bytes[1].toInt() and 0xFF) == 0xFF ->
+                    String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+                else -> {
+                    val utf8 = String(bytes, Charsets.UTF_8)
+                    if (utf8.contains('\uFFFD')) {
+                        String(bytes, Charset.forName("ISO-8859-1"))
+                    } else {
+                        utf8
+                    }
+                }
+            }
+            return normalizeRawLyricsText(decoded)
+        }
+
+        fun readLyricsFromUri(context: Context, uri: Uri): String {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw java.io.IOException("Could not open selected lyrics file")
+            return stream.use { input ->
+                decodeLyricsBytes(input.readBytes())
+            }
+        }
+
+        fun stripLrcTagsForPlainFallback(raw: String): String {
+            return normalizeRawLyricsText(raw)
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !LRC_META_TAG_LINE.matches(it) }
+                .map { it.replace(LRC_LINE_CHECK, "").trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        }
 
         fun isOnlineLyricsProvider(provider: String?): Boolean {
             if (provider.isNullOrBlank()) return false
@@ -1695,22 +1809,23 @@ class LyricsEngine(
             trackDurationMs: Long = 0L,
             beatProfile: OfflineAudioBeatProfile? = null
         ): List<LyricLine> {
-            val lineRegex = Regex("^((?:\\[\\d{1,3}:\\d{2}(?:\\.\\d{1,3})?])+)(.*)$")
-            val tagRegex = Regex("\\[(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?]")
-            val wordRegex = Regex("<(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?>([^<]+)")
+            val cleanedRaw = normalizeRawLyricsText(raw)
+            val lineRegex = Regex("^((?:\\[\\s*\\d{1,3}:\\d{2}(?:[.:]\\d{1,6})?\\s*]\\s*)+)(.*)$")
+            val tagRegex = Regex("\\[\\s*(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,6}))?\\s*]")
+            val wordRegex = Regex("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,6}))?>([^<]+)")
 
-            fun parseMsFrac(fracStr: String): Long = when (fracStr.length) {
-                1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-                2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-                3 -> fracStr.toLongOrNull() ?: 0L
-                else -> 0L
+            fun parseMsFrac(fracStr: String): Long = when {
+                fracStr.isEmpty() -> 0L
+                fracStr.length == 1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                fracStr.length == 2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                else -> fracStr.take(3).toLongOrNull() ?: 0L
             }
 
             data class RawEntry(val startMs: Long, val body: String)
             val rawEntries = mutableListOf<RawEntry>()
 
-            raw.lineSequence().forEach { rawLine ->
-                val trimmed = rawLine.trim()
+            cleanedRaw.lineSequence().forEach { rawLine ->
+                val trimmed = rawLine.trim().removePrefix("\uFEFF")
                 val match = lineRegex.find(trimmed) ?: return@forEach
                 val tagsBlock = match.groupValues[1]
                 val body = match.groupValues[2].trim()

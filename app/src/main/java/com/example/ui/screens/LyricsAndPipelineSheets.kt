@@ -73,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +109,10 @@ import com.example.playback.DetectedOutputDevice
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.QualityBadgePill
 import com.example.ui.theme.LocalThemePalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.math.sin
@@ -243,6 +247,7 @@ fun ExpandedLyricsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val palette = LocalThemePalette.current
     var showShareCard by remember { mutableStateOf(false) }
     var showLyricVideoPreview by remember { mutableStateOf(false) }
@@ -281,16 +286,20 @@ fun ExpandedLyricsDialog(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
-            }.onSuccess { text ->
-                if (!text.isNullOrBlank()) {
-                    onSaveCustomLyrics(text)
-                } else {
-                    Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        LyricsEngine.readLyricsFromUri(context, uri)
+                    }
+                }.onSuccess { text ->
+                    if (text.isNotBlank()) {
+                        onSaveCustomLyrics(text)
+                    } else {
+                        Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure {
+                    Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
                 }
-            }.onFailure {
-                Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -785,27 +794,45 @@ fun ExpandedLyricsDialog(
     }
 
     if (showEditLyricsDialog) {
-        var editorText by remember(track.id, lines) {
+        var editorText by remember(track.id) {
             mutableStateOf(
                 if (lines.isNotEmpty()) {
                     lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
                 } else ""
             )
         }
+        var editorTouched by remember(track.id) { mutableStateOf(false) }
+        var editorImportNote by remember(track.id) { mutableStateOf<String?>(null) }
+        LaunchedEffect(track.id, lines) {
+            if (!editorTouched) {
+                editorText = if (lines.isNotEmpty()) {
+                    lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
+                } else ""
+            }
+        }
         val editorImportLrcLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument()
         ) { uri ->
             if (uri != null) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
-                }.onSuccess { text ->
-                    if (!text.isNullOrBlank()) {
-                        editorText = text.replace("\r\n", "\n").replace('\r', '\n')
-                    } else {
-                        Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            LyricsEngine.readLyricsFromUri(context, uri)
+                        }
+                    }.onSuccess { text ->
+                        if (text.isNotBlank()) {
+                            editorText = text
+                            editorTouched = true
+                            val lineCount = text.lines().count { it.isNotBlank() }
+                            editorImportNote = "Imported .LRC ($lineCount lines) — tap Save as Main Lyrics"
+                        } else {
+                            editorImportNote = "Selected .LRC file was empty"
+                            Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure {
+                        editorImportNote = "Could not read .LRC file"
+                        Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
                     }
-                }.onFailure {
-                    Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -836,6 +863,8 @@ fun ExpandedLyricsDialog(
                                 onClick = {
                                     onRemoveOnlineLyrics()
                                     editorText = ""
+                                    editorTouched = true
+                                    editorImportNote = "Removed online lyrics — paste or import a .LRC, then tap Save"
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                 modifier = Modifier
@@ -849,9 +878,19 @@ fun ExpandedLyricsDialog(
                             }
                         }
                     }
+                    editorImportNote?.let { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     OutlinedTextField(
                         value = editorText,
-                        onValueChange = { editorText = it },
+                        onValueChange = {
+                            editorText = it
+                            editorTouched = true
+                        },
                         label = { Text("Main lyrics or .LRC") },
                         minLines = 7,
                         maxLines = 12,

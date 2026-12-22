@@ -182,4 +182,12 @@
     <string name="download_sheet_rename_cancel">Cancel</string>
     <string name="cd_download_path_icon">Download location</string>
     <string name="cd_download_sheet_thumb">Track thumbnail</string>
+    <string name="cd_repeat_off">Repeat off</string>
+    <string name="cd_repeat_all">Repeat all</string>
+    <string name="cd_repeat_one">Repeat one</string>
+    <string name="cd_switch_to_video">Switch to video mode</string>
+    <string name="cd_video_unavailable">Video unavailable for this track</string>
+    <string name="settings_np_controls_section_title">Controls</string>
+    <string name="settings_np_volume_slider_title">Show Volume Slider</string>
+    <string name="settings_np_volume_slider_subtitle">Show the volume slider in Now Playing across Default, Vinyl &amp; Poster</string>
 </resources>

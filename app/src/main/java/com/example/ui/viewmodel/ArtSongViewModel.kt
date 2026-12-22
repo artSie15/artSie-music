@@ -169,6 +169,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     private val _lyricsDoc = MutableStateFlow<LyricsDocument?>(null)
     val lyricsDoc: StateFlow<LyricsDocument?> = _lyricsDoc.asStateFlow()
+    private var lyricsLoadJob: Job? = null
+    private var lyricsRequestVersion: Long = 0L
 
     private val _previousLyricsOffsetMs = MutableStateFlow<Long?>(null)
     val canUndoLyricsSync: StateFlow<Boolean> = MutableStateFlow(false).apply {
@@ -2006,9 +2008,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadLyrics(track: Track) {
-        viewModelScope.launch {
+        lyricsLoadJob?.cancel()
+        val requestVersion = ++lyricsRequestVersion
+        lyricsLoadJob = viewModelScope.launch {
             val doc = container.lyricsEngine.loadLyricsForTrack(track, preferences.value.autoRomanizeLyrics)
-            _lyricsDoc.value = doc
+            if (requestVersion == lyricsRequestVersion && playbackState.value.currentTrack?.id == track.id) {
+                _lyricsDoc.value = doc
+            }
         }
     }
 
@@ -2063,12 +2069,18 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         container.lyricsEngine.normalizeToLrcForExport(rawText, trackDurationMs)
 
     fun removeOnlineLyricsForTrack(track: Track) {
+        val isCurrent = playbackState.value.currentTrack?.id == track.id
+        if (isCurrent) {
+            lyricsLoadJob?.cancel()
+            lyricsRequestVersion++
+        }
+        val expectedVersion = lyricsRequestVersion
         viewModelScope.launch {
             val updatedDoc = container.lyricsEngine.removeOnlineLyrics(
                 track = track,
                 autoRomanize = preferences.value.autoRomanizeLyrics
             )
-            if (playbackState.value.currentTrack?.id == track.id) {
+            if (playbackState.value.currentTrack?.id == track.id && (!isCurrent || expectedVersion == lyricsRequestVersion)) {
                 _lyricsDoc.value = updatedDoc
             }
             _statusBanner.value = "Removed online lyrics for '${track.title}'. Paste or import a .LRC to save as main lyrics."
@@ -2082,12 +2094,14 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun restoreOnlineLyrics() {
         val track = playbackState.value.currentTrack ?: return
+        lyricsLoadJob?.cancel()
+        val expectedVersion = ++lyricsRequestVersion
         viewModelScope.launch {
             val updatedDoc = container.lyricsEngine.restoreOnlineLyrics(
                 track = track,
                 autoRomanize = preferences.value.autoRomanizeLyrics
             )
-            if (playbackState.value.currentTrack?.id == track.id) {
+            if (playbackState.value.currentTrack?.id == track.id && expectedVersion == lyricsRequestVersion) {
                 _lyricsDoc.value = updatedDoc
             }
             _statusBanner.value = if (updatedDoc.hasRealLyrics) {
@@ -2099,19 +2113,33 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveCustomLyricsForTrack(track: Track, rawText: String) {
+        val isCurrent = playbackState.value.currentTrack?.id == track.id
+        if (isCurrent) {
+            lyricsLoadJob?.cancel()
+            lyricsRequestVersion++
+        }
+        val expectedVersion = lyricsRequestVersion
         viewModelScope.launch {
-            val savedDoc = container.lyricsEngine.saveCustomLyrics(
-                track = track,
-                rawText = rawText,
-                autoRomanize = preferences.value.autoRomanizeLyrics
-            )
-            if (playbackState.value.currentTrack?.id == track.id) {
-                _lyricsDoc.value = savedDoc
-            }
-            _statusBanner.value = if (savedDoc.lines.isNotEmpty()) {
-                "Saved as main lyrics for '${track.title}' (${savedDoc.lines.size} lines)"
-            } else {
-                "Cleared custom main lyrics for '${track.title}'"
+            runCatching {
+                container.lyricsEngine.saveCustomLyrics(
+                    track = track,
+                    rawText = rawText,
+                    autoRomanize = preferences.value.autoRomanizeLyrics
+                )
+            }.onSuccess { savedDoc ->
+                if (playbackState.value.currentTrack?.id == track.id && (!isCurrent || expectedVersion == lyricsRequestVersion)) {
+                    _lyricsDoc.value = savedDoc
+                }
+                _statusBanner.value = when {
+                    savedDoc.lines.isNotEmpty() ->
+                        "Saved as main lyrics for '${track.title}' (${savedDoc.lines.size} lines)"
+                    rawText.isBlank() ->
+                        "Cleared custom main lyrics for '${track.title}'"
+                    else ->
+                        "Could not find readable lyric lines in the imported text"
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Failed to save lyrics for '${track.title}': ${err.message ?: "storage error"}"
             }
         }
     }
@@ -2136,6 +2164,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val lrcText = container.lyricsEngine.exportLinesToLrc(updatedLines)
+        lyricsLoadJob?.cancel()
+        val expectedVersion = ++lyricsRequestVersion
         viewModelScope.launch {
             container.lyricsEngine.saveOffset(track.id, 0L)
             val savedDoc = container.lyricsEngine.saveCustomLyrics(
@@ -2143,7 +2173,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 rawText = lrcText,
                 autoRomanize = preferences.value.autoRomanizeLyrics
             )
-            _lyricsDoc.value = savedDoc.copy(offsetMs = 0L)
+            if (playbackState.value.currentTrack?.id == track.id && expectedVersion == lyricsRequestVersion) {
+                _lyricsDoc.value = savedDoc.copy(offsetMs = 0L)
+            }
         }
     }
 

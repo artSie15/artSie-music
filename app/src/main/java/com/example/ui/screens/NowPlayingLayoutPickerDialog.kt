@@ -46,12 +46,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Button
@@ -129,6 +129,7 @@ fun NowPlayingLayoutPickerDialog(
     vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
     spinCoverArt: Boolean = true,
     vinylCoverDynamicBlur: Boolean = true,
+    showVolumeSlider: Boolean = true,
     positionMs: Long = 0L,
     durationMs: Long = track.durationMs,
     audioSpecLabel: String? = null,
@@ -334,7 +335,8 @@ fun NowPlayingLayoutPickerDialog(
                                             lyricLine = resolvedLyric,
                                             progressFraction = progressFraction,
                                             elapsedText = elapsedText,
-                                            remainingText = remainingText
+                                            remainingText = remainingText,
+                                            showVolumeSlider = showVolumeSlider
                                         )
                                         NowPlayingSkin.VINYL -> VinylSkinLivePreview(
                                             track = track,
@@ -345,7 +347,8 @@ fun NowPlayingLayoutPickerDialog(
                                             audioSpec = resolvedSpec,
                                             playingFrom = resolvedPlayingFrom,
                                             outputDevice = resolvedOutput,
-                                            lyricLine = resolvedLyric
+                                            lyricLine = resolvedLyric,
+                                            showVolumeSlider = showVolumeSlider
                                         )
                                         NowPlayingSkin.POSTER -> PosterSkinLivePreview(
                                             track = track,
@@ -355,7 +358,8 @@ fun NowPlayingLayoutPickerDialog(
                                             playingFrom = resolvedPlayingFrom,
                                             outputDevice = resolvedOutput,
                                             lyricLine = resolvedLyric,
-                                            elapsedText = elapsedText
+                                            elapsedText = elapsedText,
+                                            showVolumeSlider = showVolumeSlider
                                         )
                                     }
                                 }
@@ -779,7 +783,8 @@ private fun DefaultSkinLivePreview(
     lyricLine: String?,
     progressFraction: Float,
     elapsedText: String,
-    remainingText: String
+    remainingText: String,
+    showVolumeSlider: Boolean = true
 ) {
     val bgTop = lerp(palette.dominant, Color(0xFF28121A), 0.38f)
     val bgMid = lerp(palette.deepMuted, Color(0xFF1E0E13), 0.45f)
@@ -933,13 +938,15 @@ private fun DefaultSkinLivePreview(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.FastRewind, contentDescription = null, tint = ink, modifier = Modifier.size(if (compact) 8.dp else 10.dp))
+                Icon(Icons.Filled.Repeat, contentDescription = null, tint = ink, modifier = Modifier.size(if (compact) 8.dp else 10.dp))
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = ink, modifier = Modifier.size(if (compact) 10.dp else 13.dp))
-                Icon(Icons.Filled.FastForward, contentDescription = null, tint = ink, modifier = Modifier.size(if (compact) 8.dp else 10.dp))
+                Icon(Icons.Filled.OndemandVideo, contentDescription = null, tint = ink, modifier = Modifier.size(if (compact) 8.dp else 10.dp))
             }
 
-            Spacer(Modifier.height(if (compact) 3.dp else 5.dp))
-            PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            if (showVolumeSlider) {
+                Spacer(Modifier.height(if (compact) 3.dp else 5.dp))
+                PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            }
 
             if (!compact) {
                 Spacer(Modifier.height(4.dp))
@@ -959,7 +966,8 @@ private fun VinylSkinLivePreview(
     audioSpec: String,
     playingFrom: String,
     outputDevice: String,
-    lyricLine: String?
+    lyricLine: String?,
+    showVolumeSlider: Boolean = true
 ) {
     val bgTop = lerp(palette.dominant, Color(0xFF2B1018), 0.56f)
     val bgMid = lerp(palette.deepMuted, Color(0xFF210D13), 0.60f)
@@ -1178,7 +1186,9 @@ private fun VinylSkinLivePreview(
                 )
             }
 
-            PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            if (showVolumeSlider) {
+                PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            }
 
             if (!compact) {
                 PreviewBottomToolbar(ink = ink, outputDevice = outputDevice)
@@ -1196,7 +1206,8 @@ private fun PosterSkinLivePreview(
     playingFrom: String,
     outputDevice: String,
     lyricLine: String?,
-    elapsedText: String
+    elapsedText: String,
+    showVolumeSlider: Boolean = true
 ) {
     val bgTop = lerp(palette.dominant, Color(0xFF2E121B), 0.50f)
     val bgMid = lerp(palette.deepMuted, Color(0xFF210D13), 0.56f)
@@ -1326,7 +1337,9 @@ private fun PosterSkinLivePreview(
                 )
             }
 
-            PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            if (showVolumeSlider) {
+                PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            }
 
             if (!compact) {
                 PreviewBottomToolbar(ink = ink, outputDevice = outputDevice)
@@ -1356,18 +1369,18 @@ private fun PreviewSideControlStack(
     val icons = if (compact) {
         listOf(
             Icons.Outlined.FavoriteBorder,
-            Icons.Filled.FastRewind,
+            Icons.Filled.Repeat,
             Icons.Filled.PlayArrow,
-            Icons.Filled.FastForward
+            Icons.Filled.OndemandVideo
         )
     } else {
         listOf(
             Icons.Filled.ScreenRotation,
             Icons.Filled.MoreHoriz,
             Icons.Outlined.FavoriteBorder,
-            Icons.Filled.FastRewind,
+            Icons.Filled.Repeat,
             Icons.Filled.PlayArrow,
-            Icons.Filled.FastForward
+            Icons.Filled.OndemandVideo
         )
     }
     Column(

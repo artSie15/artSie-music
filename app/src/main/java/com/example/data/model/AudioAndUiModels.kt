@@ -146,6 +146,7 @@ data class UserPreferences(
     val dynamicCoverColorBgEnabled: Boolean = true,
     val nowPlayingBgBlurEnabled: Boolean = true,
     val nowPlayingBgBlurDp: Float = 14f,
+    val showNowPlayingVolumeSlider: Boolean = true,
     val wallpaperEnabled: Boolean = true,
     val customWallpaperPath: String? = null,
     val wallpaperBlurDp: Float = 0f,

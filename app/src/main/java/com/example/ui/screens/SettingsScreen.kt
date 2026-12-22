@@ -183,7 +183,7 @@ fun SettingsScreen(
         "theme", "appearance", "colors", "palette", "preset", "light", "rose",
         "sunset", "midnight", "deep space", "aurora", "custom", "wallpaper",
         "blur", "dim", "skin", "vinyl", "liquid glass", "keep screen on",
-        "blend", "animation", "glass", "video"
+        "blend", "animation", "glass", "video", "now playing", "volume", "slider"
     )
     val showVoiceSection = matchesSetting("voice", "microphone", "tts", "spoken", "feedback", "command")
     val showEqSection = matchesSetting("equalizer", "eq", "spatial", "bass", "mid", "treble", "balance", "preset", "audio")
@@ -738,7 +738,7 @@ fun SettingsScreen(
                             text = if (prefs.nowPlayingSkin == NowPlayingSkin.VINYL) {
                                 "${prefs.vinylFinish.label} • ${if (prefs.vinylLandscapeFullDisc) "Full disc" else "Cropped"}"
                             } else {
-                                "Skin, dynamic cover background & blur"
+                                "Skin, cover background, blur & volume slider"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1289,6 +1289,19 @@ private fun NowPlayingSkinSettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+
+                    Text(
+                        text = stringResource(R.string.settings_np_controls_section_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_np_volume_slider_title),
+                        subtitle = stringResource(R.string.settings_np_volume_slider_subtitle),
+                        checked = prefs.showNowPlayingVolumeSlider,
+                        onCheckedChange = { v -> onUpdatePrefs { it.copy(showNowPlayingVolumeSlider = v) } },
+                        modifier = Modifier.testTag("settings_now_playing_volume_slider_switch")
+                    )
 
                     Text(
                         "Vinyl Finish",

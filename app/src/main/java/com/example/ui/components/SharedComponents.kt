@@ -100,6 +100,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,8 +129,12 @@ import com.example.data.model.AudioPipelineState
 import com.example.data.model.DownloadStatus
 import com.example.data.model.QualityBadge
 import com.example.data.model.Track
+import com.example.data.repository.LyricsEngine
 import com.example.data.repository.OnlineArtworkResolver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
@@ -1076,6 +1081,7 @@ fun TagEditorDialog(
     onSave: (String, String, String, String, Int, String, Int) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var title by remember(track.id) { mutableStateOf(track.title) }
     var artist by remember(track.id) { mutableStateOf(track.artist) }
     var albumArtist by remember(track.id) { mutableStateOf(track.albumArtist) }
@@ -1086,13 +1092,14 @@ fun TagEditorDialog(
 
     var lyricsText by remember(track.id) { mutableStateOf("") }
     var lyricsTouched by remember(track.id) { mutableStateOf(false) }
+    var ignoreInitialLyricsLoad by remember(track.id) { mutableStateOf(false) }
     var isLoadingLyrics by remember(track.id) { mutableStateOf(true) }
     var lrcStatusNote by remember(track.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(track.id) {
         isLoadingLyrics = true
         val loaded = runCatching { onLoadEditableLyrics(track) }.getOrDefault("")
-        if (!lyricsTouched) {
+        if (!lyricsTouched && !ignoreInitialLyricsLoad) {
             lyricsText = loaded
         }
         isLoadingLyrics = false
@@ -1102,21 +1109,24 @@ fun TagEditorDialog(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        LyricsEngine.readLyricsFromUri(context, uri)
+                    }
+                }.onSuccess { text ->
+                    if (text.isNotBlank()) {
+                        lyricsText = text
+                        lyricsTouched = true
+                        ignoreInitialLyricsLoad = true
+                        val lineCount = text.lines().count { it.isNotBlank() }
+                        lrcStatusNote = "Imported .lrc ($lineCount lines) — tap Save Tags to apply"
+                    } else {
+                        lrcStatusNote = "Selected .lrc file was empty"
+                    }
+                }.onFailure {
+                    lrcStatusNote = "Could not read .lrc file"
                 }
-            }.onSuccess { text ->
-                if (!text.isNullOrBlank()) {
-                    lyricsText = text.replace("\r\n", "\n").replace('\r', '\n')
-                    lyricsTouched = true
-                    val lineCount = lyricsText.lines().count { it.isNotBlank() }
-                    lrcStatusNote = "Imported .lrc ($lineCount lines)"
-                } else {
-                    lrcStatusNote = "Selected .lrc file was empty"
-                }
-            }.onFailure {
-                lrcStatusNote = "Could not read .lrc file"
             }
         }
     }
@@ -1209,7 +1219,8 @@ fun TagEditorDialog(
                                 onRemoveOnlineLyrics(track)
                                 lyricsText = ""
                                 lyricsTouched = false
-                                lrcStatusNote = "Removed online lyrics — paste or import a .LRC to save as main lyrics"
+                                ignoreInitialLyricsLoad = true
+                                lrcStatusNote = "Removed online lyrics — paste or import a .LRC, then tap Save Tags"
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1248,6 +1259,9 @@ fun TagEditorDialog(
         },
         confirmButton = {
             Button(onClick = {
+                if (lyricsTouched) {
+                    onSaveLyrics(track, lyricsText)
+                }
                 onSave(
                     title,
                     artist,
@@ -1257,9 +1271,6 @@ fun TagEditorDialog(
                     genre,
                     year.toIntOrNull() ?: track.year
                 )
-                if (lyricsTouched) {
-                    onSaveLyrics(track, lyricsText)
-                }
             }) { Text("Save Tags") }
         },
         dismissButton = {

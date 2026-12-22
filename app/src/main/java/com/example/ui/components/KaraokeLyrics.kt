@@ -66,6 +66,9 @@ private val WHITESPACE_REGEX = Regex("\\s+")
 private val FLUID_ENTER_EASE = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
 private val FLUID_EXIT_EASE = CubicBezierEasing(0.36f, 0f, 0.24f, 1f)
 private const val LINE_TRANSITION_DURATION_MS = 640
+private const val LINE_EXIT_DURATION_MS = 760L
+private const val PRE_EXIT_SETTLE_MS = 120L
+private const val PRE_EXIT_MIN_GAP_MS = 260L
 private const val INTRO_DOTS_MIN_LEAD_MS = 1500L
 private const val INTRO_DOTS_EXIT_LEAD_MS = 380L
 
@@ -245,6 +248,52 @@ private fun staggeredWordProgress(
     return easing.transform(local)
 }
 
+private fun staggeredWordProgressLinear(
+    globalProgress: Float,
+    wordIndex: Int,
+    wordCount: Int,
+    window: Float
+): Float {
+    val clamped = globalProgress.coerceIn(0f, 1f)
+    if (wordCount <= 1) return clamped
+    val maxStart = (1f - window).coerceAtLeast(0f)
+    val start = (wordIndex.toFloat() / (wordCount - 1).coerceAtLeast(1)) * maxStart
+    return ((clamped - start) / window).coerceIn(0f, 1f)
+}
+
+private data class WordExitTransform(
+    val translationYPx: Float,
+    val scale: Float,
+    val alpha: Float
+)
+
+/**
+ * 3-phase per-word exit transform for local word progress [localT] in [0f, 1f]:
+ * 1) slide upward smoothly, 2) zoom in cleanly, 3) fade out smoothly.
+ */
+private fun computeWordExitTransform(
+    localT: Float,
+    slideUpPx: Float,
+    maxZoomDelta: Float
+): WordExitTransform {
+    val t = localT.coerceIn(0f, 1f)
+    // Phase 1: Slide upward (0.00 -> 0.44 brisk glide, gently coasting through the tail)
+    val slideMain = FLUID_ENTER_EASE.transform((t / 0.44f).coerceIn(0f, 1f))
+    val slideTail = ((t - 0.44f).coerceAtLeast(0f) / 0.56f).coerceIn(0f, 1f)
+    val slideFraction = (slideMain * 0.78f + slideTail * 0.22f).coerceIn(0f, 1f)
+    val ty = -slideUpPx * slideFraction
+
+    // Phase 2: Zoom in (0.20 -> 0.76 smooth expansion right after word lifts upward)
+    val zoomP = FLUID_EXIT_EASE.transform(((t - 0.20f) / 0.56f).coerceIn(0f, 1f))
+    val scale = 1f + maxZoomDelta * zoomP
+
+    // Phase 3: Fade smoothly (holds crisp through slide-up, dissolves cleanly as zoom peaks)
+    val fadeP = ((t - 0.44f) / 0.56f).coerceIn(0f, 1f)
+    val alpha = (1f - fadeP).pow(1.45f).coerceIn(0f, 1f)
+
+    return WordExitTransform(translationYPx = ty, scale = scale, alpha = alpha)
+}
+
 /**
  * Renders a single line of lyrics with GPU-accelerated word-by-word feathered ink sweep,
  * line-level optical Gaussian blur focus-rack entrance / dissolve exit (API 31+, smooth fade
@@ -285,14 +334,15 @@ fun KaraokeSweepLine(
     val lineTransitionModifier = Modifier.graphicsLayer {
         clip = false
         if (!reduceAnimation && exitProgressProvider != null) {
+            // Keep line wrapper unscaled & unshifted so each word visibly slides up,
+            // zooms in, and fades out sequentially; apply soft optical blur only during fade tail.
             val raw = exitProgressProvider().coerceIn(0f, 1f)
-            val xp = FLUID_EXIT_EASE.transform(raw)
-            val s = 1f + 0.045f * xp
-            scaleX = s
-            scaleY = s
-            translationY = -lineExitShiftPx * xp
-            alpha = (1f - xp).pow(1.38f).coerceIn(0f, 1f)
-            renderEffect = getCachedBlurEffect(maxBlurPx * 0.85f * xp)
+            val blurPhase = ((raw - 0.34f) / 0.66f).coerceIn(0f, 1f)
+            scaleX = 1f
+            scaleY = 1f
+            translationY = 0f
+            alpha = 1f
+            renderEffect = getCachedBlurEffect(maxBlurPx * 0.72f * blurPhase)
         } else if (!reduceAnimation && enterProgressProvider != null) {
             val raw = enterProgressProvider().coerceIn(0f, 1f)
             val wp = FLUID_ENTER_EASE.transform(raw)
@@ -344,7 +394,11 @@ fun KaraokeSweepLine(
     }
     val enterShiftXPx = remember(density) { with(density) { 8.dp.toPx() } }
     val enterShiftYPx = remember(density) { with(density) { 10.dp.toPx() } }
-    val exitShiftYPx = remember(density) { with(density) { 7.dp.toPx() } }
+    val exitShiftYPx = remember(density, baseFontSize) {
+        val dp = if (baseFontSize.value >= 28f) 28.dp else 14.dp
+        with(density) { dp.toPx() }
+    }
+    val exitZoomDelta = if (baseFontSize.value >= 28f) 0.34f else 0.22f
     val activeShadow = remember(activeWordColor) {
         Shadow(
             color = activeWordColor.copy(alpha = 0.48f),
@@ -394,6 +448,7 @@ fun KaraokeSweepLine(
                 enterShiftXPx = enterShiftXPx,
                 enterShiftYPx = enterShiftYPx,
                 exitShiftYPx = exitShiftYPx,
+                exitZoomDelta = exitZoomDelta,
                 reduceAnimation = reduceAnimation,
                 enterProgressProvider = enterProgressProvider,
                 exitProgressProvider = exitProgressProvider,
@@ -420,6 +475,7 @@ private fun KaraokeSweepWord(
     enterShiftXPx: Float,
     enterShiftYPx: Float,
     exitShiftYPx: Float,
+    exitZoomDelta: Float,
     reduceAnimation: Boolean,
     enterProgressProvider: (() -> Float)?,
     exitProgressProvider: (() -> Float)?,
@@ -478,7 +534,7 @@ private fun KaraokeSweepWord(
             }
 
             // Overlapping word-by-word gentle sweep-in wave
-            if (!reduceAnimation && enterProgressProvider != null) {
+            if (!reduceAnimation && enterProgressProvider != null && exitProgressProvider == null) {
                 val wp = staggeredWordProgress(
                     globalProgress = enterProgressProvider(),
                     wordIndex = wordIndex,
@@ -492,18 +548,22 @@ private fun KaraokeSweepWord(
                 a *= wp
             }
 
-            // Subtle cascading drift-out paired with line-level optical blur dissolve
+            // 3-phase staggered word-by-word exit: slide upward -> zoom in -> fade smoothly
             if (!reduceAnimation && exitProgressProvider != null) {
-                val xp = staggeredWordProgress(
+                val localT = staggeredWordProgressLinear(
                     globalProgress = exitProgressProvider(),
                     wordIndex = wordIndex,
                     wordCount = wordCount,
-                    window = 0.62f,
-                    easing = FLUID_EXIT_EASE
+                    window = 0.56f
                 )
-                s *= 1f + 0.07f * xp
-                ty -= exitShiftYPx * xp
-                a *= (1f - xp).pow(1.2f)
+                val xform = computeWordExitTransform(
+                    localT = localT,
+                    slideUpPx = exitShiftYPx,
+                    maxZoomDelta = exitZoomDelta
+                )
+                ty += xform.translationYPx
+                s *= xform.scale
+                a *= xform.alpha
             }
 
             translationX = tx
@@ -676,6 +736,7 @@ fun TwoLineKaraokeLyricsView(
     var displayedIdx by remember(lines) { mutableIntStateOf(activeIdx) }
     var outgoingLine by remember(lines) { mutableStateOf<Pair<Int, LyricLine>?>(null) }
     var outgoingDriftY by remember(lines) { mutableStateOf(0f) }
+    var outgoingStartExitProgress by remember(lines) { mutableStateOf(0f) }
     val slideAnim = remember { Animatable(1f) }
     val verticalDriftAnim = remember { Animatable(0f) }
     val density = LocalDensity.current
@@ -689,6 +750,24 @@ fun TwoLineKaraokeLyricsView(
     }
     val floatAmpPx = remember(density, isPosterScale) {
         if (isPosterScale) with(density) { 2.6.dp.toPx() } else 0f
+    }
+
+    val activeLineForPreExit = lines.getOrNull(displayedIdx)
+    val activeNextTsForPreExit = lines.getOrNull(displayedIdx + 1)?.timestampMs
+    val currentLineWords = remember(activeLineForPreExit?.timestampMs, activeLineForPreExit?.text, activeLineForPreExit?.words, activeNextTsForPreExit) {
+        activeLineForPreExit?.let { resolveKaraokeWords(it, activeNextTsForPreExit) }.orEmpty()
+    }
+    val currentPreExitProgress = if (!reduceAnimation && !showIntroDots && currentLineWords.isNotEmpty()) {
+        val lastEndMs = currentLineWords.last().endMs
+        val hasPauseAfter = activeNextTsForPreExit == null || activeNextTsForPreExit - lastEndMs >= PRE_EXIT_MIN_GAP_MS
+        val startExitMs = lastEndMs + PRE_EXIT_SETTLE_MS
+        if (hasPauseAfter && effectivePosMs > startExitMs) {
+            ((effectivePosMs - startExitMs).toFloat() / LINE_EXIT_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    } else {
+        0f
     }
 
     fun targetDriftPxFor(idx: Int): Float {
@@ -725,6 +804,7 @@ fun TwoLineKaraokeLyricsView(
     LaunchedEffect(activeIdx, lines, showIntroDots) {
         if (showIntroDots) {
             outgoingLine = null
+            outgoingStartExitProgress = 0f
             displayedIdx = 0
             slideAnim.snapTo(0f)
             return@LaunchedEffect
@@ -732,6 +812,7 @@ fun TwoLineKaraokeLyricsView(
         val enteringFromIntro = displayedIdx == 0 && slideAnim.value < 0.05f && activeIdx == 0
         if (enteringFromIntro && !reduceAnimation) {
             outgoingLine = null
+            outgoingStartExitProgress = 0f
             slideAnim.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = LINE_TRANSITION_DURATION_MS, easing = FLUID_ENTER_EASE)
@@ -743,15 +824,21 @@ fun TwoLineKaraokeLyricsView(
         if (isForwardStep && !reduceAnimation && displayedIdx in lines.indices) {
             outgoingLine = displayedIdx to lines[displayedIdx]
             outgoingDriftY = verticalDriftAnim.value
+            outgoingStartExitProgress = currentPreExitProgress
             displayedIdx = activeIdx
             slideAnim.snapTo(0f)
             slideAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = LINE_TRANSITION_DURATION_MS, easing = FLUID_ENTER_EASE)
+                animationSpec = tween(
+                    durationMillis = LINE_EXIT_DURATION_MS.toInt(),
+                    easing = androidx.compose.animation.core.LinearEasing
+                )
             )
             outgoingLine = null
+            outgoingStartExitProgress = 0f
         } else {
             outgoingLine = null
+            outgoingStartExitProgress = 0f
             displayedIdx = activeIdx
             slideAnim.snapTo(if (reduceAnimation) 1f else 0f)
             if (!reduceAnimation) {
@@ -769,6 +856,17 @@ fun TwoLineKaraokeLyricsView(
     val currentNextTs = nextLine?.timestampMs
     val outPair = outgoingLine
     val transitionProvider: () -> Float = remember(slideAnim) { { slideAnim.value } }
+    val outgoingExitProvider: () -> Float = remember(slideAnim, outgoingStartExitProgress) {
+        {
+            val start = outgoingStartExitProgress.coerceIn(0f, 1f)
+            (start + (1f - start) * slideAnim.value).coerceIn(0f, 1f)
+        }
+    }
+    val currentExitProvider: (() -> Float)? = if (currentPreExitProgress > 0.001f && !reduceAnimation) {
+        { currentPreExitProgress }
+    } else {
+        null
+    }
     val showEnterTransition = !reduceAnimation && (outPair != null || slideAnim.value < 0.999f)
 
     // Continuous subtle organic buoyancy while a line lingers on screen
@@ -818,7 +916,7 @@ fun TwoLineKaraokeLyricsView(
                         activeWordColor = textColor,
                         upcomingColor = textColor.copy(alpha = 0.55f),
                         reduceAnimation = reduceAnimation,
-                        exitProgressProvider = transitionProvider
+                        exitProgressProvider = outgoingExitProvider
                     )
                 }
             }
@@ -831,7 +929,8 @@ fun TwoLineKaraokeLyricsView(
                     },
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Top slot: Current active line sweeps & focuses smoothly in at its new vertical slot
+                // Top slot: Current active line sweeps & focuses smoothly in at its new vertical slot,
+                // then immediately slides word-by-word upward, zooms in, and fades out once done sweeping.
                 if (currentLine != null) {
                     Box(
                         modifier = Modifier
@@ -852,7 +951,8 @@ fun TwoLineKaraokeLyricsView(
                             activeWordColor = textColor,
                             upcomingColor = textColor.copy(alpha = 0.36f),
                             reduceAnimation = reduceAnimation,
-                            enterProgressProvider = if (showEnterTransition) transitionProvider else null
+                            enterProgressProvider = if (showEnterTransition && currentExitProvider == null) transitionProvider else null,
+                            exitProgressProvider = currentExitProvider
                         )
                     }
                 }
