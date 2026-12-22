@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -358,6 +360,48 @@ fun KaraokeSweepLine(
         }
     }
 
+    // Offscreen layers created by alpha < 1f or RenderEffect clip strictly to the composable's
+    // own layout bounds. Expand the graphicsLayer box outward (and pull it back in .layout)
+    // so words sliding upward, zooming in, and blurring fade smoothly with zero edge clipping
+    // while keeping text wrapping and placement pixel-identical.
+    val isPosterLine = baseFontSize.value >= 28f
+    val verticalBleedDp = if (isPosterLine) 72.dp else 36.dp
+    val horizontalBleedDp = if (isPosterLine) 48.dp else 24.dp
+    val verticalBleedPx = remember(density, verticalBleedDp) {
+        with(density) { verticalBleedDp.roundToPx() }
+    }
+    val horizontalBleedPx = remember(density, horizontalBleedDp) {
+        with(density) { horizontalBleedDp.roundToPx() }
+    }
+
+    val unclippedTransitionModifier = Modifier
+        .layout { measurable, constraints ->
+            val extraW = horizontalBleedPx * 2
+            val extraH = verticalBleedPx * 2
+            val expandedConstraints = Constraints(
+                minWidth = (constraints.minWidth + extraW).coerceAtLeast(0),
+                maxWidth = if (constraints.hasBoundedWidth) {
+                    (constraints.maxWidth + extraW).coerceAtLeast(constraints.minWidth + extraW)
+                } else {
+                    Constraints.Infinity
+                },
+                minHeight = (constraints.minHeight + extraH).coerceAtLeast(0),
+                maxHeight = if (constraints.hasBoundedHeight) {
+                    (constraints.maxHeight + extraH).coerceAtLeast(constraints.minHeight + extraH)
+                } else {
+                    Constraints.Infinity
+                }
+            )
+            val placeable = measurable.measure(expandedConstraints)
+            val reportedW = (placeable.width - extraW).coerceAtLeast(0)
+            val reportedH = (placeable.height - extraH).coerceAtLeast(0)
+            layout(reportedW, reportedH) {
+                placeable.place(-horizontalBleedPx, -verticalBleedPx)
+            }
+        }
+        .then(lineTransitionModifier)
+        .padding(horizontal = horizontalBleedDp, vertical = verticalBleedDp)
+
     val words = remember(line.timestampMs, line.text, line.words, nextLineTimestampMs, maxWordsPerFlow) {
         resolveKaraokeWords(line, nextLineTimestampMs).take(maxWordsPerFlow)
     }
@@ -369,13 +413,14 @@ fun KaraokeSweepLine(
                 fontWeight = FontWeight.Bold
             )
         }
-        Text(
-            text = line.text,
-            style = fallbackStyle,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier.then(lineTransitionModifier)
-        )
+        Box(modifier = modifier.then(unclippedTransitionModifier)) {
+            Text(
+                text = line.text,
+                style = fallbackStyle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         return
     }
 
@@ -411,7 +456,7 @@ fun KaraokeSweepLine(
     }
 
     FlowRow(
-        modifier = modifier.then(lineTransitionModifier),
+        modifier = modifier.then(unclippedTransitionModifier),
         horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
