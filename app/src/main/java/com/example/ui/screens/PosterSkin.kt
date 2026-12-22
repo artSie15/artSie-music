@@ -20,14 +20,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.LyricsDocument
 import com.example.data.model.Track
+import com.example.data.model.VideoQualityOption
 import com.example.ui.components.ArtworkCutShape
 import com.example.ui.components.ArtworkVisualSlot
 import com.example.ui.components.CoverSlideState
@@ -120,6 +129,11 @@ fun PosterArtworkHeader(
     showTitleOverlay: Boolean = true,
     mediaContent: (@Composable () -> Unit)? = null,
     onExitVideo: (() -> Unit)? = null,
+    availableVideoQualities: List<VideoQualityOption> = emptyList(),
+    activeVideoUri: String? = null,
+    activeVideoQualityLabel: String? = null,
+    isLoadingVideoQualities: Boolean = false,
+    onSelectVideoQuality: ((VideoQualityOption) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeSlideState = coverSlideState ?: remember { CoverSlideState() }
@@ -268,13 +282,27 @@ fun PosterArtworkHeader(
         }
 
         if (onExitVideo != null) {
-            PosterAudioOnlyPill(
-                onClick = onExitVideo,
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 6.dp, end = 12.dp)
-            )
+                    .padding(top = 6.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (onSelectVideoQuality != null &&
+                    (availableVideoQualities.isNotEmpty() || isLoadingVideoQualities || !activeVideoQualityLabel.isNullOrBlank())
+                ) {
+                    PosterVideoQualityPill(
+                        availableQualities = availableVideoQualities,
+                        activeVideoUri = activeVideoUri,
+                        activeQualityLabel = activeVideoQualityLabel,
+                        isLoading = isLoadingVideoQualities,
+                        onSelectQuality = onSelectVideoQuality
+                    )
+                }
+                PosterAudioOnlyPill(onClick = onExitVideo)
+            }
         }
 
         // Curved sweeping arc scrubber hugging the bottom edge of the poster
@@ -312,6 +340,11 @@ fun PosterLandscapeArtworkPanel(
     onLongPressArtwork: () -> Unit = {},
     mediaContent: (@Composable () -> Unit)? = null,
     onExitVideo: (() -> Unit)? = null,
+    availableVideoQualities: List<VideoQualityOption> = emptyList(),
+    activeVideoUri: String? = null,
+    activeVideoQualityLabel: String? = null,
+    isLoadingVideoQualities: Boolean = false,
+    onSelectVideoQuality: ((VideoQualityOption) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeSlideState = coverSlideState ?: remember { CoverSlideState() }
@@ -408,13 +441,27 @@ fun PosterLandscapeArtworkPanel(
         }
 
         if (onExitVideo != null) {
-            PosterAudioOnlyPill(
-                onClick = onExitVideo,
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(top = 6.dp, start = 12.dp)
-            )
+                    .padding(top = 6.dp, start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PosterAudioOnlyPill(onClick = onExitVideo)
+                if (onSelectVideoQuality != null &&
+                    (availableVideoQualities.isNotEmpty() || isLoadingVideoQualities || !activeVideoQualityLabel.isNullOrBlank())
+                ) {
+                    PosterVideoQualityPill(
+                        availableQualities = availableVideoQualities,
+                        activeVideoUri = activeVideoUri,
+                        activeQualityLabel = activeVideoQualityLabel,
+                        isLoading = isLoadingVideoQualities,
+                        onSelectQuality = onSelectVideoQuality
+                    )
+                }
+            }
         }
 
         // Scoped to the right-edge curved strip so cover art stays freely swipeable and long-pressable
@@ -461,6 +508,144 @@ private fun PosterAudioOnlyPill(
                 color = Color.White,
                 maxLines = 1
             )
+        }
+    }
+}
+
+@Composable
+private fun PosterVideoQualityPill(
+    availableQualities: List<VideoQualityOption>,
+    activeVideoUri: String?,
+    activeQualityLabel: String?,
+    isLoading: Boolean,
+    onSelectQuality: (VideoQualityOption) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val activeOption = remember(availableQualities, activeVideoUri) {
+        availableQualities.firstOrNull { !activeVideoUri.isNullOrBlank() && it.streamUrl == activeVideoUri }
+    }
+    val displayText = activeOption?.shortPillLabel
+        ?: activeQualityLabel?.takeIf { it.isNotBlank() }
+        ?: if (isLoading) "…" else stringResource(R.string.video_quality_auto)
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { if (availableQualities.isNotEmpty()) expanded = true },
+            enabled = availableQualities.isNotEmpty(),
+            color = Color.Black.copy(alpha = 0.48f),
+            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("poster_video_quality_btn")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isLoading && availableQualities.isEmpty()) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 1.5.dp,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+                Text(
+                    text = displayText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1
+                )
+                if (availableQualities.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.cd_video_quality_selector),
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = Color(0xF0181A20),
+            modifier = Modifier.testTag("poster_video_quality_menu")
+        ) {
+            Text(
+                text = stringResource(R.string.video_quality_picker_title),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White.copy(alpha = 0.65f),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+            if (isLoading && availableQualities.isEmpty()) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.video_quality_loading),
+                            color = Color.White.copy(alpha = 0.8f)
+                        )
+                    },
+                    onClick = {},
+                    enabled = false
+                )
+            } else {
+                availableQualities.forEachIndexed { index, option ->
+                    val isSelected = option.streamUrl == activeVideoUri ||
+                        (activeOption == null && index == 0 && activeQualityLabel == option.shortPillLabel)
+                    val isLowestDefault = index == 0 && option.heightPx > 0
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.88f)
+                                )
+                                Text(
+                                    text = option.container,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.56f)
+                                )
+                                if (isLowestDefault) {
+                                    Text(
+                                        text = stringResource(R.string.video_quality_default_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF9EE7B7)
+                                    )
+                                }
+                            }
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = option.label,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectQuality(option)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("video_quality_option_${option.heightPx.takeIf { it > 0 } ?: "auto"}")
+                    )
+                }
+            }
         }
     }
 }

@@ -1044,6 +1044,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun setVolumePercent(percent: Int) = container.playbackManager.setVolumePercent(percent)
     fun setVoiceDucking(ducked: Boolean) = container.playbackManager.setVoiceDucking(ducked)
     fun toggleVideoMode() = container.playbackManager.toggleVideoMode()
+    fun selectVideoQuality(option: com.example.data.model.VideoQualityOption) =
+        container.playbackManager.selectVideoQuality(option)
     fun setSleepTimer(minutes: Int?) = container.playbackManager.setSleepTimerMinutes(minutes)
 
     private var preMuteVolumePercent: Int = 80
@@ -1898,7 +1900,10 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             companionAudioUrl = format.companionAudioUrl.takeIf { it.isNotBlank() },
             companionAudioMimeType = format.companionAudioMimeType.takeIf { it.isNotBlank() },
             companionAudioBitrateKbps = format.companionAudioBitrateKbps,
-            isAdaptiveVideo = format.isAdaptiveVideo
+            isAdaptiveVideo = format.isAdaptiveVideo,
+            targetHeightPx = format.heightPx,
+            preferredContainer = format.container,
+            clientUsed = format.clientUsed.takeIf { it.isNotBlank() }
         )
         if (isVideo) {
             if (format.streamUrl.startsWith("https://") || format.streamUrl.startsWith("http://")) {

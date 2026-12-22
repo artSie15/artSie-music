@@ -189,6 +189,7 @@ import com.example.data.model.NowPlayingSkin
 import com.example.data.model.SourceType
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
+import com.example.data.model.VideoQualityOption
 import com.example.data.model.VinylFinish
 import com.example.data.repository.OnlineArtworkResolver
 import com.example.data.repository.OnlineCoverArtResult
@@ -257,6 +258,7 @@ fun NowPlayingScreen(
     onSetVolumePercent: (Int) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onToggleVideoMode: () -> Unit,
+    onSelectVideoQuality: (VideoQualityOption) -> Unit = {},
     onOpenPipelineInspector: () -> Unit,
     onToggleRomanize: (Boolean) -> Unit,
     onSelectLyricsStyle: (LyricsAnimationStyle) -> Unit,
@@ -1208,6 +1210,7 @@ fun NowPlayingScreen(
                         )
                     },
                     onExitVideo = onToggleVideoMode,
+                    onSelectVideoQuality = onSelectVideoQuality,
                     onBack = onBack,
                     onOpenLayoutPicker = { showLayoutPicker = true },
                     onOpenMoreMenu = { showMoreMenu = true },
@@ -2794,6 +2797,7 @@ private fun PosterNowPlayingSkin(
     targetArtworkAlphaProvider: (() -> Float)? = null,
     videoContent: (@Composable () -> Unit)? = null,
     onExitVideo: (() -> Unit)? = null,
+    onSelectVideoQuality: ((VideoQualityOption) -> Unit)? = null,
     onBack: () -> Unit,
     onOpenLayoutPicker: () -> Unit,
     onOpenMoreMenu: () -> Unit,
@@ -2855,6 +2859,11 @@ private fun PosterNowPlayingSkin(
                     onLongPressArtwork = onOpenLayoutPicker,
                     mediaContent = videoContent,
                     onExitVideo = onExitVideo,
+                    availableVideoQualities = playbackState.availableVideoQualities,
+                    activeVideoUri = playbackState.activeVideoUri,
+                    activeVideoQualityLabel = playbackState.activeVideoShortLabel,
+                    isLoadingVideoQualities = playbackState.isLoadingVideoQualities,
+                    onSelectVideoQuality = onSelectVideoQuality,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3099,6 +3108,11 @@ private fun PosterNowPlayingSkin(
                 showTitleOverlay = true,
                 mediaContent = videoContent,
                 onExitVideo = onExitVideo,
+                availableVideoQualities = playbackState.availableVideoQualities,
+                activeVideoUri = playbackState.activeVideoUri,
+                activeVideoQualityLabel = playbackState.activeVideoShortLabel,
+                isLoadingVideoQualities = playbackState.isLoadingVideoQualities,
+                onSelectVideoQuality = onSelectVideoQuality,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()

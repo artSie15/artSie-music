@@ -165,6 +165,11 @@
     <string name="settings_np_bg_blend_disabled_hint">Turn off Disable Blend Effects in Appearance to enable these options.</string>
     <string name="video_mode_audio_only">Audio Only</string>
     <string name="cd_exit_video_mode">Switch to audio only</string>
+    <string name="cd_video_quality_selector">Select video resolution</string>
+    <string name="video_quality_picker_title">Video Quality</string>
+    <string name="video_quality_loading">Finding resolutions…</string>
+    <string name="video_quality_default_badge">Fastest</string>
+    <string name="video_quality_auto">Auto</string>
     <string name="folder_cached_songs_title">Cached Online Songs</string>
     <string name="download_sheet_rename">Rename</string>
     <string name="download_sheet_change">Change</string>

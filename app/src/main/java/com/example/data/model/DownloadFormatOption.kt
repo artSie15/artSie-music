@@ -136,7 +136,10 @@ data class DownloadRequestOptions(
     val companionAudioUrl: String? = null,
     val companionAudioMimeType: String? = null,
     val companionAudioBitrateKbps: Int = 0,
-    val isAdaptiveVideo: Boolean = false
+    val isAdaptiveVideo: Boolean = false,
+    val targetHeightPx: Int = 0,
+    val preferredContainer: String? = null,
+    val clientUsed: String? = null
 )
 
 data class DownloadOptionsSheetState(

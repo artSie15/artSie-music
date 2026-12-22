@@ -130,8 +130,20 @@ class AppContainer(application: Application) {
         streamingVideoFastPeek = { track ->
             youTubeMusicRepository.peekCachedVideoTrack(track)
         }
+        streamingVideoQualityPeek = { track ->
+            youTubeMusicRepository.peekCachedVideoQuality(track)
+        }
         streamingVideoResolver = { track, forceRefresh ->
             youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track, forceRefresh)
+        }
+        streamingVideoByHeightResolver = { track, forceRefresh, preferredHeightPx ->
+            youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track, forceRefresh, preferredHeightPx)
+        }
+        streamingVideoQualitiesResolver = { track, forceRefresh ->
+            youTubeMusicRepository.fetchPlayableVideoQualities(track, forceRefresh)
+        }
+        onVideoQualitySelected = { track, option ->
+            youTubeMusicRepository.cacheSelectedVideoQuality(track, option)
         }
         onStreamPlaybackError = { failedTrack ->
             if (failedTrack.isOpenMusicTrack) {
@@ -221,6 +233,15 @@ class AppContainer(application: Application) {
         },
         videoStreamRefresher = { track ->
             youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track, forceRefresh = true)
+        },
+        videoFormatRefresher = { track, targetHeightPx, preferredContainer, excludedUrls, excludedClients ->
+            youTubeMusicRepository.resolveDownloadVideoCandidatesForRetry(
+                track = track,
+                targetHeightPx = targetHeightPx,
+                preferredContainer = preferredContainer,
+                excludedUrls = excludedUrls,
+                excludedClients = excludedClients
+            )
         },
         authHeadersProvider = musicSourceConfigStore::authHeadersForUrl
     ).also { dm ->

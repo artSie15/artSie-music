@@ -2020,4 +2020,133 @@ class ArtSongCoreTests {
         val hybrid = "[ar:Artist]\n[ti:Title]\n[00:00.00]\nPlain line one\nPlain line two"
         assertEquals("Plain line one\nPlain line two", LyricsEngine.stripLrcTagsForPlainFallback(hybrid))
     }
+
+    @Test
+    fun videoDownloadRangeAndClientTagHelpersWork() {
+        val gvUrl = "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1700000000&clen=48123456&c=ANDROID_VR&itag=137"
+        val gvPathClenUrl = "https://rr3---sn-abc.googlevideo.com/videoplayback/clen/9123456/c/IOS"
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1700000000/file/index.m3u8"
+        val otherUrl = "https://example.com/media/clip.mp4"
+
+        assertTrue(com.example.data.remote.InnerTubeClient.isGoogleVideoPlaybackUrl(gvUrl))
+        assertTrue(com.example.data.remote.InnerTubeClient.isGoogleVideoPlaybackUrl(gvPathClenUrl))
+        assertFalse(com.example.data.remote.InnerTubeClient.isGoogleVideoPlaybackUrl(hlsUrl))
+        assertFalse(com.example.data.remote.InnerTubeClient.isGoogleVideoPlaybackUrl(otherUrl))
+
+        assertEquals(48_123_456L, com.example.data.repository.DownloadManager.parseClenFromUrl(gvUrl))
+        assertEquals(9_123_456L, com.example.data.repository.DownloadManager.parseClenFromUrl(gvPathClenUrl))
+        assertEquals(-1L, com.example.data.repository.DownloadManager.parseClenFromUrl(otherUrl))
+
+        assertEquals(48_123_456L, com.example.data.repository.DownloadManager.parseDocumentSizeFromContentRange("bytes 0-524287/48123456"))
+        assertEquals(-1L, com.example.data.repository.DownloadManager.parseDocumentSizeFromContentRange("bytes 0-524287/*"))
+        assertEquals(-1L, com.example.data.repository.DownloadManager.parseDocumentSizeFromContentRange(null))
+
+        // Exact c= boundary checks: c=WEB_REMIX must resolve to music.youtube.com, c=ANDROID_VR must omit Origin
+        val webRemixUrl = "https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&itag=137"
+        assertEquals("https://music.youtube.com", com.example.data.remote.InnerTubeClient.originForStreamUrl(webRemixUrl))
+        assertEquals(null, com.example.data.remote.InnerTubeClient.originForStreamUrl(gvUrl))
+        assertTrue(com.example.data.remote.InnerTubeClient.userAgentForStreamUrl(gvUrl).contains("vr.oculus"))
+
+        val fakeCustomUrl = "https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR_BETA&itag=137"
+        assertEquals(null, com.example.data.remote.InnerTubeClient.extractClientTagFromStreamUrl(fakeCustomUrl))
+
+        val reqOpts = com.example.data.model.DownloadRequestOptions(
+            isVideo = true,
+            extensionOverride = "mp4",
+            targetHeightPx = 1080,
+            preferredContainer = "MP4",
+            clientUsed = "ANDROID_VR"
+        )
+        assertEquals(1080, reqOpts.targetHeightPx)
+        assertEquals("MP4", reqOpts.preferredContainer)
+        assertEquals("ANDROID_VR", reqOpts.clientUsed)
+    }
+
+    @Test
+    fun videoQualitySelectionAndLowestDefaultWork() {
+        val q2160 = com.example.data.model.VideoQualityOption(
+            id = "v2160", heightPx = 2160, label = "4K HD", container = "WEBM", ext = "webm",
+            mimeType = "video/webm", bitrateKbps = 12_000,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=313",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+            isAdaptive = true
+        )
+        val q1440 = com.example.data.model.VideoQualityOption(
+            id = "v1440", heightPx = 1440, label = "2K HD", container = "WEBM", ext = "webm",
+            mimeType = "video/webm", bitrateKbps = 6_000,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=271",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+            isAdaptive = true
+        )
+        val q1080 = com.example.data.model.VideoQualityOption(
+            id = "v1080", heightPx = 1080, label = "1080P HD", container = "MP4", ext = "mp4",
+            mimeType = "video/mp4", bitrateKbps = 3_500,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=137",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+            isAdaptive = true
+        )
+        val q360AdaptiveWebm = com.example.data.model.VideoQualityOption(
+            id = "v360_adp_webm", heightPx = 360, label = "360P", container = "WEBM", ext = "webm",
+            mimeType = "video/webm", bitrateKbps = 450,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=243",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+            isAdaptive = true
+        )
+        val q360ProgressiveMp4 = com.example.data.model.VideoQualityOption(
+            id = "v360_prog_mp4", heightPx = 360, label = "360P", container = "MP4", ext = "mp4",
+            mimeType = "video/mp4", bitrateKbps = 600,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=18",
+            isAdaptive = false
+        )
+        val q144AdaptiveMp4 = com.example.data.model.VideoQualityOption(
+            id = "v144_adp_mp4", heightPx = 144, label = "144P", container = "MP4", ext = "mp4",
+            mimeType = "video/mp4", bitrateKbps = 120,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=160",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+            isAdaptive = true
+        )
+        val q144AdaptiveWebm = com.example.data.model.VideoQualityOption(
+            id = "v144_adp_webm", heightPx = 144, label = "144P", container = "WEBM", ext = "webm",
+            mimeType = "video/webm", bitrateKbps = 90,
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=278",
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+            isAdaptive = true
+        )
+        val qHlsAuto = com.example.data.model.VideoQualityOption(
+            id = "vhls", heightPx = 0, label = "AUTO", container = "HLS", ext = "m3u8",
+            mimeType = "application/x-mpegURL", bitrateKbps = 1_200,
+            streamUrl = "https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8",
+            isHls = true
+        )
+
+        val raw = listOf(q2160, qHlsAuto, q1080, q360AdaptiveWebm, q1440, q144AdaptiveWebm, q360ProgressiveMp4, q144AdaptiveMp4)
+        val deduped = com.example.data.model.VideoQualityOption.dedupeByResolutionLowestFirst(raw)
+
+        // All resolutions (144p -> 360p -> 1080p -> 1440p -> 2160p -> HLS AUTO) preserved in ascending order
+        assertEquals(listOf(144, 360, 1080, 1440, 2160, 0), deduped.map { it.heightPx })
+        // Tie-breakers: MP4 beats WEBM at 144p; progressive MP4 beats adaptive WEBM at 360p
+        assertEquals("v144_adp_mp4", deduped[0].id)
+        assertEquals("v360_prog_mp4", deduped[1].id)
+
+        // Default selection is lowest resolution (144p) for near-instant start
+        assertEquals("v144_adp_mp4", com.example.data.model.VideoQualityOption.pickDefaultLowestQuality(raw)?.id)
+
+        // Closest lookup honors exact match, falls back to closest lower
+        assertEquals("v1080", com.example.data.model.VideoQualityOption.findClosestOrLowest(raw, 1080)?.id)
+        assertEquals("v360_prog_mp4", com.example.data.model.VideoQualityOption.findClosestOrLowest(raw, 720)?.id)
+
+        // Short pill labels
+        assertEquals("144P", q144AdaptiveMp4.shortPillLabel)
+        assertEquals("360P", q360ProgressiveMp4.shortPillLabel)
+        assertEquals("1080P", q1080.shortPillLabel)
+        assertEquals("2K", q1440.shortPillLabel)
+        assertEquals("4K", q2160.shortPillLabel)
+        assertEquals("AUTO", qHlsAuto.shortPillLabel)
+
+        // Distinct cache keys per resolution itag so switching never collides in SimpleCache
+        val keys = listOf(q144AdaptiveMp4, q360ProgressiveMp4, q1080, q2160).map {
+            com.example.playback.StreamCacheProvider.computeCacheKey("vid99", it.streamUrl)
+        }
+        assertEquals(4, keys.filterNotNull().toSet().size)
+    }
 }

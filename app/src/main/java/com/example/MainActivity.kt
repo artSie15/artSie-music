@@ -1277,6 +1277,7 @@ fun ArtSongRootApp(
                         onSetVolumePercent = vm::setVolumePercent,
                         onSetSleepTimer = vm::setSleepTimer,
                         onToggleVideoMode = vm::toggleVideoMode,
+                        onSelectVideoQuality = vm::selectVideoQuality,
                         onOpenPipelineInspector = { showPipelineInspector = true },
                         onToggleRomanize = { enabled ->
                             vm.updatePreferences { it.copy(autoRomanizeLyrics = enabled) }

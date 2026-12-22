@@ -27,6 +27,7 @@ import com.example.data.model.PartySessionState
 import com.example.data.model.TasteMemory
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
+import com.example.data.model.VideoQualityOption
 import com.example.data.remote.InnerTubeClient
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -61,10 +62,23 @@ data class PlaybackUiState(
     val isVideoModeActive: Boolean = false,
     val isLoadingVideo: Boolean = false,
     val activeVideoUri: String? = null,
+    val availableVideoQualities: List<VideoQualityOption> = emptyList(),
+    val isLoadingVideoQualities: Boolean = false,
+    val activeVideoHeightPx: Int = 0,
+    val activeVideoQualityLabel: String? = null,
     val canUndoQueueChange: Boolean = false,
     val playbackError: String? = null,
     val requiresGoogleSignIn: Boolean = false
-)
+) {
+    val activeVideoShortLabel: String?
+        get() = when {
+            activeVideoHeightPx >= 2160 -> "4K"
+            activeVideoHeightPx >= 1440 -> "2K"
+            activeVideoHeightPx > 0 -> "${activeVideoHeightPx}P"
+            !activeVideoQualityLabel.isNullOrBlank() -> activeVideoQualityLabel.uppercase(java.util.Locale.US).removeSuffix(" HD").trim()
+            else -> availableVideoQualities.firstOrNull { it.streamUrl == activeVideoUri }?.shortPillLabel
+        }
+}
 
 class PlaybackManager(
     private val context: Context,
@@ -104,6 +118,7 @@ class PlaybackManager(
     private var lookaheadJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
     private var videoResolveJob: Job? = null
+    private var videoQualitiesJob: Job? = null
     private var isResolvingActiveTrack = false
     private var isBufferingActiveTrack = false
     private var lastPlaybackBusyReported = false
@@ -112,6 +127,7 @@ class PlaybackManager(
     private val videoRetryCountByTrackId = mutableMapOf<String, Int>()
     private val audioTrackBackupById = mutableMapOf<String, Track>()
     private val resolvedVideoUrlById = mutableMapOf<String, String>()
+    private val selectedVideoHeightById = mutableMapOf<String, Int>()
     private var consecutiveFailureCount = 0
     private var lastRecordedPlayTrackId: String? = null
     private var lastRecordedPlayAtMs: Long = 0L
@@ -156,7 +172,11 @@ class PlaybackManager(
     var streamingUriResolver: (suspend (Track, Boolean) -> Track)? = null
     var streamingResultResolver: (suspend (Track, Boolean) -> Result<Track>)? = null
     var streamingVideoFastPeek: ((Track) -> Track?)? = null
+    var streamingVideoQualityPeek: ((Track) -> Pair<Int, String?>?)? = null
     var streamingVideoResolver: (suspend (Track, Boolean) -> Result<Track>)? = null
+    var streamingVideoByHeightResolver: (suspend (Track, Boolean, Int) -> Result<Track>)? = null
+    var streamingVideoQualitiesResolver: (suspend (Track, Boolean) -> Result<List<VideoQualityOption>>)? = null
+    var onVideoQualitySelected: ((Track, VideoQualityOption) -> Unit)? = null
     var onStreamPlaybackError: ((Track) -> Unit)? = null
     var onStreamPlaybackSuccess: ((Track) -> Unit)? = null
     var onVideoStreamPlaybackError: ((Track, String?) -> Unit)? = null
@@ -317,6 +337,19 @@ class PlaybackManager(
                     else -> resolvedVideoUrlById[current.id]
                         ?: current.videoStreamUrl?.takeIf { !InnerTubeClient.isWatchPageUrl(it) && it.isNotBlank() }
                 }
+                val sameTrack = current?.id != null && current.id == _uiState.value.currentTrack?.id
+                if (!sameTrack) {
+                    videoQualitiesJob?.cancel()
+                }
+                val cachedQualityInfo = if (keepVideoForNext && current != null && !current.hasDirectVideoContainer && nextActiveVideoUri != null) {
+                    if (sameTrack && (_uiState.value.activeVideoHeightPx > 0 || !_uiState.value.activeVideoQualityLabel.isNullOrBlank())) {
+                        _uiState.value.activeVideoHeightPx to _uiState.value.activeVideoQualityLabel
+                    } else {
+                        streamingVideoQualityPeek?.invoke(current)
+                    }
+                } else {
+                    null
+                }
                 _uiState.value = _uiState.value.copy(
                     currentTrack = current,
                     currentIndex = idx,
@@ -324,12 +357,20 @@ class PlaybackManager(
                     isVideoModeActive = keepVideoForNext,
                     isLoadingVideo = keepVideoForNext && nextActiveVideoUri == null,
                     activeVideoUri = nextActiveVideoUri,
+                    availableVideoQualities = if (keepVideoForNext && sameTrack) _uiState.value.availableVideoQualities else emptyList(),
+                    isLoadingVideoQualities = if (keepVideoForNext && sameTrack) _uiState.value.isLoadingVideoQualities else false,
+                    activeVideoHeightPx = cachedQualityInfo?.first ?: 0,
+                    activeVideoQualityLabel = cachedQualityInfo?.second,
                     playbackError = null,
                     requiresGoogleSignIn = false
                 )
                 if (current != null) {
-                    if (keepVideoForNext && !current.hasDirectVideoContainer && nextActiveVideoUri == null) {
-                        resolveAndSwitchToVideo(current, idx, forceRefresh = false)
+                    if (keepVideoForNext && !current.hasDirectVideoContainer) {
+                        if (nextActiveVideoUri == null) {
+                            resolveAndSwitchToVideo(current, idx, forceRefresh = false)
+                        } else if (!sameTrack || _uiState.value.availableVideoQualities.isEmpty()) {
+                            loadAvailableVideoQualities(current, forceRefresh = false)
+                        }
                     }
                     recordPlayedTrackAsync(current)
                     handleDacLeadInAndPipeline(current, _uiState.value.queue, idx)
@@ -387,18 +428,23 @@ class PlaybackManager(
                     _uiState.value.isVideoModeActive &&
                     !current.hasDirectVideoContainer &&
                     !failedVideoUri.isNullOrBlank() &&
-                    streamingVideoResolver != null
+                    (streamingVideoByHeightResolver != null || streamingVideoResolver != null)
                 ) {
                     val vAttempts = videoRetryCountByTrackId[current.id] ?: 0
+                    val activeHeight = selectedVideoHeightById[current.id] ?: _uiState.value.activeVideoHeightPx
                     onVideoStreamPlaybackError?.invoke(current, failedVideoUri)
                     resolvedVideoUrlById.remove(current.id)
                     if (vAttempts < 2 && !isTransientNetworkPlaybackError(error)) {
                         videoRetryCountByTrackId[current.id] = vAttempts + 1
+                        // On first retry keep selected resolution if > 0; on second retry fall back to lowest resolution (0)
+                        val retryHeight = if (vAttempts == 0 && activeHeight > 0) activeHeight else 0
+                        if (retryHeight == 0) selectedVideoHeightById.remove(current.id)
                         resolveAndSwitchToVideo(
                             track = current,
                             index = idx,
                             forceRefresh = true,
-                            fallbackToAudioOnFailure = true
+                            fallbackToAudioOnFailure = true,
+                            preferredHeightPx = retryHeight
                         )
                         return
                     } else if (vAttempts < 1 && isTransientNetworkPlaybackError(error)) {
@@ -407,7 +453,8 @@ class PlaybackManager(
                             track = current,
                             index = idx,
                             forceRefresh = false,
-                            fallbackToAudioOnFailure = true
+                            fallbackToAudioOnFailure = true,
+                            preferredHeightPx = activeHeight
                         )
                         return
                     } else {
@@ -1362,6 +1409,7 @@ class PlaybackManager(
         val idx = state.currentIndex
         val ctrl = controller
         videoResolveJob?.cancel()
+        videoQualitiesJob?.cancel()
 
         if (state.isVideoModeActive) {
             // Switch back to Audio Only cleanly without losing playback position
@@ -1369,7 +1417,11 @@ class PlaybackManager(
             _uiState.value = state.copy(
                 isVideoModeActive = false,
                 isLoadingVideo = false,
-                activeVideoUri = null
+                activeVideoUri = null,
+                availableVideoQualities = emptyList(),
+                isLoadingVideoQualities = false,
+                activeVideoHeightPx = 0,
+                activeVideoQualityLabel = null
             )
             if (current.hasDirectVideoContainer || ctrl == null) return
             val currentMediaUri = ctrl.currentMediaItem?.localConfiguration?.uri?.toString()
@@ -1395,6 +1447,10 @@ class PlaybackManager(
                 isVideoModeActive = true,
                 isLoadingVideo = false,
                 activeVideoUri = current.uri,
+                availableVideoQualities = emptyList(),
+                isLoadingVideoQualities = false,
+                activeVideoHeightPx = 0,
+                activeVideoQualityLabel = null,
                 playbackError = null
             )
             if (ctrl != null && ctrl.playbackState == Player.STATE_IDLE) {
@@ -1412,49 +1468,124 @@ class PlaybackManager(
         if (fastVideoTrack != null && ctrl != null && idx in 0 until ctrl.mediaItemCount) {
             val videoUrl = fastVideoTrack.videoStreamUrl!!
             resolvedVideoUrlById[current.id] = videoUrl
+            val cachedQuality = streamingVideoQualityPeek?.invoke(current)
             updateQueueTrackAt(idx, fastVideoTrack)
             _uiState.value = _uiState.value.copy(
                 isVideoModeActive = true,
                 isLoadingVideo = false,
                 activeVideoUri = videoUrl,
+                activeVideoHeightPx = cachedQuality?.first ?: 0,
+                activeVideoQualityLabel = cachedQuality?.second,
                 playbackError = null
             )
             swapActiveMediaItemPreservingPosition(ctrl, idx, fastVideoTrack, useVideo = true)
+            loadAvailableVideoQualities(current, forceRefresh = false)
             return
         }
 
+        // Default to lowest available resolution (0) so video playback starts almost instantaneously.
+        selectedVideoHeightById.remove(current.id)
         _uiState.value = state.copy(
             isVideoModeActive = true,
             isLoadingVideo = true,
             activeVideoUri = null,
+            availableVideoQualities = emptyList(),
+            isLoadingVideoQualities = false,
+            activeVideoHeightPx = 0,
+            activeVideoQualityLabel = null,
             playbackError = null
         )
         resolveAndSwitchToVideo(
             track = current,
             index = idx,
             forceRefresh = false,
-            fallbackToAudioOnFailure = false
+            fallbackToAudioOnFailure = false,
+            preferredHeightPx = 0
         )
+    }
+
+    fun selectVideoQuality(option: VideoQualityOption) {
+        val state = _uiState.value
+        val current = state.currentTrack ?: return
+        if (!state.isVideoModeActive || current.hasDirectVideoContainer) return
+        val ctrl = controller ?: return
+        val idx = state.currentIndex
+        if (idx !in 0 until ctrl.mediaItemCount) return
+        if (option.streamUrl.isBlank() || option.streamUrl == state.activeVideoUri) return
+
+        videoResolveJob?.cancel()
+        onVideoQualitySelected?.invoke(current, option)
+        resolvedVideoUrlById[current.id] = option.streamUrl
+        if (option.heightPx > 0) {
+            selectedVideoHeightById[current.id] = option.heightPx
+        } else {
+            selectedVideoHeightById.remove(current.id)
+        }
+        videoRetryCountByTrackId[current.id] = 0
+        if (!current.hasDirectVideoContainer && !current.isUnresolvedRemoteUri) {
+            audioTrackBackupById.putIfAbsent(current.id, current)
+        }
+        val merged = current.copy(videoStreamUrl = option.streamUrl)
+        updateQueueTrackAt(idx, merged)
+        _uiState.value = state.copy(
+            isLoadingVideo = false,
+            activeVideoUri = option.streamUrl,
+            activeVideoHeightPx = option.heightPx,
+            activeVideoQualityLabel = option.label,
+            playbackError = null
+        )
+        swapActiveMediaItemPreservingPosition(ctrl, idx, merged, useVideo = true)
+    }
+
+    private fun loadAvailableVideoQualities(track: Track, forceRefresh: Boolean = false) {
+        val qualitiesResolver = streamingVideoQualitiesResolver ?: return
+        if (track.hasDirectVideoContainer) return
+        videoQualitiesJob?.cancel()
+        _uiState.value = _uiState.value.copy(isLoadingVideoQualities = true)
+        videoQualitiesJob = scope.launch {
+            val result = qualitiesResolver.invoke(track, forceRefresh)
+            val latest = _uiState.value
+            if (latest.currentTrack?.id != track.id || !latest.isVideoModeActive) {
+                return@launch
+            }
+            val list = result.getOrNull().orEmpty()
+            val sorted = VideoQualityOption.dedupeByResolutionLowestFirst(list)
+            val matched = sorted.firstOrNull { it.streamUrl == latest.activeVideoUri }
+                ?: sorted.firstOrNull { latest.activeVideoHeightPx > 0 && it.heightPx == latest.activeVideoHeightPx }
+            _uiState.value = latest.copy(
+                availableVideoQualities = sorted,
+                isLoadingVideoQualities = false,
+                activeVideoHeightPx = matched?.heightPx ?: latest.activeVideoHeightPx,
+                activeVideoQualityLabel = matched?.label ?: latest.activeVideoQualityLabel
+            )
+        }
     }
 
     private fun resolveAndSwitchToVideo(
         track: Track,
         index: Int,
         forceRefresh: Boolean,
-        fallbackToAudioOnFailure: Boolean = false
+        fallbackToAudioOnFailure: Boolean = false,
+        preferredHeightPx: Int = 0
     ) {
-        val resolver = streamingVideoResolver ?: run {
+        val hasResolver = streamingVideoByHeightResolver != null || streamingVideoResolver != null
+        if (!hasResolver) {
             _uiState.value = _uiState.value.copy(
                 isVideoModeActive = false,
                 isLoadingVideo = false,
                 activeVideoUri = null,
+                availableVideoQualities = emptyList(),
+                isLoadingVideoQualities = false,
+                activeVideoHeightPx = 0,
+                activeVideoQualityLabel = null,
                 playbackError = "Video streaming is not available for this track."
             )
             return
         }
         videoResolveJob?.cancel()
         videoResolveJob = scope.launch {
-            val result = resolver.invoke(track, forceRefresh)
+            val result = streamingVideoByHeightResolver?.invoke(track, forceRefresh, preferredHeightPx)
+                ?: streamingVideoResolver!!.invoke(track, forceRefresh)
             val latestState = _uiState.value
             if (latestState.currentTrack?.id != track.id || !latestState.isVideoModeActive) {
                 return@launch
@@ -1469,14 +1600,18 @@ class PlaybackManager(
                 if (!track.hasDirectVideoContainer && !track.isUnresolvedRemoteUri) {
                     audioTrackBackupById.putIfAbsent(track.id, track)
                 }
+                val qualityInfo = streamingVideoQualityPeek?.invoke(track)
                 val merged = resolved.copy(videoStreamUrl = videoUrl)
                 updateQueueTrackAt(index, merged)
                 _uiState.value = _uiState.value.copy(
                     isLoadingVideo = false,
                     activeVideoUri = videoUrl,
+                    activeVideoHeightPx = qualityInfo?.first ?: preferredHeightPx,
+                    activeVideoQualityLabel = qualityInfo?.second,
                     playbackError = null
                 )
                 swapActiveMediaItemPreservingPosition(ctrl, index, merged, useVideo = true)
+                loadAvailableVideoQualities(track, forceRefresh = forceRefresh)
             } else {
                 val err = result.exceptionOrNull()
                 val msg = if (isLikelyOfflineError(err)) {
@@ -1492,6 +1627,10 @@ class PlaybackManager(
                         isVideoModeActive = false,
                         isLoadingVideo = false,
                         activeVideoUri = null,
+                        availableVideoQualities = emptyList(),
+                        isLoadingVideoQualities = false,
+                        activeVideoHeightPx = 0,
+                        activeVideoQualityLabel = null,
                         playbackError = msg
                     )
                 }
@@ -1505,10 +1644,15 @@ class PlaybackManager(
         resumePosMs: Long,
         message: String?
     ) {
+        videoQualitiesJob?.cancel()
         _uiState.value = _uiState.value.copy(
             isVideoModeActive = false,
             isLoadingVideo = false,
             activeVideoUri = null,
+            availableVideoQualities = emptyList(),
+            isLoadingVideoQualities = false,
+            activeVideoHeightPx = 0,
+            activeVideoQualityLabel = null,
             playbackError = message
         )
         val ctrl = controller ?: return

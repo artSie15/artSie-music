@@ -13,6 +13,7 @@ import com.example.data.model.HomeShelfItem
 import com.example.data.model.ShelfItemType
 import com.example.data.model.TasteMemory
 import com.example.data.model.Track
+import com.example.data.model.VideoQualityOption
 import com.example.data.remote.InnerTubeClient
 import com.example.data.remote.ResolvedAudioStream
 import com.example.playback.DiagnosticLogger
@@ -57,6 +58,7 @@ class YouTubeMusicRepository(
     private val videoStreamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
     private val offlineVideoUris = ConcurrentHashMap<String, String>()
     private val downloadFormatsCache = ConcurrentHashMap<String, Pair<Long, List<DownloadFormatOption>>>()
+    private val playableVideoQualitiesCache = ConcurrentHashMap<String, Pair<Long, List<VideoQualityOption>>>()
     private val failedClientsByVideoId = ConcurrentHashMap<String, MutableSet<String>>()
     private val failedUrlsByVideoId = ConcurrentHashMap<String, MutableSet<String>>()
     private val failedVideoClientsByVideoId = ConcurrentHashMap<String, MutableSet<String>>()
@@ -472,7 +474,9 @@ class YouTubeMusicRepository(
                             clientUsed = entry.clientUsed,
                             isVideo = true,
                             mimeType = entry.mimeType,
-                            companionAudioUrl = entry.companionAudioUrl
+                            companionAudioUrl = entry.companionAudioUrl,
+                            heightPx = entry.heightPx,
+                            qualityLabel = entry.qualityLabel
                         )
                         videoStreamCache.putIfAbsent(vid, stream)
                         if (!stream.companionAudioUrl.isNullOrBlank()) {
@@ -494,7 +498,9 @@ class YouTubeMusicRepository(
                     expiresAtMs = s.expiresAtMs,
                     clientUsed = s.clientUsed,
                     mimeType = s.mimeType,
-                    companionAudioUrl = s.companionAudioUrl
+                    companionAudioUrl = s.companionAudioUrl,
+                    heightPx = s.heightPx,
+                    qualityLabel = s.qualityLabel
                 )
             }
             videoCacheFile.writeText(json.encodeToString(snapshot))
@@ -576,6 +582,81 @@ class YouTubeMusicRepository(
         res
     }
 
+    suspend fun resolveDownloadVideoCandidatesForRetry(
+        track: Track,
+        targetHeightPx: Int,
+        preferredContainer: String?,
+        excludedUrls: Set<String>,
+        excludedClients: Set<String>
+    ): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
+        val vid = extractVideoId(track) ?: return@withContext emptyList()
+        downloadFormatsCache.remove(vid)
+        innerTubeClient.fetchDownloadVideoRetryCandidates(
+            videoId = vid,
+            targetHeightPx = targetHeightPx,
+            preferredContainer = preferredContainer,
+            trackDurationMs = track.durationMs,
+            excludedClients = excludedClients,
+            excludedUrls = excludedUrls
+        )
+    }
+
+    suspend fun fetchPlayableVideoQualities(
+        track: Track,
+        forceRefresh: Boolean = false
+    ): Result<List<VideoQualityOption>> = withContext(Dispatchers.IO) {
+        if (track.hasDirectVideoContainer) {
+            return@withContext Result.success(emptyList())
+        }
+        val vid = extractVideoId(track)
+            ?: return@withContext Result.failure(IllegalStateException("No online video qualities for this track."))
+        if (findOfflineLocalVideoUri(vid) != null) {
+            return@withContext Result.success(emptyList())
+        }
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = playableVideoQualitiesCache[vid]
+            if (cached != null && now - cached.first < DOWNLOAD_FORMATS_TTL_MS && cached.second.isNotEmpty()) {
+                val fresh = cached.second.filter { it.expiresAtMs <= 0L || now < it.expiresAtMs - 60_000L }
+                if (fresh.isNotEmpty()) {
+                    return@withContext Result.success(fresh)
+                }
+            }
+        }
+        val excludedClients = if (forceRefresh) failedVideoClientsByVideoId[vid]?.toSet().orEmpty() else emptySet()
+        val excludedUrls = if (forceRefresh) failedVideoUrlsByVideoId[vid]?.toSet().orEmpty() else emptySet()
+        val res = innerTubeClient.fetchPlayableVideoQualities(
+            videoId = vid,
+            trackDurationMs = track.durationMs,
+            excludedClients = excludedClients,
+            excludedUrls = excludedUrls
+        )
+        res.onSuccess { list ->
+            if (list.isNotEmpty()) {
+                playableVideoQualitiesCache[vid] = System.currentTimeMillis() to list
+            }
+        }
+        res
+    }
+
+    fun cacheSelectedVideoQuality(track: Track, option: VideoQualityOption) {
+        val vid = extractVideoId(track) ?: return
+        VideoCompanionAudioRegistry.register(option.streamUrl, option.companionAudioUrl, vid)
+        videoStreamCache[vid] = ResolvedAudioStream(
+            url = option.streamUrl,
+            codec = option.codec,
+            bitrateKbps = option.bitrateKbps.coerceAtLeast(128),
+            expiresAtMs = if (option.expiresAtMs > 0L) option.expiresAtMs else System.currentTimeMillis() + 45 * 60_000L,
+            clientUsed = option.clientUsed,
+            isVideo = true,
+            mimeType = option.mimeType,
+            companionAudioUrl = option.companionAudioUrl,
+            heightPx = option.heightPx,
+            qualityLabel = option.label
+        )
+        persistVideoCache()
+    }
+
     fun peekCachedVideoTrack(track: Track): Track? {
         if (track.hasDirectVideoContainer) return track
         val vid = extractVideoId(track) ?: return null
@@ -594,9 +675,23 @@ class YouTubeMusicRepository(
         return null
     }
 
+    fun peekCachedVideoQuality(track: Track): Pair<Int, String?>? {
+        val vid = extractVideoId(track) ?: return null
+        if (findOfflineLocalVideoUri(vid) != null) return null
+        ensureVideoCacheLoaded()
+        val cached = videoStreamCache[vid] ?: return null
+        val label = cached.qualityLabel ?: DownloadFormatOption.videoQualityLabel(cached.heightPx).takeIf { cached.heightPx > 0 }
+        return if (cached.heightPx > 0 || !label.isNullOrBlank()) {
+            cached.heightPx to label
+        } else {
+            null
+        }
+    }
+
     suspend fun resolveVideoTrackForPlaybackResult(
         track: Track,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        preferredHeightPx: Int = 0
     ): Result<Track> = withContext(Dispatchers.IO) {
         if (track.hasDirectVideoContainer) {
             return@withContext Result.success(track)
@@ -619,7 +714,8 @@ class YouTubeMusicRepository(
         ensureVideoCacheLoaded()
         if (!forceRefresh) {
             val cached = videoStreamCache[vid]
-            if (cached != null) {
+            val matchesRequestedHeight = preferredHeightPx <= 0 || cached?.heightPx == preferredHeightPx
+            if (cached != null && matchesRequestedHeight) {
                 val isFresh = System.currentTimeMillis() < cached.expiresAtMs - 60_000L
                 val isCompleteOffline = cached.companionAudioUrl.isNullOrBlank() &&
                     streamCacheProvider?.hasCompleteCachedStream(vid, cached.url) == true
@@ -635,14 +731,15 @@ class YouTubeMusicRepository(
         val resolvedResult = innerTubeClient.resolveVideoStream(
             videoId = vid,
             excludedClients = excludedClients,
-            excludedUrls = excludedUrls
+            excludedUrls = excludedUrls,
+            preferredHeightPx = preferredHeightPx
         )
         resolvedResult.fold(
             onSuccess = { stream ->
                 videoStreamCache[vid] = stream
                 VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, vid)
                 persistVideoCache()
-                logger.log("YouTubeMusic", "Resolved video for $vid via ${stream.clientUsed}")
+                logger.log("YouTubeMusic", "Resolved video for $vid via ${stream.clientUsed} (${stream.qualityLabel ?: "${stream.heightPx}p"})")
                 Result.success(track.copy(videoStreamUrl = stream.url))
             },
             onFailure = { err ->
@@ -666,6 +763,7 @@ class YouTubeMusicRepository(
     fun markVideoStreamFailed(track: Track, failedUrl: String?) {
         val vid = extractVideoId(track) ?: return
         val cached = videoStreamCache.remove(vid)
+        playableVideoQualitiesCache.remove(vid)
         val urlSet = failedVideoUrlsByVideoId.getOrPut(vid) { ConcurrentHashMap.newKeySet() }
         val urlToRecord = failedUrl?.takeIf { it.startsWith("http") }
             ?: track.videoStreamUrl?.takeIf { it.startsWith("http") && !InnerTubeClient.isWatchPageUrl(it) }
@@ -712,6 +810,8 @@ class YouTubeMusicRepository(
         authCookieStore.saveCookies(rawCookies)
         streamCache.clear()
         videoStreamCache.clear()
+        downloadFormatsCache.clear()
+        playableVideoQualitiesCache.clear()
         resolveAttemptedAtMs.clear()
         openingBufferedAtMs.clear()
         _readyStreamVideoIds.value = emptySet()
@@ -733,6 +833,8 @@ class YouTubeMusicRepository(
         authCookieStore.clearSession()
         streamCache.clear()
         videoStreamCache.clear()
+        downloadFormatsCache.clear()
+        playableVideoQualitiesCache.clear()
         resolveAttemptedAtMs.clear()
         openingBufferedAtMs.clear()
         _readyStreamVideoIds.value = emptySet()
@@ -791,12 +893,14 @@ class YouTubeMusicRepository(
         val expiresAtMs: Long,
         val clientUsed: String,
         val mimeType: String? = null,
-        val companionAudioUrl: String? = null
+        val companionAudioUrl: String? = null,
+        val heightPx: Int = 0,
+        val qualityLabel: String? = null
     )
 
     companion object {
         const val FEED_CACHE_TTL_MS = 10 * 60_000L // 10 minutes
-        private const val DOWNLOAD_FORMATS_TTL_MS = 10 * 60_000L
+        private const val DOWNLOAD_FORMATS_TTL_MS = 5 * 60_000L
         private const val OFFLINE_VIDEO_DIR = "offline_videos"
         private const val MAX_VISIBLE_PREWARM_BATCH = 24
         private const val MAX_OPENING_PREBUFFER_BATCH = 6
