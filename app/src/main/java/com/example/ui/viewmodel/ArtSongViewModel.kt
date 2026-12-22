@@ -1918,7 +1918,10 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             }
             viewModelScope.launch {
                 _statusBanner.value = "Preparing video download: ${track.title}..."
-                val result = container.youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track)
+                val result = container.youTubeMusicRepository.resolveVideoTrackForPlaybackResult(
+                    track = track,
+                    preferredHeightPx = format.heightPx
+                )
                 result.fold(
                     onSuccess = { resolved ->
                         val vUrl = resolved.videoStreamUrl

@@ -231,6 +231,45 @@ private class HttpStreamFailureException(
     message: String
 ) : IllegalStateException(message)
 
+private class VideoCandidateMismatchException(
+    val failedUrl: String,
+    message: String
+) : IllegalStateException(message)
+
+private data class VerifiedVideoInfo(
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val rotation: Int,
+    val videoMime: String,
+    val audioMime: String?,
+    val containerExt: String,
+    val containerMime: String
+) {
+    val displayHeightPx: Int
+        get() = when {
+            width > 0 && height > 0 -> minOf(width, height)
+            else -> height.coerceAtLeast(0)
+        }
+}
+
+private data class VideoDownloadOutcome(
+    val savedUri: String,
+    val actualWidthPx: Int = 0,
+    val actualHeightPx: Int = 0,
+    val actualExt: String = "mp4"
+) {
+    fun summaryTag(requestedHeightPx: Int): String {
+        val extTag = actualExt.uppercase(Locale.US).ifBlank { "MP4" }
+        val resHeight = if (actualWidthPx > 0 && actualHeightPx > 0) {
+            DownloadManager.canonicalVideoTierHeight(actualWidthPx, actualHeightPx)
+        } else {
+            requestedHeightPx
+        }
+        return if (resHeight > 0) "${resHeight}P $extTag" else extTag
+    }
+}
+
 class DownloadManager(
     private val context: Context,
     private val downloadDao: DownloadDao,
@@ -238,6 +277,7 @@ class DownloadManager(
     sharedHttpClient: OkHttpClient = OkHttpClient(),
     private val streamRefresher: (suspend (Track) -> Result<Track>)? = null,
     private val videoStreamRefresher: (suspend (Track) -> Result<Track>)? = null,
+    private val videoHeightStreamRefresher: (suspend (Track, Int) -> Result<Track>)? = null,
     private val videoFormatRefresher: (
         suspend (
             track: Track,
@@ -420,19 +460,37 @@ class DownloadManager(
                         return@runCatching downloadAndMuxAdaptiveVideo(
                             track = track,
                             prefs = prefs,
-                            finalFolder = finalFolder,
-                            finalFilename = finalFilename,
-                            ext = ext,
-                            mimeType = mimeType,
+                            playlistName = playlistName,
+                            customFileName = options.customFileName,
+                            expectedExt = ext,
+                            targetHeightPx = options.targetHeightPx,
+                            strictHeightCheck = false,
+                            requireMp4 = ext == "mp4",
                             videoUrl = track.uri,
                             audioUrl = options.companionAudioUrl!!,
+                            onDisplayDestChanged = { nextDest ->
+                                if (nextDest != displayDest) {
+                                    displayDest = nextDest
+                                    downloadDao.upsertTask(
+                                        initialTask.copy(
+                                            sourceUri = initialTask.sourceUri,
+                                            destinationPath = nextDest,
+                                            progressPercent = lastReportedPct.coerceAtLeast(4)
+                                        )
+                                    )
+                                }
+                            },
                             onProgress = onProgress
                         )
                     }
 
                     val preparedTrack = if (options.isVideo && track.isUnresolvedRemoteUri) {
-                        val refresher = videoStreamRefresher ?: error("No video stream resolver configured for ${track.title}")
-                        val refreshed = refresher(track).getOrElse { throw it }
+                        val refreshed = if (options.targetHeightPx > 0 && videoHeightStreamRefresher != null) {
+                            videoHeightStreamRefresher.invoke(track, options.targetHeightPx).getOrElse { throw it }
+                        } else {
+                            val refresher = videoStreamRefresher ?: error("No video stream resolver configured for ${track.title}")
+                            refresher(track).getOrElse { throw it }
+                        }
                         val resolvedVideoUri = refreshed.videoStreamUrl
                             ?: error("Could not resolve video stream for '${track.title}'")
                         refreshed.copy(uri = resolvedVideoUri)
@@ -529,24 +587,29 @@ class DownloadManager(
                             )
                             DownloadLocationMode.PUBLIC_MUSIC_ARTSONG -> {
                                 if (options.isVideo) {
-                                    saveToPublicVideo(finalFolder, finalFilename, mimeType, taggedTrack, pushback, totalBytes, onProgress)
+                                    saveToPublicVideo(finalFolder, finalFilename, mimeType, taggedTrack, pushback, totalBytes, onProgress = onProgress)
                                 } else {
                                     saveToPublicMusic(finalFolder, finalFilename, mimeType, taggedTrack, prefs, pushback, totalBytes, onProgress)
                                 }
                             }
                         }
-                        savedUri
+                        VideoDownloadOutcome(savedUri = savedUri, actualExt = ext)
                     }
                 }
 
-                result.onSuccess { savedUri ->
+                result.onSuccess { outcome ->
+                    val savedUri = outcome.savedUri
                     if (options.isVideo && savedUri.isNotBlank()) {
                         onVideoDownloaded?.invoke(track, savedUri)
                     }
                     downloadDao.updateProgress(taskId, 100, DownloadStatus.COMPLETED, null)
                     logger.log("Downloads", "Completed download to $displayDest")
-                    val kindLabel = if (options.isVideo) "video" else "track"
-                    onDownloadStatusChanged?.invoke(track.title, true, isPublic, "Downloaded $kindLabel '${track.title}'")
+                    val message = if (options.isVideo) {
+                        "Downloaded video '${track.title}' (${outcome.summaryTag(options.targetHeightPx)})"
+                    } else {
+                        "Downloaded track '${track.title}'"
+                    }
+                    onDownloadStatusChanged?.invoke(track.title, true, isPublic, message)
                 }.onFailure { err ->
                     val msg = err.message?.take(140)?.ifBlank { null } ?: "Download failed"
                     downloadDao.updateProgress(taskId, 0, DownloadStatus.FAILED, msg)
@@ -670,6 +733,12 @@ class DownloadManager(
             outFile.outputStream().use { out ->
                 copyWithProgress(input, out, contentLength, onProgress)
             }
+            listOf("mp4", "m4v", "webm", "mkv").forEach { otherExt ->
+                val sibling = File(dir, "$vid.$otherExt")
+                if (sibling.absolutePath != outFile.absolutePath && sibling.exists()) {
+                    runCatching { sibling.delete() }
+                }
+            }
         } catch (t: Throwable) {
             runCatching { outFile.delete() }
             throw t
@@ -750,6 +819,7 @@ class DownloadManager(
         track: Track,
         input: InputStream,
         contentLength: Long,
+        videoInfo: VerifiedVideoInfo? = null,
         onProgress: suspend (Int) -> Unit
     ): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -759,6 +829,14 @@ class DownloadManager(
                 put(MediaStore.Video.Media.TITLE, track.title)
                 put(MediaStore.Video.Media.ARTIST, track.artist)
                 put(MediaStore.Video.Media.ALBUM, track.album)
+                if (videoInfo != null) {
+                    if (videoInfo.width > 0) put(MediaStore.Video.Media.WIDTH, videoInfo.width)
+                    if (videoInfo.height > 0) put(MediaStore.Video.Media.HEIGHT, videoInfo.height)
+                    if (videoInfo.width > 0 && videoInfo.height > 0) {
+                        put(MediaStore.Video.Media.RESOLUTION, "${videoInfo.width}x${videoInfo.height}")
+                    }
+                    if (videoInfo.durationMs > 0L) put(MediaStore.Video.Media.DURATION, videoInfo.durationMs)
+                }
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/artSie/$relFolder")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
@@ -770,6 +848,14 @@ class DownloadManager(
                 } ?: error("Cannot open MediaStore video output stream")
                 val doneValues = ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
+                    if (videoInfo != null) {
+                        if (videoInfo.width > 0) put(MediaStore.Video.Media.WIDTH, videoInfo.width)
+                        if (videoInfo.height > 0) put(MediaStore.Video.Media.HEIGHT, videoInfo.height)
+                        if (videoInfo.width > 0 && videoInfo.height > 0) {
+                            put(MediaStore.Video.Media.RESOLUTION, "${videoInfo.width}x${videoInfo.height}")
+                        }
+                        if (videoInfo.durationMs > 0L) put(MediaStore.Video.Media.DURATION, videoInfo.durationMs)
+                    }
                 }
                 context.contentResolver.update(uri, doneValues, null, null)
             } catch (t: Throwable) {
@@ -862,11 +948,14 @@ class DownloadManager(
         initialTask: DownloadTask,
         onDisplayDestChanged: suspend (String) -> Unit,
         onProgress: suspend (Int) -> Unit
-    ): String {
+    ): VideoDownloadOutcome {
         val excludedUrls = LinkedHashSet<String>()
         val excludedClients = LinkedHashSet<String>()
         val targetHeight = options.targetHeightPx
         val preferredContainer = options.preferredContainer ?: options.extensionOverride
+        val wantMp4 = preferredContainer.isNullOrBlank() ||
+            preferredContainer.equals("MP4", ignoreCase = true) ||
+            preferredContainer.equals("mp4", ignoreCase = true)
 
         // Build initial candidate list starting with what the user picked (if already resolved HTTP URL).
         val initialQueue = ArrayDeque<DownloadFormatOption>()
@@ -931,6 +1020,33 @@ class DownloadManager(
                 }
                 if (refreshed.isNotEmpty()) {
                     initialQueue.addAll(refreshed.filter { it.streamUrl !in excludedUrls })
+                } else if (targetHeight > 0 && videoHeightStreamRefresher != null) {
+                    // Preserve requested targetHeightPx so retry never silently downgrades to the lowest playback resolution
+                    val fallbackRes = videoHeightStreamRefresher.invoke(track, targetHeight).getOrNull()
+                    val fallbackUrl = fallbackRes?.videoStreamUrl
+                    if (!fallbackUrl.isNullOrBlank() && fallbackUrl !in excludedUrls && !fallbackUrl.startsWith("ytm://")) {
+                        val (ext, mime) = DownloadTemplateEngine.resolveExtensionAndMime(
+                            codec = fallbackRes.codec,
+                            contentType = null,
+                            url = fallbackUrl,
+                            fallbackFileName = fallbackRes.fileName,
+                            isVideo = true
+                        )
+                        initialQueue.add(
+                            DownloadFormatOption(
+                                id = "fallback_video_h$targetHeight",
+                                isVideo = true,
+                                label = "${targetHeight}P",
+                                container = ext.uppercase(Locale.US),
+                                bitrateKbps = 1000,
+                                heightPx = targetHeight,
+                                mimeType = mime,
+                                ext = ext,
+                                streamUrl = fallbackUrl,
+                                codec = fallbackRes.codec
+                            )
+                        )
+                    }
                 } else if (videoStreamRefresher != null) {
                     val fallbackRes = videoStreamRefresher.invoke(track).getOrNull()
                     val fallbackUrl = fallbackRes?.videoStreamUrl
@@ -966,8 +1082,14 @@ class DownloadManager(
             if (candidate.isAdaptiveVideo && candidate.companionAudioUrl in excludedUrls) continue
 
             val ext = candidate.ext.trimStart('.').lowercase(Locale.US).ifBlank { "mp4" }
-            val mimeType = candidate.mimeType.ifBlank { if (ext == "webm") "video/webm" else "video/mp4" }
-            val (finalFolder, finalFilename) = DownloadTemplateEngine.renderPath(
+            val hasMoreExactMp4InQueue = initialQueue.any {
+                (targetHeight <= 0 || it.heightPx == targetHeight) && it.ext.equals("mp4", ignoreCase = true)
+            }
+            val strictMp4 = wantMp4 && (ext == "mp4" || hasMoreExactMp4InQueue || refreshAttempts < maxRefreshAttempts)
+            val hasMoreExactHeightInQueue = targetHeight > 0 && initialQueue.any { it.heightPx == targetHeight }
+            val strictHeightCheck = targetHeight > 0 && (hasMoreExactHeightInQueue || refreshAttempts < maxRefreshAttempts || candidate.heightPx == targetHeight)
+
+            val (initialFolder, initialFilename) = DownloadTemplateEngine.renderPath(
                 folderTemplate = prefs.downloadFolderTemplate,
                 filenameTemplate = prefs.downloadFilenameTemplate,
                 track = track,
@@ -979,8 +1101,8 @@ class DownloadManager(
             onDisplayDestChanged(
                 formatDisplayDest(
                     mode = prefs.downloadLocationMode,
-                    relFolder = finalFolder,
-                    filename = finalFilename,
+                    relFolder = initialFolder,
+                    filename = initialFilename,
                     isVideo = true
                 )
             )
@@ -990,25 +1112,31 @@ class DownloadManager(
                     downloadAndMuxAdaptiveVideo(
                         track = track,
                         prefs = prefs,
-                        finalFolder = finalFolder,
-                        finalFilename = finalFilename,
-                        ext = ext,
-                        mimeType = mimeType,
+                        playlistName = playlistName,
+                        customFileName = options.customFileName,
+                        expectedExt = ext,
+                        targetHeightPx = targetHeight,
+                        strictHeightCheck = strictHeightCheck,
+                        requireMp4 = strictMp4 && ext == "mp4",
                         videoUrl = candidate.streamUrl,
                         audioUrl = candidate.companionAudioUrl,
                         estimatedVideoBytes = -1L,
+                        onDisplayDestChanged = onDisplayDestChanged,
                         onProgress = onProgress
                     )
                 } else {
                     downloadSingleVideoToDestination(
                         track = track,
                         prefs = prefs,
-                        finalFolder = finalFolder,
-                        finalFilename = finalFilename,
-                        ext = ext,
-                        mimeType = mimeType,
+                        playlistName = playlistName,
+                        customFileName = options.customFileName,
+                        expectedExt = ext,
+                        targetHeightPx = targetHeight,
+                        strictHeightCheck = strictHeightCheck,
+                        requireMp4 = strictMp4 && ext == "mp4",
                         videoUrl = candidate.streamUrl,
                         estimatedBytes = candidate.estimatedSizeBytes,
+                        onDisplayDestChanged = onDisplayDestChanged,
                         onProgress = onProgress
                     )
                 }
@@ -1028,12 +1156,28 @@ class DownloadManager(
                 if (e.httpCode !in RETRYABLE_HTTP_CODES && e.httpCode !in 500..599) {
                     throw e
                 }
+            } catch (e: VideoCandidateMismatchException) {
+                lastError = e
+                excludedUrls.add(e.failedUrl)
+                logger.log(
+                    "Downloads",
+                    "Video mismatch (${candidate.label} ${candidate.ext}) for ${track.title}: ${e.message}; trying next candidate"
+                )
             } catch (t: Throwable) {
                 lastError = t
                 val msg = t.message.orEmpty()
-                if (msg.contains("HTTP 403") || msg.contains("HTTP 401") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) {
+                val retryableFailure = msg.contains("HTTP 403") ||
+                    msg.contains("HTTP 401") ||
+                    msg.contains("HTTP 404") ||
+                    msg.contains("HTTP 410") ||
+                    msg.contains("Could not combine video & audio") ||
+                    msg.contains("Incompatible codec") ||
+                    msg.contains("No playable video track") ||
+                    msg.contains("No playable audio track") ||
+                    msg.contains("Downloaded video has no audio track") ||
+                    msg.contains("not a valid MP4/WebM")
+                if (retryableFailure) {
                     excludedUrls.add(candidate.streamUrl)
-                    if (candidate.companionAudioUrl.isNotBlank()) excludedUrls.add(candidate.companionAudioUrl)
                     logger.log("Downloads", "Retrying video download for ${track.title} after: $msg")
                 } else {
                     throw t
@@ -1051,36 +1195,78 @@ class DownloadManager(
     private suspend fun downloadSingleVideoToDestination(
         track: Track,
         prefs: UserPreferences,
-        finalFolder: String,
-        finalFilename: String,
-        ext: String,
-        mimeType: String,
+        playlistName: String?,
+        customFileName: String?,
+        expectedExt: String,
+        targetHeightPx: Int,
+        strictHeightCheck: Boolean,
+        requireMp4: Boolean,
         videoUrl: String,
         estimatedBytes: Long,
+        onDisplayDestChanged: suspend (String) -> Unit,
         onProgress: suspend (Int) -> Unit
-    ): String {
+    ): VideoDownloadOutcome {
         val stamp = System.currentTimeMillis()
         val tmpDir = File(context.cacheDir, "video_mux_tmp").apply { mkdirs() }
-        val tmpVideo = File(tmpDir, "single_vid_$stamp.$ext")
+        val tmpVideo = File(tmpDir, "single_vid_$stamp.$expectedExt")
         try {
             downloadDirectToTempFile(videoUrl, tmpVideo, isVideo = true) { frac ->
-                onProgress((5 + (frac * 89f)).toInt().coerceIn(5, 94))
+                onProgress((5 + (frac * 87f)).toInt().coerceIn(5, 92))
             }
+            val info = inspectVideoFile(tmpVideo, requireAudio = true)
+            if (requireMp4 && info.containerExt != "mp4") {
+                throw VideoCandidateMismatchException(
+                    videoUrl,
+                    "Stream container was ${info.containerExt.uppercase(Locale.US)} instead of MP4"
+                )
+            }
+            if (strictHeightCheck && targetHeightPx > 0 && !isResolutionMatch(targetHeightPx, info.width, info.height)) {
+                throw VideoCandidateMismatchException(
+                    videoUrl,
+                    "Stream resolution ${info.width}x${info.height} did not match requested ${targetHeightPx}P"
+                )
+            }
+            val actualExt = info.containerExt
+            val actualMime = info.containerMime
+            val (finalFolder, finalFilename) = DownloadTemplateEngine.renderPath(
+                folderTemplate = prefs.downloadFolderTemplate,
+                filenameTemplate = prefs.downloadFilenameTemplate,
+                track = track,
+                playlistName = playlistName,
+                perPlaylistFolder = prefs.downloadPerPlaylistFolder,
+                extensionOverride = actualExt,
+                customFileName = customFileName
+            )
+            onDisplayDestChanged(
+                formatDisplayDest(
+                    mode = prefs.downloadLocationMode,
+                    relFolder = finalFolder,
+                    filename = finalFilename,
+                    isVideo = true
+                )
+            )
+            onProgress(94)
             val totalLen = tmpVideo.length().takeIf { it > 0L } ?: estimatedBytes
-            return FileInputStream(tmpVideo).use { input ->
+            val savedUri = FileInputStream(tmpVideo).use { input ->
                 when (prefs.downloadLocationMode) {
                     DownloadLocationMode.PRIVATE_HIDDEN ->
-                        savePrivateVideoPackage(track, ext, input, totalLen) { onProgress(94 + ((it - 5) / 18).coerceIn(0, 5)) }
+                        savePrivateVideoPackage(track, actualExt, input, totalLen) { onProgress(94 + ((it - 5) / 18).coerceIn(0, 5)) }
                     DownloadLocationMode.CUSTOM_SAF ->
-                        saveToSaf(prefs.downloadCustomSafUri!!, finalFolder, finalFilename, mimeType, input, totalLen) {
+                        saveToSaf(prefs.downloadCustomSafUri!!, finalFolder, finalFilename, actualMime, input, totalLen) {
                             onProgress(94 + ((it - 5) / 18).coerceIn(0, 5))
                         }
                     DownloadLocationMode.PUBLIC_MUSIC_ARTSONG ->
-                        saveToPublicVideo(finalFolder, finalFilename, mimeType, track, input, totalLen) {
+                        saveToPublicVideo(finalFolder, finalFilename, actualMime, track, input, totalLen, videoInfo = info) {
                             onProgress(94 + ((it - 5) / 18).coerceIn(0, 5))
                         }
                 }
             }
+            return VideoDownloadOutcome(
+                savedUri = savedUri,
+                actualWidthPx = info.width,
+                actualHeightPx = info.height,
+                actualExt = actualExt
+            )
         } finally {
             runCatching { tmpVideo.delete() }
         }
@@ -1089,60 +1275,120 @@ class DownloadManager(
     private suspend fun downloadAndMuxAdaptiveVideo(
         track: Track,
         prefs: UserPreferences,
-        finalFolder: String,
-        finalFilename: String,
-        ext: String,
-        mimeType: String,
+        playlistName: String?,
+        customFileName: String?,
+        expectedExt: String,
+        targetHeightPx: Int,
+        strictHeightCheck: Boolean,
+        requireMp4: Boolean,
         videoUrl: String,
         audioUrl: String,
         estimatedVideoBytes: Long = -1L,
+        onDisplayDestChanged: suspend (String) -> Unit,
         onProgress: suspend (Int) -> Unit
-    ): String {
+    ): VideoDownloadOutcome {
         val stamp = System.currentTimeMillis()
         val tmpDir = File(context.cacheDir, "video_mux_tmp").apply { mkdirs() }
-        val tmpVideo = File(tmpDir, "vid_$stamp.$ext")
-        val tmpAudio = File(tmpDir, "aud_$stamp.${if (ext == "webm") "webm" else "m4a"}")
-        val tmpMuxed = File(tmpDir, "out_$stamp.$ext")
+        val tmpVideo = File(tmpDir, "vid_$stamp.$expectedExt")
+        val tmpAudio = File(tmpDir, "aud_$stamp.${if (expectedExt == "webm") "webm" else "m4a"}")
+        var tmpMuxed: File? = null
 
         try {
-            // Step 1: Download video stream with Range chunking (4% -> 62%)
+            // Step 1: Download video stream with Range chunking (4% -> 60%)
             downloadDirectToTempFile(videoUrl, tmpVideo, isVideo = true, knownHintBytes = estimatedVideoBytes) { frac ->
-                onProgress((4 + (frac * 58f)).toInt().coerceIn(4, 62))
+                onProgress((4 + (frac * 56f)).toInt().coerceIn(4, 60))
             }
-            // Step 2: Download companion audio stream with Range chunking (62% -> 84%)
-            downloadDirectToTempFile(audioUrl, tmpAudio, isVideo = false) { frac ->
-                onProgress((62 + (frac * 22f)).toInt().coerceIn(62, 84))
+            val vidMagic = peekFileMagicContainer(tmpVideo)
+                ?: throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream is not a valid MP4/WebM container")
+            if (requireMp4 && vidMagic.first != "mp4") {
+                throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream was ${vidMagic.first.uppercase(Locale.US)} instead of MP4")
             }
-            // Step 3: Native MediaMuxer remux without re-encoding (84% -> 95%)
-            val outputFormat = if (ext == "webm") {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
-            } else {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            }
-            muxVideoAndAudioTracks(tmpVideo, tmpAudio, tmpMuxed, outputFormat)
-            onProgress(96)
 
-            // Step 4: Save muxed file to destination (96% -> 100%)
-            val totalLen = tmpMuxed.length()
-            val savedUri = FileInputStream(tmpMuxed).use { input ->
+            // Step 2: Download companion audio stream with Range chunking (60% -> 82%)
+            downloadDirectToTempFile(audioUrl, tmpAudio, isVideo = false) { frac ->
+                onProgress((60 + (frac * 22f)).toInt().coerceIn(60, 82))
+            }
+            val audMagic = peekFileMagicContainer(tmpAudio)
+                ?: throw VideoCandidateMismatchException(audioUrl, "Downloaded companion audio stream is not a valid MP4/WebM container")
+            val isMp4Output = vidMagic.first == "mp4" && audMagic.first == "mp4"
+            if (requireMp4 && !isMp4Output) {
+                throw VideoCandidateMismatchException(
+                    audioUrl,
+                    "Video/audio containers (${vidMagic.first}/${audMagic.first}) cannot produce a compatible MP4"
+                )
+            }
+            val outExt = if (isMp4Output) "mp4" else "webm"
+            val outputFormat = if (isMp4Output) {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            } else {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            }
+            val outMuxedFile = File(tmpDir, "out_$stamp.$outExt")
+            tmpMuxed = outMuxedFile
+
+            // Step 3: Native interleaved MediaMuxer remux without re-encoding (82% -> 94%)
+            muxVideoAndAudioTracks(tmpVideo, tmpAudio, outMuxedFile, outputFormat)
+            val info = inspectVideoFile(outMuxedFile, requireAudio = true)
+            if (requireMp4 && info.containerExt != "mp4") {
+                throw VideoCandidateMismatchException(
+                    videoUrl,
+                    "Muxed output container was ${info.containerExt.uppercase(Locale.US)} instead of MP4"
+                )
+            }
+            if (strictHeightCheck && targetHeightPx > 0 && !isResolutionMatch(targetHeightPx, info.width, info.height)) {
+                throw VideoCandidateMismatchException(
+                    videoUrl,
+                    "Muxed resolution ${info.width}x${info.height} did not match requested ${targetHeightPx}P"
+                )
+            }
+
+            val actualExt = info.containerExt
+            val actualMime = info.containerMime
+            val (finalFolder, finalFilename) = DownloadTemplateEngine.renderPath(
+                folderTemplate = prefs.downloadFolderTemplate,
+                filenameTemplate = prefs.downloadFilenameTemplate,
+                track = track,
+                playlistName = playlistName,
+                perPlaylistFolder = prefs.downloadPerPlaylistFolder,
+                extensionOverride = actualExt,
+                customFileName = customFileName
+            )
+            onDisplayDestChanged(
+                formatDisplayDest(
+                    mode = prefs.downloadLocationMode,
+                    relFolder = finalFolder,
+                    filename = finalFilename,
+                    isVideo = true
+                )
+            )
+            onProgress(95)
+
+            // Step 4: Save muxed file to destination (95% -> 100%)
+            val totalLen = outMuxedFile.length()
+            val savedUri = FileInputStream(outMuxedFile).use { input ->
                 when (prefs.downloadLocationMode) {
                     DownloadLocationMode.PRIVATE_HIDDEN ->
-                        savePrivateVideoPackage(track, ext, input, totalLen) { onProgress(96 + ((it - 5) / 30).coerceIn(0, 3)) }
+                        savePrivateVideoPackage(track, actualExt, input, totalLen) { onProgress(95 + ((it - 5) / 25).coerceIn(0, 4)) }
                     DownloadLocationMode.CUSTOM_SAF ->
-                        saveToSaf(prefs.downloadCustomSafUri!!, finalFolder, finalFilename, mimeType, input, totalLen) {
-                            onProgress(96 + ((it - 5) / 30).coerceIn(0, 3))
+                        saveToSaf(prefs.downloadCustomSafUri!!, finalFolder, finalFilename, actualMime, input, totalLen) {
+                            onProgress(95 + ((it - 5) / 25).coerceIn(0, 4))
                         }
                     DownloadLocationMode.PUBLIC_MUSIC_ARTSONG ->
-                        saveToPublicVideo(finalFolder, finalFilename, mimeType, track, input, totalLen) {
-                            onProgress(96 + ((it - 5) / 30).coerceIn(0, 3))
+                        saveToPublicVideo(finalFolder, finalFilename, actualMime, track, input, totalLen, videoInfo = info) {
+                            onProgress(95 + ((it - 5) / 25).coerceIn(0, 4))
                         }
                 }
             }
-            return savedUri
+            return VideoDownloadOutcome(
+                savedUri = savedUri,
+                actualWidthPx = info.width,
+                actualHeightPx = info.height,
+                actualExt = actualExt
+            )
         } finally {
             runCatching { tmpVideo.delete() }
             runCatching { tmpAudio.delete() }
-            runCatching { tmpMuxed.delete() }
+            runCatching { tmpMuxed?.delete() }
         }
     }
 
@@ -1406,6 +1652,62 @@ class DownloadManager(
         }
     }
 
+    private fun peekFileMagicContainer(file: File): Pair<String, String>? {
+        return runCatching {
+            FileInputStream(file).use { input ->
+                val header = ByteArray(MAGIC_PEEK_BYTES)
+                val read = readFullyUpTo(input, header)
+                if (read <= 0) return@use null
+                detectVideoContainerFromMagic(header.copyOf(read))
+            }
+        }.getOrNull()
+    }
+
+    private fun inspectVideoFile(file: File, requireAudio: Boolean): VerifiedVideoInfo {
+        if (!file.exists() || file.length() <= 0L) {
+            error("Downloaded video file is empty")
+        }
+        val container = peekFileMagicContainer(file)
+            ?: error("Downloaded file is not a valid MP4/WebM video container")
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val videoIdx = findTrackByMimePrefix(extractor, "video/")
+            if (videoIdx < 0) error("No playable video track found in downloaded file")
+            val videoFormat = extractor.getTrackFormat(videoIdx)
+            val videoMime = videoFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            val width = if (videoFormat.containsKey(MediaFormat.KEY_WIDTH)) videoFormat.getInteger(MediaFormat.KEY_WIDTH) else 0
+            val height = if (videoFormat.containsKey(MediaFormat.KEY_HEIGHT)) videoFormat.getInteger(MediaFormat.KEY_HEIGHT) else 0
+            if (width <= 0 || height <= 0) error("Downloaded video track has invalid dimensions (${width}x$height)")
+            val rotation = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) videoFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
+            val videoDurUs = if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) videoFormat.getLong(MediaFormat.KEY_DURATION) else 0L
+
+            val audioIdx = findTrackByMimePrefix(extractor, "audio/")
+            val audioFormat = if (audioIdx >= 0) extractor.getTrackFormat(audioIdx) else null
+            val audioMime = audioFormat?.getString(MediaFormat.KEY_MIME)
+            if (requireAudio && audioMime.isNullOrBlank()) {
+                error("Downloaded video has no audio track")
+            }
+            val audioDurUs = if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                audioFormat.getLong(MediaFormat.KEY_DURATION)
+            } else 0L
+            val durationMs = (maxOf(videoDurUs, audioDurUs) / 1000L).coerceAtLeast(0L)
+
+            return VerifiedVideoInfo(
+                width = width,
+                height = height,
+                durationMs = durationMs,
+                rotation = rotation,
+                videoMime = videoMime,
+                audioMime = audioMime,
+                containerExt = container.first,
+                containerMime = container.second
+            )
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     private fun muxVideoAndAudioTracks(
         videoFile: File,
         audioFile: File,
@@ -1429,6 +1731,12 @@ class DownloadManager(
 
             val videoFormat = videoExtractor.getTrackFormat(videoTrackIdx)
             val audioFormat = audioExtractor.getTrackFormat(audioTrackIdx)
+            val videoMime = videoFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            val isMp4Output = outputFormat == MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            if (!isMuxerTrackCompatible(isMp4Output, videoMime, audioMime)) {
+                error("Incompatible codec for ${if (isMp4Output) "MP4" else "WebM"} container: $videoMime + $audioMime")
+            }
 
             val maxVideoInput = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
@@ -1441,29 +1749,69 @@ class DownloadManager(
             val bufferInfo = MediaCodec.BufferInfo()
 
             muxer = MediaMuxer(outputFile.absolutePath, outputFormat)
+            if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                val rotation = videoFormat.getInteger(MediaFormat.KEY_ROTATION)
+                if (rotation in setOf(0, 90, 180, 270)) {
+                    muxer.setOrientationHint(rotation)
+                }
+            }
             val outVideoTrack = muxer.addTrack(videoFormat)
             val outAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
 
-            fun copySamples(extractor: MediaExtractor, targetTrack: Int) {
-                var lastPts = -1L
-                while (true) {
-                    bufferInfo.offset = 0
-                    val sampleSize = extractor.readSampleData(byteBuffer, 0)
-                    if (sampleSize < 0) break
-                    bufferInfo.size = sampleSize
-                    val rawPts = extractor.sampleTime.coerceAtLeast(0L)
-                    val safePts = if (rawPts <= lastPts) lastPts + 1L else rawPts
-                    lastPts = safePts
-                    bufferInfo.presentationTimeUs = safePts
-                    bufferInfo.flags = extractor.sampleFlags
-                    muxer.writeSampleData(targetTrack, byteBuffer, bufferInfo)
-                    extractor.advance()
+            // Interleave video and audio samples in presentation-timestamp order for smooth seeking and playback
+            var videoPts = videoExtractor.sampleTime
+            var audioPts = audioExtractor.sampleTime
+            var videoDone = videoPts < 0L
+            var audioDone = audioPts < 0L
+            val basePts = listOfNotNull(
+                videoPts.takeIf { !videoDone },
+                audioPts.takeIf { !audioDone }
+            ).minOrNull() ?: 0L
+            var lastVideoPts = -1L
+            var lastAudioPts = -1L
+
+            while (!videoDone || !audioDone) {
+                val pickVideo = when {
+                    videoDone -> false
+                    audioDone -> true
+                    else -> videoPts <= audioPts
+                }
+                val extractor = if (pickVideo) videoExtractor else audioExtractor
+                val targetTrack = if (pickVideo) outVideoTrack else outAudioTrack
+                bufferInfo.offset = 0
+                val sampleSize = extractor.readSampleData(byteBuffer, 0)
+                if (sampleSize < 0) {
+                    if (pickVideo) videoDone = true else audioDone = true
+                    continue
+                }
+                bufferInfo.size = sampleSize
+                val normalizedPts = (extractor.sampleTime - basePts).coerceAtLeast(0L)
+                val safePts = if (pickVideo) {
+                    (if (normalizedPts <= lastVideoPts) lastVideoPts + 1L else normalizedPts).also { lastVideoPts = it }
+                } else {
+                    (if (normalizedPts <= lastAudioPts) lastAudioPts + 1L else normalizedPts).also { lastAudioPts = it }
+                }
+                bufferInfo.presentationTimeUs = safePts
+                bufferInfo.flags = extractor.sampleFlags
+                muxer.writeSampleData(targetTrack, byteBuffer, bufferInfo)
+                val hasNext = extractor.advance()
+                if (pickVideo) {
+                    if (!hasNext) {
+                        videoDone = true
+                    } else {
+                        videoPts = videoExtractor.sampleTime
+                        if (videoPts < 0L) videoDone = true
+                    }
+                } else {
+                    if (!hasNext) {
+                        audioDone = true
+                    } else {
+                        audioPts = audioExtractor.sampleTime
+                        if (audioPts < 0L) audioDone = true
+                    }
                 }
             }
-
-            copySamples(videoExtractor, outVideoTrack)
-            copySamples(audioExtractor, outAudioTrack)
             muxer.stop()
         } catch (t: Throwable) {
             runCatching { outputFile.delete() }
@@ -1582,6 +1930,75 @@ class DownloadManager(
             val slashIdx = header.lastIndexOf('/')
             if (slashIdx < 0 || slashIdx >= header.lastIndex) return -1L
             return header.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L } ?: -1L
+        }
+
+        internal fun detectVideoContainerFromMagic(bytes: ByteArray): Pair<String, String>? {
+            if (bytes.size >= 8 &&
+                bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
+                bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+            ) {
+                return "mp4" to "video/mp4"
+            }
+            if (bytes.size >= 4 &&
+                bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+                bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+            ) {
+                return "webm" to "video/webm"
+            }
+            return null
+        }
+
+        internal fun canonicalVideoTierHeight(widthPx: Int, heightPx: Int): Int {
+            if (widthPx <= 0 || heightPx <= 0) return heightPx.coerceAtLeast(0)
+            val shortSide = minOf(widthPx, heightPx)
+            val longSide = maxOf(widthPx, heightPx)
+            val tiers = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160)
+            tiers.filter { isResolutionMatch(it, widthPx, heightPx) }
+                .minByOrNull { tier ->
+                    val expectedLongSide = (tier * 16) / 9
+                    val shortDelta = kotlin.math.abs(shortSide - tier).toDouble() / tier.toDouble()
+                    val longDelta = kotlin.math.abs(longSide - expectedLongSide).toDouble() / expectedLongSide.toDouble()
+                    minOf(shortDelta, longDelta)
+                }?.let { return it }
+            return if (longSide >= (shortSide * 16) / 9) {
+                ((longSide * 9) / 16).coerceAtLeast(shortSide)
+            } else {
+                shortSide
+            }
+        }
+
+        internal fun isResolutionMatch(
+            expectedHeightPx: Int,
+            actualWidthPx: Int,
+            actualHeightPx: Int
+        ): Boolean {
+            if (actualWidthPx <= 0 || actualHeightPx <= 0) return false
+            if (expectedHeightPx <= 0) return true
+            val shortSide = minOf(actualWidthPx, actualHeightPx)
+            val longSide = maxOf(actualWidthPx, actualHeightPx)
+            val expectedLongSide = (expectedHeightPx * 16) / 9
+            val shortTolerance = maxOf(12, (expectedHeightPx * 8) / 100)
+            val longTolerance = maxOf(20, (expectedLongSide * 8) / 100)
+            return kotlin.math.abs(shortSide - expectedHeightPx) <= shortTolerance ||
+                kotlin.math.abs(longSide - expectedLongSide) <= longTolerance
+        }
+
+        internal fun isMuxerTrackCompatible(
+            isMp4Output: Boolean,
+            videoMime: String,
+            audioMime: String
+        ): Boolean {
+            val v = videoMime.lowercase(Locale.US)
+            val a = audioMime.lowercase(Locale.US)
+            return if (isMp4Output) {
+                val videoOk = v == "video/avc" || v == "video/mp4v-es" || v == "video/hevc" || v == "video/3gpp"
+                val audioOk = a == "audio/mp4a-latm" || a == "audio/mpeg" || a == "audio/amr-wb" || a == "audio/3gpp"
+                videoOk && audioOk
+            } else {
+                val videoOk = v == "video/x-vnd.on2.vp9" || v == "video/x-vnd.on2.vp8"
+                val audioOk = a == "audio/opus" || a == "audio/vorbis"
+                videoOk && audioOk
+            }
         }
     }
 }

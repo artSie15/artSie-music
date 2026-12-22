@@ -234,6 +234,13 @@ class AppContainer(application: Application) {
         videoStreamRefresher = { track ->
             youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track, forceRefresh = true)
         },
+        videoHeightStreamRefresher = { track, heightPx ->
+            youTubeMusicRepository.resolveVideoTrackForPlaybackResult(
+                track = track,
+                forceRefresh = true,
+                preferredHeightPx = heightPx
+            )
+        },
         videoFormatRefresher = { track, targetHeightPx, preferredContainer, excludedUrls, excludedClients ->
             youTubeMusicRepository.resolveDownloadVideoCandidatesForRetry(
                 track = track,

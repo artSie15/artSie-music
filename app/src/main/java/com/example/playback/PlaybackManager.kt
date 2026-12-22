@@ -301,11 +301,12 @@ class PlaybackManager(
                                 if (resolved != null && !resolved.isUnresolvedRemoteUri &&
                                     player.currentMediaItemIndex == idx &&
                                     _uiState.value.queue.getOrNull(idx)?.id == target.id &&
-                                    !player.isPlaying
+                                    !player.isPlaying &&
+                                    !(_uiState.value.isVideoModeActive && _uiState.value.activeVideoUri != null)
                                 ) {
                                     updateQueueTrackAt(idx, resolved)
                                     if (idx in 0 until player.mediaItemCount) {
-                                        player.replaceMediaItem(idx, toMediaItem(resolved))
+                                        player.replaceMediaItem(idx, toMediaItem(resolved, forceAudioOnly = !_uiState.value.isVideoModeActive))
                                         player.prepare()
                                         player.play()
                                     }
@@ -824,10 +825,18 @@ class PlaybackManager(
                 }
                 if (ctrl != null) {
                     val activeCtrl = ctrl!!
-                    val useInitialVideo = startInVideoMode && initialCurrent != null &&
-                        (initialCurrent.hasDirectVideoContainer || initialVideoUri != null)
+                    val liveVideoActive = _uiState.value.isVideoModeActive &&
+                        initialCurrent != null &&
+                        initialCurrent.canPlayVideoMode
+                    val liveVideoUri = _uiState.value.activeVideoUri ?: initialVideoUri
+                    val useInitialVideo = liveVideoActive &&
+                        (initialCurrent!!.hasDirectVideoContainer || liveVideoUri != null)
                     val mediaItems = workingQueue.mapIndexed { idx, item ->
-                        toMediaItem(item, useVideo = useInitialVideo && idx == startIndex)
+                        toMediaItem(
+                            item,
+                            useVideo = useInitialVideo && idx == startIndex,
+                            forceAudioOnly = !liveVideoActive && idx == startIndex
+                        )
                     }
                     activeCtrl.setMediaItems(mediaItems, startIndex, 0L)
                     activeCtrl.prepare()
@@ -842,7 +851,9 @@ class PlaybackManager(
 
                 val current = workingQueue.getOrNull(startIndex)
                 if (current != null) {
-                    if (startInVideoMode && !current.hasDirectVideoContainer && initialVideoUri == null) {
+                    val liveVideoActive = _uiState.value.isVideoModeActive && current.canPlayVideoMode
+                    val liveVideoUri = _uiState.value.activeVideoUri ?: initialVideoUri
+                    if (liveVideoActive && !current.hasDirectVideoContainer && liveVideoUri == null) {
                         resolveAndSwitchToVideo(current, startIndex, forceRefresh = false)
                     }
                     handleDacLeadInAndPipeline(current, workingQueue, startIndex)
@@ -1074,12 +1085,21 @@ class PlaybackManager(
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun toMediaItem(track: Track, useVideo: Boolean = false): MediaItem {
+    private fun toMediaItem(
+        track: Track,
+        useVideo: Boolean = false,
+        forceAudioOnly: Boolean = false
+    ): MediaItem {
         val candidateVideoUrl = resolvedVideoUrlById[track.id] ?: track.videoStreamUrl
         val playableVideoUrl = candidateVideoUrl?.takeIf {
             it.isNotBlank() && !InnerTubeClient.isWatchPageUrl(it)
         }
         val effectiveUri = when {
+            forceAudioOnly -> if (prefs.seamlessQualityUpgrade && !track.upgradeFlacUri.isNullOrBlank()) {
+                track.upgradeFlacUri
+            } else {
+                track.uri
+            }
             useVideo && track.canPlayVideoMode && track.hasDirectVideoContainer -> track.uri
             useVideo && track.canPlayVideoMode && playableVideoUrl != null -> playableVideoUrl
             !prefs.preferMusicOnly && track.canPlayVideoMode && playableVideoUrl != null -> playableVideoUrl
@@ -1120,7 +1140,7 @@ class PlaybackManager(
         if (index !in 0 until ctrl.mediaItemCount || ctrl.currentMediaItemIndex != index) return
         val resumePos = (overrideResumePosMs ?: ctrl.currentPosition).coerceAtLeast(0L)
         val wasPlaying = ctrl.isPlaying || ctrl.playWhenReady
-        val mediaItem = toMediaItem(track, useVideo = useVideo)
+        val mediaItem = toMediaItem(track, useVideo = useVideo, forceAudioOnly = !useVideo)
         ctrl.replaceMediaItem(index, mediaItem)
         if (resumePos > 0L) {
             ctrl.seekTo(index, resumePos)
@@ -1595,14 +1615,15 @@ class PlaybackManager(
                 it.isNotBlank() && !InnerTubeClient.isWatchPageUrl(it)
             }
             val ctrl = controller
-            if (resolved != null && videoUrl != null && ctrl != null && index in 0 until ctrl.mediaItemCount) {
+            val targetIdx = latestState.currentIndex
+            if (resolved != null && videoUrl != null && ctrl != null && targetIdx in 0 until ctrl.mediaItemCount) {
                 resolvedVideoUrlById[track.id] = videoUrl
                 if (!track.hasDirectVideoContainer && !track.isUnresolvedRemoteUri) {
                     audioTrackBackupById.putIfAbsent(track.id, track)
                 }
                 val qualityInfo = streamingVideoQualityPeek?.invoke(track)
                 val merged = resolved.copy(videoStreamUrl = videoUrl)
-                updateQueueTrackAt(index, merged)
+                updateQueueTrackAt(targetIdx, merged)
                 _uiState.value = _uiState.value.copy(
                     isLoadingVideo = false,
                     activeVideoUri = videoUrl,
@@ -1610,7 +1631,19 @@ class PlaybackManager(
                     activeVideoQualityLabel = qualityInfo?.second,
                     playbackError = null
                 )
-                swapActiveMediaItemPreservingPosition(ctrl, index, merged, useVideo = true)
+                swapActiveMediaItemPreservingPosition(ctrl, targetIdx, merged, useVideo = true)
+                loadAvailableVideoQualities(track, forceRefresh = forceRefresh)
+            } else if (resolved != null && videoUrl != null) {
+                // Keep resolved URL so setQueueAndPlay picks it up if controller is still binding
+                resolvedVideoUrlById[track.id] = videoUrl
+                val qualityInfo = streamingVideoQualityPeek?.invoke(track)
+                _uiState.value = _uiState.value.copy(
+                    isLoadingVideo = false,
+                    activeVideoUri = videoUrl,
+                    activeVideoHeightPx = qualityInfo?.first ?: preferredHeightPx,
+                    activeVideoQualityLabel = qualityInfo?.second,
+                    playbackError = null
+                )
                 loadAvailableVideoQualities(track, forceRefresh = forceRefresh)
             } else {
                 val err = result.exceptionOrNull()

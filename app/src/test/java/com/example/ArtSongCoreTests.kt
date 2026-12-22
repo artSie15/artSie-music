@@ -1762,16 +1762,16 @@ class ArtSongCoreTests {
         )
         assertFalse(ytmWithWatchUrl.hasDirectVideoContainer)
         assertFalse(ytmWithWatchUrl.hasDirectPlayableVideoUrl)
-        assertFalse(ytmWithWatchUrl.canPlayVideoMode)
+        assertTrue(ytmWithWatchUrl.canPlayVideoMode)
 
         val ytmWithMuxedVideo = ytmWithWatchUrl.copy(
             videoStreamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=18&mime=video%2Fmp4"
         )
         assertTrue(ytmWithMuxedVideo.hasDirectPlayableVideoUrl)
-        assertFalse(ytmWithMuxedVideo.canPlayVideoMode)
+        assertTrue(ytmWithMuxedVideo.canPlayVideoMode)
 
         val ytmWithoutVideoUrl = ytmWithWatchUrl.copy(videoStreamUrl = null)
-        assertFalse(ytmWithoutVideoUrl.canPlayVideoMode)
+        assertTrue(ytmWithoutVideoUrl.canPlayVideoMode)
 
         val downloadedOfflineVideo = ytmWithWatchUrl.copy(
             uri = "file:///storage/emulated/0/Music/dQw4w9WgXcQ.mp4",
@@ -2148,5 +2148,98 @@ class ArtSongCoreTests {
             com.example.playback.StreamCacheProvider.computeCacheKey("vid99", it.streamUrl)
         }
         assertEquals(4, keys.filterNotNull().toSet().size)
+    }
+
+    @Test
+    fun videoDownloadMp4ContainerResolutionAndMuxerHelpersWork() {
+        val mp4Header = byteArrayOf(0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D)
+        val webmHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x9F.toByte(), 0x42, 0x86.toByte(), 0x81.toByte())
+        val garbageHeader = byteArrayOf(0x3C, 0x68, 0x74, 0x6D, 0x6C, 0x3E, 0x00, 0x00)
+
+        assertEquals(
+            "mp4" to "video/mp4",
+            com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(mp4Header)
+        )
+        assertEquals(
+            "webm" to "video/webm",
+            com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(webmHeader)
+        )
+        assertEquals(null, com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(garbageHeader))
+        assertEquals(null, com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(byteArrayOf(0x00, 0x01)))
+
+        // Resolution match across 16:9, 9:16 portrait, 4:3, and 21:9 cinemascope videos
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 1920, 1080))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 1080, 1920))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 1920, 804))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(720, 1280, 536))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(480, 640, 480))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(360, 640, 360))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(240, 426, 240))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(144, 256, 144))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(1440, 2560, 1440))
+        assertTrue(com.example.data.repository.DownloadManager.isResolutionMatch(2160, 3840, 2160))
+
+        // Reject clear wrong-resolution downloads
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 1280, 720))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 640, 360))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(720, 640, 360))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(360, 426, 240))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(240, 256, 144))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(1440, 1920, 1080))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(2160, 2560, 1440))
+        assertFalse(com.example.data.repository.DownloadManager.isResolutionMatch(1080, 0, 0))
+
+        assertEquals(1080, com.example.data.repository.DownloadManager.canonicalVideoTierHeight(1920, 804))
+        assertEquals(720, com.example.data.repository.DownloadManager.canonicalVideoTierHeight(1280, 720))
+        assertEquals(2160, com.example.data.repository.DownloadManager.canonicalVideoTierHeight(3840, 2160))
+
+        // Muxer container codec compatibility
+        assertTrue(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(true, "video/avc", "audio/mp4a-latm"))
+        assertFalse(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(true, "video/x-vnd.on2.vp9", "audio/mp4a-latm"))
+        assertFalse(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(true, "video/avc", "audio/opus"))
+        assertTrue(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(false, "video/x-vnd.on2.vp9", "audio/opus"))
+        assertFalse(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(false, "video/avc", "audio/mp4a-latm"))
+
+        // Deduplication and retry ranking always prefer H.264/AVC MP4 over progressive WebM and VP9-in-MP4
+        val progWebm720 = com.example.data.model.DownloadFormatOption(
+            id = "video_webm_720_45", isVideo = true, label = "720P HD", container = "WebM",
+            bitrateKbps = 1500, heightPx = 720, mimeType = "video/webm", ext = "webm",
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=45", isAdaptiveVideo = false
+        )
+        val adaptVp9Mp4_720 = com.example.data.model.DownloadFormatOption(
+            id = "video_adapt_mp4_vp9_720_247", isVideo = true, label = "720P HD", container = "MP4",
+            bitrateKbps = 1800, heightPx = 720, mimeType = "video/mp4", ext = "mp4",
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=247", isAdaptiveVideo = true
+        )
+        val adaptAvcMp4_720 = com.example.data.model.DownloadFormatOption(
+            id = "video_adapt_mp4_avc_720_136", isVideo = true, label = "720P HD", container = "MP4",
+            bitrateKbps = 1400, heightPx = 720, mimeType = "video/mp4", ext = "mp4",
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=136", isAdaptiveVideo = true
+        )
+        val progMp4_360 = com.example.data.model.DownloadFormatOption(
+            id = "video_mp4_360_18", isVideo = true, label = "360P", container = "MP4",
+            bitrateKbps = 600, heightPx = 360, mimeType = "video/mp4", ext = "mp4",
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=18", isAdaptiveVideo = false
+        )
+        val adaptAvcMp4_360 = com.example.data.model.DownloadFormatOption(
+            id = "video_adapt_mp4_avc_360_134", isVideo = true, label = "360P", container = "MP4",
+            bitrateKbps = 500, heightPx = 360, mimeType = "video/mp4", ext = "mp4",
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=134", isAdaptiveVideo = true
+        )
+
+        val deduped = com.example.data.remote.InnerTubeClient.dedupeAndSortDownloadFormats(
+            listOf(progWebm720, adaptVp9Mp4_720, adaptAvcMp4_720, adaptAvcMp4_360, progMp4_360)
+        )
+        assertEquals(listOf("video_adapt_mp4_avc_720_136", "video_mp4_360_18"), deduped.map { it.id })
+
+        val retryRanked = com.example.data.remote.InnerTubeClient.rankVideoRetryCandidates(
+            candidates = listOf(progMp4_360, progWebm720, adaptVp9Mp4_720, adaptAvcMp4_720),
+            targetHeightPx = 720,
+            preferredContainer = "MP4"
+        )
+        assertEquals(
+            listOf("video_adapt_mp4_avc_720_136", "video_adapt_mp4_vp9_720_247", "video_webm_720_45", "video_mp4_360_18"),
+            retryRanked.map { it.id }
+        )
     }
 }

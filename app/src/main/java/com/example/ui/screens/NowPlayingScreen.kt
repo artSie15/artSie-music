@@ -2126,7 +2126,6 @@ private fun DefaultControlsBody(
             if (canToggleVideo) {
                 IconButton(
                     onClick = onToggleVideoMode,
-                    enabled = !playbackState.isLoadingVideo,
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_av_switch_btn")
                 ) {
                     if (playbackState.isLoadingVideo) {
@@ -2403,7 +2402,7 @@ private fun VinylNowPlayingSkin(
                                     onClick = onToggleVideoMode,
                                     tintColor = foregroundTint,
                                     iconTint = if (isVideoActive) accent else foregroundTint,
-                                    enabled = !playbackState.isLoadingVideo,
+                                    enabled = true,
                                     isActive = isVideoActive,
                                     isLoading = playbackState.isLoadingVideo,
                                     tag = "now_playing_av_switch_btn"
@@ -2640,7 +2639,7 @@ private fun VinylNowPlayingSkin(
                                     onClick = onToggleVideoMode,
                                     tintColor = foregroundTint,
                                     iconTint = if (isVideoActive) accent else foregroundTint,
-                                    enabled = !playbackState.isLoadingVideo,
+                                    enabled = true,
                                     isActive = isVideoActive,
                                     isLoading = playbackState.isLoadingVideo,
                                     tag = "now_playing_av_switch_btn"
@@ -2992,7 +2991,7 @@ private fun PosterNowPlayingSkin(
                                 onClick = onToggleVideoMode,
                                 tintColor = foregroundTint,
                                 iconTint = if (isVideoActive) accent else foregroundTint,
-                                enabled = !playbackState.isLoadingVideo,
+                                enabled = true,
                                 isActive = isVideoActive,
                                 isLoading = playbackState.isLoadingVideo,
                                 tag = "now_playing_av_switch_btn"
@@ -3214,7 +3213,7 @@ private fun PosterNowPlayingSkin(
                                 onClick = onToggleVideoMode,
                                 tintColor = foregroundTint,
                                 iconTint = if (isVideoActive) accent else foregroundTint,
-                                enabled = !playbackState.isLoadingVideo,
+                                enabled = true,
                                 isActive = isVideoActive,
                                 isLoading = playbackState.isLoadingVideo,
                                 tag = "now_playing_av_switch_btn"
