@@ -1351,6 +1351,10 @@ fun NowPlayingScreen(
 
                         NowPlayingSkin.SPEAKER -> SpeakerNowPlayingSkin(
                             track = track,
+                            prevTrack = prevTrack,
+                            nextTrack = nextTrack,
+                            swipeDirection = swipeDirection,
+                            coverSlideState = coverSlideState,
                             playbackState = playbackState,
                             positionFlow = positionFlow,
                             pipelineState = pipelineState,
@@ -2774,6 +2778,10 @@ private fun VinylNowPlayingSkin(
 @Composable
 private fun SpeakerNowPlayingSkin(
     track: Track,
+    prevTrack: Track?,
+    nextTrack: Track?,
+    swipeDirection: Int,
+    coverSlideState: CoverSlideState,
     playbackState: PlaybackUiState,
     positionFlow: StateFlow<Long>? = null,
     pipelineState: AudioPipelineState,
@@ -2843,6 +2851,10 @@ private fun SpeakerNowPlayingSkin(
             ) {
                 SpeakerWooferSkin(
                     track = track,
+                    prevTrack = prevTrack,
+                    nextTrack = nextTrack,
+                    swipeDirection = swipeDirection,
+                    coverSlideState = coverSlideState,
                     design = prefs.speakerDesign,
                     ambientPalette = palette,
                     isPlaying = playbackState.isPlaying,
@@ -3027,6 +3039,10 @@ private fun SpeakerNowPlayingSkin(
             Box(modifier = Modifier.fillMaxSize()) {
                 SpeakerWooferSkin(
                     track = track,
+                    prevTrack = prevTrack,
+                    nextTrack = nextTrack,
+                    swipeDirection = swipeDirection,
+                    coverSlideState = coverSlideState,
                     design = prefs.speakerDesign,
                     ambientPalette = palette,
                     isPlaying = playbackState.isPlaying,
@@ -3124,7 +3140,15 @@ private fun SpeakerNowPlayingSkin(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 56.dp),
+                            .padding(end = 56.dp)
+                            .graphicsLayer {
+                                if (!prefs.reduceAnimation && (coverSlideState.isDragging || abs(coverSlideState.dragOffsetPx) > 0.5f)) {
+                                    val w = coverSlideState.containerWidthPx.coerceAtLeast(1f)
+                                    val frac = (coverSlideState.dragOffsetPx / w).coerceIn(-1f, 1f)
+                                    translationX = coverSlideState.dragOffsetPx * 0.42f
+                                    alpha = (1f - abs(frac) * 0.55f).coerceIn(0.35f, 1f)
+                                }
+                            },
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         AnimatedContent(

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -13,11 +17,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,8 +44,10 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -49,9 +60,13 @@ import com.example.playback.StudioBassTelemetry
 import com.example.ui.components.ArtworkCutShape
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.ArtworkVisualSlot
+import com.example.ui.components.CoverSlideState
 import com.example.ui.components.sharedArtworkBounds
 import com.example.ui.theme.AmbientPalette
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -62,6 +77,12 @@ internal const val SPEAKER_ARC_START_DEG = -50f
 internal const val SPEAKER_ARC_SWEEP_DEG = 124f
 internal const val SPEAKER_BOLT_RING_RATIO = 0.942f
 internal const val SPEAKER_ARC_RING_RATIO = 1.042f
+private const val SPEAKER_MAX_CONE_GAIN = 0.132f
+private const val SPEAKER_MAX_SURROUND_GAIN = 0.056f
+private const val SPEAKER_WAVE_RING_COUNT = 6
+private const val SPEAKER_WAVE_RING_LIFETIME_SEC = 0.78f
+private const val SPEAKER_WAVE_COOLDOWN_NS = 135_000_000L
+private val SpeakerSlideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 internal data class SpeakerPalette(
     val flangeOuter: Color,
@@ -197,6 +218,125 @@ internal fun speakerPaletteFor(
 }
 
 /**
+ * Zero-allocation animated motion & acoustic wave state read strictly inside Canvas/graphicsLayer
+ * draw lambdas so 60/120fps speaker bounce & sound waves never trigger Compose recomposition.
+ */
+@Stable
+internal class SpeakerMotionState {
+    val excursionState = mutableFloatStateOf(0f)
+    val surroundFlexState = mutableFloatStateOf(0f)
+    val waveEnergyState = mutableFloatStateOf(0f)
+    val wavePhaseState = mutableFloatStateOf(0f)
+    val ringAgeSec = FloatArray(SPEAKER_WAVE_RING_COUNT) { 1f } // 0f..1f progress; >= 1f = inactive
+    val ringStrength = FloatArray(SPEAKER_WAVE_RING_COUNT) { 0f }
+    val ringVersionState = mutableFloatStateOf(0f)
+    private var nextRingIdx = 0
+    private var lastWaveTriggerNs = 0L
+
+    fun spawnRing(strength: Float, nowNs: Long) {
+        ringAgeSec[nextRingIdx] = 0f
+        ringStrength[nextRingIdx] = strength.coerceIn(0.25f, 1f)
+        nextRingIdx = (nextRingIdx + 1) % SPEAKER_WAVE_RING_COUNT
+        lastWaveTriggerNs = nowNs
+    }
+
+    fun canSpawnRing(nowNs: Long): Boolean = (nowNs - lastWaveTriggerNs) >= SPEAKER_WAVE_COOLDOWN_NS
+
+    fun advanceRings(dtSeconds: Float): Boolean {
+        var anyActive = false
+        val step = dtSeconds / SPEAKER_WAVE_RING_LIFETIME_SEC
+        for (i in 0 until SPEAKER_WAVE_RING_COUNT) {
+            if (ringAgeSec[i] < 1f) {
+                ringAgeSec[i] = (ringAgeSec[i] + step).coerceAtMost(1f)
+                anyActive = true
+            }
+        }
+        return anyActive
+    }
+
+    fun reset() {
+        excursionState.floatValue = 0f
+        surroundFlexState.floatValue = 0f
+        waveEnergyState.floatValue = 0f
+        ringAgeSec.fill(1f)
+        ringStrength.fill(0f)
+        ringVersionState.floatValue = 0f
+    }
+}
+
+@Composable
+internal fun rememberSpeakerMotionState(
+    isPlaying: Boolean,
+    reduceAnimation: Boolean
+): SpeakerMotionState {
+    val state = remember { SpeakerMotionState() }
+    LaunchedEffect(isPlaying, reduceAnimation) {
+        if (!isPlaying || reduceAnimation) {
+            var lastNs = 0L
+            while (
+                state.excursionState.floatValue > 0.004f ||
+                state.surroundFlexState.floatValue > 0.004f ||
+                state.waveEnergyState.floatValue > 0.004f ||
+                state.ringAgeSec.any { it < 1f }
+            ) {
+                withFrameNanos { ns ->
+                    val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    lastNs = ns
+                    val step = StudioBassTelemetry.stepBounceAndWave(
+                        currentExcursion = state.excursionState.floatValue,
+                        currentSurroundFlex = state.surroundFlexState.floatValue,
+                        currentWaveEnergy = state.waveEnergyState.floatValue,
+                        sample = StudioBassTelemetry.BassSample(),
+                        dtSeconds = dt,
+                        canTriggerWave = false
+                    )
+                    state.excursionState.floatValue = step.excursion
+                    state.surroundFlexState.floatValue = step.surroundFlex
+                    state.waveEnergyState.floatValue = step.waveEnergy
+                    state.advanceRings(dt)
+                    state.ringVersionState.floatValue += 1f
+                }
+            }
+            state.reset()
+            return@LaunchedEffect
+        }
+
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNs = ns
+                val audibleMs = StudioBassTelemetry.currentAudiblePositionMs(ns)
+                val sample = StudioBassTelemetry.sampleForAudibleTime(
+                    audibleMs = audibleMs,
+                    nowNs = ns,
+                    fallbackLatencyMs = 165L
+                )
+                val step = StudioBassTelemetry.stepBounceAndWave(
+                    currentExcursion = state.excursionState.floatValue,
+                    currentSurroundFlex = state.surroundFlexState.floatValue,
+                    currentWaveEnergy = state.waveEnergyState.floatValue,
+                    sample = sample,
+                    dtSeconds = dt,
+                    canTriggerWave = state.canSpawnRing(ns)
+                )
+                if (step.triggeredBeatWave) {
+                    val strength = maxOf(step.excursion, sample.punchLevel * 0.9f, sample.waveLevel * 0.72f)
+                    state.spawnRing(strength, ns)
+                }
+                state.excursionState.floatValue = step.excursion
+                state.surroundFlexState.floatValue = step.surroundFlex
+                state.waveEnergyState.floatValue = step.waveEnergy
+                state.wavePhaseState.floatValue = (state.wavePhaseState.floatValue + dt * (2.6f + step.waveEnergy * 5.4f)) % (PI.toFloat() * 2f)
+                state.advanceRings(dt)
+                state.ringVersionState.floatValue += 1f
+            }
+        }
+    }
+    return state
+}
+
+/**
  * Samples real-time bass excursion from [StudioBassTelemetry] at display frame rate
  * with zero allocations or Compose recompositions. Smoothly rests at 0f when paused.
  */
@@ -205,40 +345,41 @@ fun rememberSpeakerBassExcursion(
     isPlaying: Boolean,
     reduceAnimation: Boolean
 ): State<Float> {
-    val excursion = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, reduceAnimation) {
-        if (!isPlaying || reduceAnimation) {
-            // Smoothly settle cone back to neutral rest position
-            var lastNs = 0L
-            while (excursion.floatValue > 0.004f) {
-                withFrameNanos { ns ->
-                    val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f)
-                    lastNs = ns
-                    excursion.floatValue = StudioBassTelemetry.stepExcursion(
-                        current = excursion.floatValue,
-                        sample = StudioBassTelemetry.BassSample(),
-                        dtSeconds = dt
-                    )
-                }
-            }
-            excursion.floatValue = 0f
-            return@LaunchedEffect
-        }
-        var lastNs = 0L
-        while (true) {
-            withFrameNanos { ns ->
-                val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f)
-                lastNs = ns
-                val sample = StudioBassTelemetry.sampleDelayed(latencyMs = 105L, nowNs = ns)
-                excursion.floatValue = StudioBassTelemetry.stepExcursion(
-                    current = excursion.floatValue,
-                    sample = sample,
-                    dtSeconds = dt
-                )
-            }
-        }
+    return rememberSpeakerMotionState(isPlaying = isPlaying, reduceAnimation = reduceAnimation).excursionState
+}
+
+internal enum class SpeakerArcTouchZone { NONE, TRACK, THUMB }
+
+/**
+ * Pure geometry classifier ensuring touches outside the visible curved scrubber arc
+ * (or far from the thumb) NEVER steal swipe-down-to-close or swipe-left/right track changes.
+ */
+internal fun speakerClassifyArcTouch(
+    touch: Offset,
+    center: Offset,
+    arcRadiusPx: Float,
+    progressFraction: Float,
+    trackSlopPx: Float,
+    thumbSlopPx: Float
+): SpeakerArcTouchZone {
+    val thumbAngleDeg = SPEAKER_ARC_START_DEG + SPEAKER_ARC_SWEEP_DEG * progressFraction.coerceIn(0f, 1f)
+    val thumbRad = Math.toRadians(thumbAngleDeg.toDouble())
+    val thumbPos = Offset(
+        x = center.x + (cos(thumbRad) * arcRadiusPx).toFloat(),
+        y = center.y + (sin(thumbRad) * arcRadiusPx).toFloat()
+    )
+    if (hypot(touch.x - thumbPos.x, touch.y - thumbPos.y) <= thumbSlopPx) {
+        return SpeakerArcTouchZone.THUMB
     }
-    return excursion
+
+    val dx = touch.x - center.x
+    val dy = touch.y - center.y
+    val dist = hypot(dx, dy)
+    if (abs(dist - arcRadiusPx) > trackSlopPx) return SpeakerArcTouchZone.NONE
+    val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    val minDeg = SPEAKER_ARC_START_DEG - 8f
+    val maxDeg = SPEAKER_ARC_START_DEG + SPEAKER_ARC_SWEEP_DEG + 8f
+    return if (deg in minDeg..maxDeg) SpeakerArcTouchZone.TRACK else SpeakerArcTouchZone.NONE
 }
 
 /**
@@ -266,6 +407,10 @@ internal fun speakerProgressFractionFromPoint(
 @Composable
 fun SpeakerWooferSkin(
     track: Track,
+    prevTrack: Track? = null,
+    nextTrack: Track? = null,
+    swipeDirection: Int = 1,
+    coverSlideState: CoverSlideState? = null,
     design: SpeakerDesign,
     ambientPalette: AmbientPalette,
     isPlaying: Boolean,
@@ -281,7 +426,7 @@ fun SpeakerWooferSkin(
     onLongPressArtwork: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val bassExcursionState = rememberSpeakerBassExcursion(
+    val motionState = rememberSpeakerMotionState(
         isPlaying = isPlaying,
         reduceAnimation = reduceAnimation
     )
@@ -291,9 +436,84 @@ fun SpeakerWooferSkin(
     val density = LocalDensity.current
     val currentSeekState by rememberUpdatedState(seekState)
     val currentOnLongPress by rememberUpdatedState(onLongPressArtwork)
+    val currentTrackState by rememberUpdatedState(track)
+    val currentReduceAnim by rememberUpdatedState(reduceAnimation)
     val speakerCd = stringResource(R.string.cd_speaker_woofer)
 
-    BoxWithConstraints(modifier = modifier) {
+    // Smooth circular cross-slide state driven by NowPlayingScreen's shared horizontal swipe gesture
+    var previousObservedTrack by remember { mutableStateOf(track) }
+    val slideProgressAnim = remember { Animatable(1f) }
+    LaunchedEffect(track.id, coverSlideState) {
+        val state = coverSlideState ?: return@LaunchedEffect
+        val prev = previousObservedTrack
+        previousObservedTrack = track
+        if (prev.id == track.id) return@LaunchedEffect
+        val alreadySettled = state.lastSettledTrackId == track.id
+        if (alreadySettled) {
+            state.lastSettledTrackId = null
+            return@LaunchedEffect
+        }
+        val alreadyAnimatingToTrack = state.isAnimatingTransition && state.commitIncomingTrack?.id == track.id
+        if (!alreadyAnimatingToTrack && !currentReduceAnim) {
+            state.triggerTransition(
+                direction = if (swipeDirection >= 0) 1 else -1,
+                outgoingTrack = prev,
+                incomingTrack = track,
+                fromFraction = 0f,
+                velocityFracPerSec = 0f
+            )
+        }
+    }
+    LaunchedEffect(coverSlideState?.commitNonce) {
+        val state = coverSlideState ?: return@LaunchedEffect
+        if (state.commitNonce == 0 || !state.isAnimatingTransition) return@LaunchedEffect
+        val fromFrac = state.commitFromFraction.coerceIn(0f, 0.96f)
+        val velFrac = state.commitVelocityFracPerSec.coerceIn(0f, 8f)
+        val incomingId = state.commitIncomingTrack?.id
+        if (currentReduceAnim) {
+            slideProgressAnim.snapTo(1f)
+            state.transitionProgress = 1f
+        } else {
+            slideProgressAnim.snapTo(fromFrac)
+            val fromGesture = fromFrac > 0.008f || velFrac > 0.15f
+            if (fromGesture) {
+                slideProgressAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 340f),
+                    initialVelocity = velFrac
+                ) {
+                    state.transitionProgress = value
+                }
+            } else {
+                slideProgressAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 390, easing = SpeakerSlideEasing)
+                ) {
+                    state.transitionProgress = value
+                }
+            }
+            state.transitionProgress = 1f
+        }
+        if (incomingId != null) {
+            if (currentTrackState.id != incomingId) {
+                withTimeoutOrNull(260L) {
+                    snapshotFlow { currentTrackState.id }.first { it == incomingId }
+                }
+            }
+            state.lastSettledTrackId = if (currentTrackState.id == incomingId) null else incomingId
+        }
+        state.isAnimatingTransition = false
+        state.commitOutgoingTrack = null
+        state.commitIncomingTrack = null
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.onSizeChanged { sz ->
+            if (sz.width > 0 && coverSlideState != null) {
+                coverSlideState.containerWidthPx = sz.width.toFloat()
+            }
+        }
+    ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
 
@@ -314,7 +534,8 @@ fun SpeakerWooferSkin(
         val dustCapBaseRadiusPx = outerRadiusPx * 0.32f
         val dustCapBaseSizeDp = with(density) { (dustCapBaseRadiusPx * 2f).toDp() }
         val arcRadiusPx = outerRadiusPx * SPEAKER_ARC_RING_RATIO
-        val arcHitSlopPx = with(density) { 28.dp.toPx() }
+        val trackHitSlopPx = with(density) { 18.dp.toPx() }
+        val thumbHitSlopPx = with(density) { 34.dp.toPx() }
         val rootCoordsRef = rememberUpdatedState(sheetRootCoords)
         val allowMeasureRef = rememberUpdatedState(allowSlotMeasurement)
         val configKeyRef = rememberUpdatedState(configKey)
@@ -331,44 +552,108 @@ fun SpeakerWooferSkin(
                     }
                 }
                 .pointerInput(centerPx, arcRadiusPx) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val dist = hypot(down.position.x - centerPx.x, down.position.y - centerPx.y)
-                        val isNearRightArc = down.position.x >= centerPx.x - arcHitSlopPx * 0.5f &&
-                            dist in (arcRadiusPx - arcHitSlopPx)..(arcRadiusPx + arcHitSlopPx)
-                        if (!isNearRightArc) return@awaitEachGesture
+                        val zone = speakerClassifyArcTouch(
+                            touch = down.position,
+                            center = centerPx,
+                            arcRadiusPx = arcRadiusPx,
+                            progressFraction = currentSeekState.fraction,
+                            trackSlopPx = trackHitSlopPx,
+                            thumbSlopPx = thumbHitSlopPx
+                        )
+                        if (zone == SpeakerArcTouchZone.NONE) return@awaitEachGesture
 
-                        down.consume()
-                        speakerProgressFractionFromPoint(down.position, centerPx)?.let { frac ->
-                            currentSeekState.startOrUpdateDrag(frac)
+                        // Only grab immediately when pressing right on the pearl thumb dot.
+                        // On the arc track itself, wait for touchSlop so swipe-down & swipe-left/right still work!
+                        var scrubbingActive = zone == SpeakerArcTouchZone.THUMB
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        if (scrubbingActive) {
+                            down.consume()
+                            speakerProgressFractionFromPoint(down.position, centerPx)?.let { frac ->
+                                currentSeekState.startOrUpdateDrag(frac)
+                            }
                         }
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) {
-                                    currentSeekState.finishDrag()
+                                    if (scrubbingActive) {
+                                        currentSeekState.finishDrag()
+                                    } else if (hypot(totalDx, totalDy) <= touchSlop) {
+                                        // Clean tap directly on the progress arc seeks immediately
+                                        speakerProgressFractionFromPoint(change.position, centerPx)?.let { frac ->
+                                            currentSeekState.seekImmediatelyToFraction(frac)
+                                        }
+                                    }
                                     break
                                 }
-                                change.consume()
-                                speakerProgressFractionFromPoint(change.position, centerPx)?.let { frac ->
-                                    currentSeekState.startOrUpdateDrag(frac)
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (!scrubbingActive) {
+                                    val moved = hypot(totalDx, totalDy)
+                                    if (moved > touchSlop) {
+                                        // Compare drag vector against arc unit tangent so perpendicular swipes go to parent
+                                        val rx = down.position.x - centerPx.x
+                                        val ry = down.position.y - centerPx.y
+                                        val rLen = hypot(rx, ry).coerceAtLeast(1f)
+                                        val nx = rx / rLen
+                                        val ny = ry / rLen
+                                        val tx = -ny
+                                        val ty = nx
+                                        val tang = abs(totalDx * tx + totalDy * ty)
+                                        val norm = abs(totalDx * nx + totalDy * ny)
+                                        val clearlyVerticalDismiss = abs(totalDy) > abs(totalDx) * 1.25f && totalDy > 0f && abs(nx) < 0.72f
+                                        if (tang > norm * 1.15f && !clearlyVerticalDismiss) {
+                                            scrubbingActive = true
+                                            change.consume()
+                                            speakerProgressFractionFromPoint(change.position, centerPx)?.let { frac ->
+                                                currentSeekState.startOrUpdateDrag(frac)
+                                            }
+                                        } else {
+                                            // Yield cleanly to parent NowPlayingScreen swipe-down / swipe-left-right
+                                            return@awaitEachGesture
+                                        }
+                                    }
+                                } else {
+                                    change.consume()
+                                    speakerProgressFractionFromPoint(change.position, centerPx)?.let { frac ->
+                                        currentSeekState.startOrUpdateDrag(frac)
+                                    }
                                 }
                             }
                         } catch (_: Throwable) {
-                            currentSeekState.cancelDrag(currentSeekState.displayPositionMs)
+                            if (scrubbingActive) {
+                                currentSeekState.cancelDrag(currentSeekState.displayPositionMs)
+                            }
                         }
                     }
                 }
         ) {
-            // Multi-layer GPU-drawn photorealistic speaker basket, bolts, flexing surround, and cone
+            // Multi-layer GPU-drawn photorealistic speaker basket, bolts, flexing surround, cone & acoustic sound waves
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val exc = bassExcursionState.value
+                val exc = motionState.excursionState.floatValue
+                val surroundFlex = motionState.surroundFlexState.floatValue
+                val waveEnergy = motionState.waveEnergyState.floatValue
+                val wavePhase = motionState.wavePhaseState.floatValue
+                // Read ring tick so Compose invalidates the draw pass smoothly every frame
+                @Suppress("UNUSED_VARIABLE")
+                val ringTick = motionState.ringVersionState.floatValue
+
                 drawSpeakerAssembly(
                     center = centerPx,
                     outerRadius = outerRadiusPx,
                     palette = spPalette,
                     excursion = exc,
+                    surroundFlex = surroundFlex,
+                    waveEnergy = waveEnergy,
+                    wavePhase = wavePhase,
+                    ringAges = motionState.ringAgeSec,
+                    ringStrengths = motionState.ringStrength,
                     showArc = true,
                     progressFraction = seekState.fraction
                 )
@@ -403,8 +688,8 @@ fun SpeakerWooferSkin(
                         }
                     }
                     .graphicsLayer {
-                        val exc = bassExcursionState.value
-                        val s = 1f + exc * 0.095f
+                        val exc = motionState.excursionState.floatValue
+                        val s = 1f + exc * SPEAKER_MAX_CONE_GAIN
                         scaleX = s
                         scaleY = s
                         alpha = targetArtworkAlphaProvider?.invoke() ?: 1f
@@ -418,26 +703,87 @@ fun SpeakerWooferSkin(
                         }
                     )
             ) {
-                ArtworkImage(
-                    artworkUri = track.artworkUri,
-                    contentDescription = speakerCd,
-                    fallbackIndex = track.title.hashCode(),
-                    targetSizePx = 1024,
-                    usePlaceholder = false,
-                    modifier = Modifier.fillMaxSize()
-                )
+                // Smooth horizontal cross-slide inside the circular dust cap when swiping prev/next tracks
+                val state = coverSlideState
+                val isTransitioning = state != null &&
+                    state.isAnimatingTransition &&
+                    state.commitOutgoingTrack != null &&
+                    state.commitIncomingTrack != null
+                val showInteractiveDrag = state != null &&
+                    !reduceAnimation &&
+                    (state.isDragging || abs(state.dragOffsetPx) > 0.5f)
+
+                if (isTransitioning && state != null) {
+                    val outgoing = state.commitOutgoingTrack!!
+                    val incoming = state.commitIncomingTrack!!
+                    val dir = state.commitDirection.toFloat()
+                    key("sp_cap_${outgoing.id}") {
+                        DustCapArtworkPane(
+                            track = outgoing,
+                            contentDescription = speakerCd,
+                            fractionProvider = { -dir * state.transitionProgress }
+                        )
+                    }
+                    key("sp_cap_${incoming.id}") {
+                        DustCapArtworkPane(
+                            track = incoming,
+                            contentDescription = speakerCd,
+                            fractionProvider = { dir * (1f - state.transitionProgress) }
+                        )
+                    }
+                } else {
+                    if (showInteractiveDrag && state != null && prevTrack != null && prevTrack.id != track.id && state.dragOffsetPx > 0.5f) {
+                        key("sp_cap_${prevTrack.id}") {
+                            DustCapArtworkPane(
+                                track = prevTrack,
+                                contentDescription = speakerCd,
+                                fractionProvider = {
+                                    val w = state.containerWidthPx.coerceAtLeast(1f)
+                                    -1f + (state.dragOffsetPx / w).coerceIn(-1.15f, 1.15f)
+                                }
+                            )
+                        }
+                    }
+                    if (showInteractiveDrag && state != null && nextTrack != null && nextTrack.id != track.id && state.dragOffsetPx < -0.5f) {
+                        key("sp_cap_${nextTrack.id}") {
+                            DustCapArtworkPane(
+                                track = nextTrack,
+                                contentDescription = speakerCd,
+                                fractionProvider = {
+                                    val w = state.containerWidthPx.coerceAtLeast(1f)
+                                    1f + (state.dragOffsetPx / w).coerceIn(-1.15f, 1.15f)
+                                }
+                            )
+                        }
+                    }
+                    key("sp_cap_${track.id}") {
+                        DustCapArtworkPane(
+                            track = track,
+                            contentDescription = speakerCd,
+                            fractionProvider = {
+                                if (!showInteractiveDrag || state == null) 0f
+                                else {
+                                    val w = state.containerWidthPx.coerceAtLeast(1f)
+                                    (state.dragOffsetPx / w).coerceIn(-1.15f, 1.15f)
+                                }
+                            }
+                        )
+                    }
+                }
+
                 // Glossy convex dust cap dome shading, collar seam, and bass-hit specular flare
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val exc = bassExcursionState.value
+                    val exc = motionState.excursionState.floatValue
+                    val waveE = motionState.waveEnergyState.floatValue
                     val r = size.minDimension * 0.5f
                     val c = Offset(size.width * 0.5f, size.height * 0.5f)
                     // Subtle convex shadow framing the circular dome
                     drawCircle(
                         brush = Brush.radialGradient(
                             0.0f to Color.Transparent,
-                            0.68f to Color.Transparent,
-                            0.88f to Color.Black.copy(alpha = 0.28f),
-                            1.0f to Color.Black.copy(alpha = 0.55f),
+                            0.66f to Color.Transparent,
+                            0.86f to Color.Black.copy(alpha = 0.28f + exc * 0.08f),
+                            1.0f to Color.Black.copy(alpha = 0.58f),
                             center = c,
                             radius = r
                         ),
@@ -445,21 +791,22 @@ fun SpeakerWooferSkin(
                         center = c
                     )
                     // Crisp upper-left dome specular highlight that blooms brighter on kick hits
-                    val highlightAlpha = (0.20f + exc * 0.16f).coerceIn(0f, 0.42f)
+                    val highlightAlpha = (0.20f + exc * 0.24f + waveE * 0.06f).coerceIn(0f, 0.52f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             0.0f to Color.White.copy(alpha = highlightAlpha),
-                            0.42f to Color.White.copy(alpha = highlightAlpha * 0.30f),
+                            0.42f to Color.White.copy(alpha = highlightAlpha * 0.34f),
                             1.0f to Color.Transparent,
                             center = Offset(c.x - r * 0.28f, c.y - r * 0.32f),
-                            radius = r * 0.85f
+                            radius = r * 0.88f
                         ),
                         radius = r,
                         center = c
                     )
-                    // Thin metallic dust-cap collar glue ring
+                    // Thin metallic dust-cap collar glue ring with subtle sound-wave rim gleam
                     drawCircle(
-                        color = spPalette.dustCapCollar.copy(alpha = 0.90f),
+                        color = lerp(spPalette.dustCapCollar, Color.White, waveE * 0.22f + exc * 0.14f)
+                            .copy(alpha = 0.92f),
                         radius = r - 1.5.dp.toPx(),
                         center = c,
                         style = Stroke(width = 3.dp.toPx())
@@ -467,6 +814,37 @@ fun SpeakerWooferSkin(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DustCapArtworkPane(
+    track: Track,
+    contentDescription: String,
+    fractionProvider: () -> Float
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val pos = fractionProvider()
+                val t = abs(pos).coerceIn(0f, 1f)
+                translationX = pos * size.width * 1.05f
+                val s = 1f - 0.06f * t
+                scaleX = s
+                scaleY = s
+                alpha = (1f - t * t * 0.45f).coerceIn(0f, 1f)
+            }
+    ) {
+        ArtworkImage(
+            artworkUri = track.artworkUri,
+            contentDescription = contentDescription,
+            fallbackIndex = track.title.hashCode(),
+            targetSizePx = 1024,
+            usePlaceholder = false,
+            preferHd = true,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -498,7 +876,7 @@ fun MiniSpeakerDesignIcon(
                 miniMode = true
             )
         }
-        val capSize = size * (0.31f * (1f + excursion * 0.095f))
+        val capSize = size * (0.31f * (1f + excursion * SPEAKER_MAX_CONE_GAIN))
         Box(
             modifier = Modifier
                 .size(capSize)
@@ -524,20 +902,74 @@ internal fun DrawScope.drawSpeakerAssembly(
     excursion: Float,
     showArc: Boolean,
     progressFraction: Float,
+    surroundFlex: Float = excursion,
+    waveEnergy: Float = 0f,
+    wavePhase: Float = 0f,
+    ringAges: FloatArray? = null,
+    ringStrengths: FloatArray? = null,
     grooveCount: Int = 30,
     boltCount: Int = 8,
     miniMode: Boolean = false
 ) {
     val exc = excursion.coerceIn(0f, 1f)
-    val coneScale = 1f + exc * 0.095f
-    val surroundScale = 1f + exc * 0.042f
+    val sFlex = surroundFlex.coerceIn(0f, 1f)
+    val waveE = waveEnergy.coerceIn(0f, 1f)
+    val coneScale = 1f + exc * SPEAKER_MAX_CONE_GAIN
+    val surroundScale = 1f + sFlex * SPEAKER_MAX_SURROUND_GAIN
 
-    // 1. Cast drop shadow on the ambient background
+    // 0. Radiating acoustic sound-wave shockwave rings & breathing bass halo outside the flange
+    if (!miniMode) {
+        val waveTint = palette.accentGlow ?: lerp(Color.White, palette.conePrimary, 0.28f)
+        val haloAlpha = (0.04f + exc * 0.14f + waveE * 0.06f).coerceIn(0f, 0.26f)
+        if (haloAlpha > 0.01f) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.76f to Color.Transparent,
+                    0.86f to waveTint.copy(alpha = haloAlpha),
+                    0.96f to waveTint.copy(alpha = haloAlpha * 0.35f),
+                    1.00f to Color.Transparent,
+                    center = center,
+                    radius = outerRadius * (1.28f + exc * 0.10f)
+                ),
+                radius = outerRadius * (1.28f + exc * 0.10f),
+                center = center
+            )
+        }
+        if (ringAges != null && ringStrengths != null) {
+            val count = minOf(ringAges.size, ringStrengths.size)
+            for (i in 0 until count) {
+                val age = ringAges[i]
+                if (age >= 1f || age < 0f) continue
+                val str = ringStrengths[i]
+                // Ease-out radial expansion mimicking an acoustic pressure wave
+                val eased = 1f - (1f - age) * (1f - age)
+                val ringR = outerRadius * (0.98f + eased * 0.56f)
+                val fade = ((1f - age) * (1f - age) * str).coerceIn(0f, 1f)
+                if (fade < 0.01f) continue
+                // Outer feathered glow wave
+                drawCircle(
+                    color = waveTint.copy(alpha = fade * 0.16f),
+                    radius = ringR,
+                    center = center,
+                    style = Stroke(width = (outerRadius * (0.026f + eased * 0.020f)).coerceAtLeast(3f))
+                )
+                // Crisp inner wavefront crest
+                drawCircle(
+                    color = Color.White.copy(alpha = fade * 0.32f),
+                    radius = ringR,
+                    center = center,
+                    style = Stroke(width = (outerRadius * (0.0085f * (1f - age * 0.45f))).coerceAtLeast(1.4f))
+                )
+            }
+        }
+    }
+
+    // 1. Cast drop shadow on the ambient background (deepens subtly as cone pushes toward viewer)
     if (!miniMode) {
         val shadowOffset = Offset(outerRadius * 0.045f, outerRadius * 0.055f)
         drawCircle(
             brush = Brush.radialGradient(
-                0.76f to Color.Black.copy(alpha = 0.78f),
+                0.76f to Color.Black.copy(alpha = (0.78f + exc * 0.10f).coerceAtMost(0.92f)),
                 0.90f to Color.Black.copy(alpha = 0.34f),
                 1.0f to Color.Transparent,
                 center = center + shadowOffset,
@@ -705,13 +1137,13 @@ internal fun DrawScope.drawSpeakerAssembly(
         )
         // Curved specular highlight arc along the upper-right crest of the rubber surround
         drawArc(
-            color = Color.White.copy(alpha = 0.18f + exc * 0.18f),
+            color = Color.White.copy(alpha = 0.18f + exc * 0.28f + sFlex * 0.12f),
             startAngle = -68f,
             sweepAngle = 112f,
             useCenter = false,
             topLeft = Offset(center.x - rollR * 1.02f, center.y - rollR * 1.02f),
             size = Size(rollR * 2.04f, rollR * 2.04f),
-            style = Stroke(width = (rollW * 0.18f).coerceAtLeast(1f), cap = StrokeCap.Round)
+            style = Stroke(width = (rollW * (0.18f + exc * 0.08f)).coerceAtLeast(1f), cap = StrokeCap.Round)
         )
     }
 
@@ -721,9 +1153,9 @@ internal fun DrawScope.drawSpeakerAssembly(
     }
     clipPath(coneClipPath) {
         // Base 3D curved cone shading (deep center shadow plunging into dust cap, bright outer slope)
-        val brightnessLift = exc * 0.14f
-        val cPrimary = lerp(palette.conePrimary, Color.White, brightnessLift)
-        val cSecondary = lerp(palette.coneSecondary, Color.White, brightnessLift * 0.5f)
+        val brightnessLift = exc * 0.18f + waveE * 0.06f
+        val cPrimary = lerp(palette.conePrimary, Color.White, brightnessLift.coerceAtMost(0.30f))
+        val cSecondary = lerp(palette.coneSecondary, Color.White, (brightnessLift * 0.52f).coerceAtMost(0.18f))
         drawCircle(
             brush = Brush.radialGradient(
                 0.00f to palette.coneDark,
@@ -742,32 +1174,40 @@ internal fun DrawScope.drawSpeakerAssembly(
         // Directional studio cone sheen (gives unmistakable photorealistic conical curvature)
         drawCircle(
             brush = Brush.sweepGradient(
-                0.00f to Color.White.copy(alpha = 0.22f + exc * 0.10f),
+                0.00f to Color.White.copy(alpha = 0.22f + exc * 0.14f),
                 0.15f to Color.Black.copy(alpha = 0.26f),
-                0.32f to Color.White.copy(alpha = 0.08f),
+                0.32f to Color.White.copy(alpha = 0.08f + waveE * 0.06f),
                 0.48f to Color.Black.copy(alpha = 0.34f),
-                0.68f to Color.White.copy(alpha = 0.28f + exc * 0.12f),
+                0.68f to Color.White.copy(alpha = 0.28f + exc * 0.16f),
                 0.84f to Color.Black.copy(alpha = 0.20f),
-                1.00f to Color.White.copy(alpha = 0.22f + exc * 0.10f),
+                1.00f to Color.White.copy(alpha = 0.22f + exc * 0.14f),
                 center = center
             ),
             radius = activeConeOuterR,
             center = center
         )
 
-        // Fine concentric acoustic corrugation ribs matching the video woofer texture
+        // Fine concentric acoustic corrugation ribs with traveling radial sound-wave crests
         val dustCapInnerR = outerRadius * 0.32f * coneScale
         val ribStep = (activeConeOuterR - dustCapInnerR) / grooveCount.coerceAtLeast(1)
         val ribStroke = (ribStep * 0.38f).coerceAtLeast(0.7f)
         for (i in 1 until grooveCount) {
+            val t = i.toFloat() / grooveCount.toFloat()
             val r = dustCapInnerR + i * ribStep
             val isLight = i % 2 == 0
             val baseAlpha = if (palette.brushedRadial) 0.12f else 0.20f
+            // Traveling acoustic ripple propagating outward from the dust cap collar toward the surround
+            val waveCrest = if (!miniMode && waveE > 0.01f) {
+                val s = sin((t * 11f - wavePhase).toDouble()).toFloat()
+                ((s * 0.5f + 0.5f) * waveE * (1f - t * 0.35f)).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             drawCircle(
                 color = if (isLight) {
-                    Color.White.copy(alpha = baseAlpha * (0.75f + exc * 0.55f))
+                    Color.White.copy(alpha = (baseAlpha * (0.75f + exc * 0.65f) + waveCrest * 0.22f).coerceIn(0f, 0.68f))
                 } else {
-                    Color.Black.copy(alpha = baseAlpha * 1.45f)
+                    Color.Black.copy(alpha = (baseAlpha * 1.45f * (1f - waveCrest * 0.25f)).coerceIn(0f, 0.55f))
                 },
                 radius = r,
                 center = center,

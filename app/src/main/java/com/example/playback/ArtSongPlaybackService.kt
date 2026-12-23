@@ -7,6 +7,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -52,6 +54,18 @@ class ArtSongPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var player: ExoPlayer
+    private val playheadSyncHandler = Handler(Looper.getMainLooper())
+    private val playheadSyncRunnable = object : Runnable {
+        override fun run() {
+            if (::player.isInitialized && player.isPlaying) {
+                StudioBassTelemetry.syncPlayhead(
+                    positionMs = player.currentPosition,
+                    speed = player.playbackParameters.speed
+                )
+                playheadSyncHandler.postDelayed(this, 100L)
+            }
+        }
+    }
 
     companion object {
         const val CHANNEL_ID = "artsong_playback_channel"
@@ -211,6 +225,51 @@ class ArtSongPlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playheadSyncHandler.removeCallbacks(playheadSyncRunnable)
+                StudioBassTelemetry.setPlaybackState(
+                    isPlaying = isPlaying,
+                    positionMs = player.currentPosition,
+                    speed = player.playbackParameters.speed
+                )
+                if (isPlaying) {
+                    playheadSyncHandler.post(playheadSyncRunnable)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                StudioBassTelemetry.onSeek(
+                    positionMs = newPosition.positionMs,
+                    isPlaying = player.isPlaying,
+                    speed = player.playbackParameters.speed
+                )
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                StudioBassTelemetry.onSeek(
+                    positionMs = player.currentPosition,
+                    isPlaying = player.isPlaying,
+                    speed = player.playbackParameters.speed
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    playheadSyncHandler.removeCallbacks(playheadSyncRunnable)
+                    StudioBassTelemetry.setPlaybackState(
+                        isPlaying = false,
+                        positionMs = player.currentPosition,
+                        speed = player.playbackParameters.speed
+                    )
+                }
+            }
+        })
+
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(sessionActivityIntent)
             .build()
@@ -228,6 +287,8 @@ class ArtSongPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        playheadSyncHandler.removeCallbacks(playheadSyncRunnable)
+        StudioBassTelemetry.clear()
         mediaLibrarySession?.run {
             player.release()
             release()

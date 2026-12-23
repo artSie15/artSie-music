@@ -2302,25 +2302,39 @@ class ArtSongCoreTests {
         val telemetry = com.example.playback.StudioBassTelemetry
         telemetry.clear()
         val t0 = 1_000_000_000L
-        telemetry.publish(bass = 0.85f, punch = 0.90f, sub = 0.60f, nowNs = t0)
-        telemetry.publish(bass = 0.10f, punch = 0.05f, sub = 0.05f, nowNs = t0 + 110_000_000L)
+        // Stream-clocked 8ms hops: exact interpolation synced to audible playback position
+        telemetry.onSeek(positionMs = 5_000L, isPlaying = true, speed = 1f, nowNs = t0)
+        telemetry.publishAtStreamMs(audioMs = 5_000L, bass = 0.20f, punch = 0.10f, sub = 0.15f, wave = 0.25f, nowNs = t0)
+        telemetry.publishAtStreamMs(audioMs = 5_010L, bass = 0.90f, punch = 0.85f, sub = 0.70f, wave = 0.80f, nowNs = t0)
 
-        val delayed = telemetry.sampleDelayed(latencyMs = 105L, nowNs = t0 + 110_000_000L)
-        assertTrue("Expected delayed sample to pick up kick hit at t0, got $delayed", delayed.bassLevel > 0.7f)
+        val mid = telemetry.sampleForAudibleTime(audibleMs = 5_005L, nowNs = t0 + 40_000_000L)
+        assertEquals(0.55f, mid.bassLevel, 0.03f)
+        assertEquals(0.525f, mid.waveLevel, 0.03f)
 
-        val stale = telemetry.sampleDelayed(latencyMs = 105L, nowNs = t0 + 900_000_000L)
+        val peak = telemetry.sampleForAudibleTime(audibleMs = 5_010L, nowNs = t0 + 40_000_000L)
+        assertTrue("Expected audible peak kick at 5010ms, got $peak", peak.bassLevel > 0.85f)
+
+        val stale = telemetry.sampleForAudibleTime(audibleMs = 5_010L, nowNs = t0 + 900_000_000L)
         assertEquals(0f, stale.bassLevel, 0.0001f)
         assertEquals(0f, stale.punchLevel, 0.0001f)
 
-        val hit = telemetry.stepExcursion(current = 0f, sample = delayed, dtSeconds = 0.016f)
-        assertTrue("Expected fast outward punch on bass hit, got $hit", hit > 0.4f)
+        val step = telemetry.stepBounceAndWave(
+            currentExcursion = 0f,
+            currentSurroundFlex = 0f,
+            currentWaveEnergy = 0f,
+            sample = peak,
+            dtSeconds = 0.016f,
+            canTriggerWave = true
+        )
+        assertTrue("Expected fast outward punch on bass hit, got ${step.excursion}", step.excursion > 0.5f)
+        assertTrue("Expected acoustic wave ring trigger on kick hit", step.triggeredBeatWave)
 
         val silent = telemetry.stepExcursion(
-            current = hit,
+            current = step.excursion,
             sample = com.example.playback.StudioBassTelemetry.BassSample(),
             dtSeconds = 0.032f
         )
-        assertTrue("Expected damped recoil toward 0 during silence, got $silent vs $hit", silent < hit)
+        assertTrue("Expected damped recoil toward 0 during silence, got $silent vs ${step.excursion}", silent < step.excursion)
         telemetry.clear()
     }
 
@@ -2351,6 +2365,41 @@ class ArtSongCoreTests {
             "Expected scrubber thumb ($thumbInnerEdge) strictly outside bolt sockets ($boltSocketOuter)",
             thumbInnerEdge > boltSocketOuter + 0.02f
         )
+
+        // Confirm touches on center cone & empty areas never steal swipe gestures from NowPlayingScreen
+        val centerConeTouch = com.example.ui.screens.speakerClassifyArcTouch(
+            touch = androidx.compose.ui.geometry.Offset(100f, 100f),
+            center = center,
+            arcRadiusPx = 200f,
+            progressFraction = 0.4f,
+            trackSlopPx = 24f,
+            thumbSlopPx = 40f
+        )
+        assertEquals(com.example.ui.screens.SpeakerArcTouchZone.NONE, centerConeTouch)
+
+        val offArcUpperLeft = com.example.ui.screens.speakerClassifyArcTouch(
+            touch = androidx.compose.ui.geometry.Offset(100f, -100f), // -90 deg (outside -50..+74)
+            center = center,
+            arcRadiusPx = 200f,
+            progressFraction = 0.4f,
+            trackSlopPx = 24f,
+            thumbSlopPx = 40f
+        )
+        assertEquals(com.example.ui.screens.SpeakerArcTouchZone.NONE, offArcUpperLeft)
+
+        val thumbAngleRad = Math.toRadians((com.example.ui.screens.SPEAKER_ARC_START_DEG + com.example.ui.screens.SPEAKER_ARC_SWEEP_DEG * 0.4f).toDouble())
+        val thumbTouch = com.example.ui.screens.speakerClassifyArcTouch(
+            touch = androidx.compose.ui.geometry.Offset(
+                center.x + (kotlin.math.cos(thumbAngleRad) * 200.0).toFloat(),
+                center.y + (kotlin.math.sin(thumbAngleRad) * 200.0).toFloat()
+            ),
+            center = center,
+            arcRadiusPx = 200f,
+            progressFraction = 0.4f,
+            trackSlopPx = 24f,
+            thumbSlopPx = 40f
+        )
+        assertEquals(com.example.ui.screens.SpeakerArcTouchZone.THUMB, thumbTouch)
     }
 }
 
