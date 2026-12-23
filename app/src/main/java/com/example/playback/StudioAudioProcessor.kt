@@ -106,6 +106,99 @@ object StudioDspController {
 }
 
 /**
+ * Lock-free timestamped ring buffer carrying real-time decoded bass energy (20-120 Hz)
+ * from ExoPlayer's [StudioAudioProcessor] to the Speaker Now Playing UI with zero permissions.
+ * Consumers read slightly delayed by audio output buffer latency so cone excursion lands
+ * directly on the audible kick drum hit.
+ */
+object StudioBassTelemetry {
+    private const val RING_SIZE = 64
+    private const val RING_MASK = RING_SIZE - 1
+    private const val STALE_TIMEOUT_NANOS = 450_000_000L
+
+    data class BassSample(
+        val bassLevel: Float = 0f,
+        val punchLevel: Float = 0f,
+        val subEnergy: Float = 0f
+    )
+
+    private val timestampsNs = LongArray(RING_SIZE)
+    private val bassValues = FloatArray(RING_SIZE)
+    private val punchValues = FloatArray(RING_SIZE)
+    private val subValues = FloatArray(RING_SIZE)
+
+    @Volatile
+    private var writeSeq: Int = 0
+
+    fun publish(bass: Float, punch: Float, sub: Float, nowNs: Long = System.nanoTime()) {
+        val seq = writeSeq
+        val slot = seq and RING_MASK
+        timestampsNs[slot] = nowNs
+        bassValues[slot] = bass.coerceIn(0f, 1f)
+        punchValues[slot] = punch.coerceIn(0f, 1f)
+        subValues[slot] = sub.coerceIn(0f, 1f)
+        writeSeq = seq + 1
+    }
+
+    fun clear() {
+        timestampsNs.fill(0L)
+        bassValues.fill(0f)
+        punchValues.fill(0f)
+        subValues.fill(0f)
+        writeSeq = 0
+    }
+
+    fun sampleDelayed(
+        latencyMs: Long = 105L,
+        nowNs: Long = System.nanoTime()
+    ): BassSample {
+        val latestSeq = writeSeq
+        if (latestSeq <= 0) return BassSample()
+        val latestSlot = (latestSeq - 1) and RING_MASK
+        if (nowNs - timestampsNs[latestSlot] > STALE_TIMEOUT_NANOS) {
+            return BassSample()
+        }
+        val targetNs = nowNs - latencyMs * 1_000_000L
+        var bestSlot = latestSlot
+        var bestDelta = Long.MAX_VALUE
+        val count = minOf(latestSeq, RING_SIZE)
+        for (i in 1..count) {
+            val idx = (latestSeq - i) and RING_MASK
+            val ts = timestampsNs[idx]
+            if (ts <= 0L) continue
+            val delta = abs(targetNs - ts)
+            if (delta < bestDelta) {
+                bestDelta = delta
+                bestSlot = idx
+            }
+            if (ts < targetNs) break
+        }
+        return BassSample(
+            bassLevel = bassValues[bestSlot],
+            punchLevel = punchValues[bestSlot],
+            subEnergy = subValues[bestSlot]
+        )
+    }
+
+    /**
+     * Taut mechanical woofer suspension follower: rapid outward thrust on kick transients
+     * and crisp damped recoil back to rest without sluggish floatiness.
+     */
+    fun stepExcursion(
+        current: Float,
+        sample: BassSample,
+        dtSeconds: Float
+    ): Float {
+        val dt = dtSeconds.coerceIn(0.001f, 0.05f)
+        val target = (sample.bassLevel * 0.62f + sample.punchLevel * 0.56f + sample.subEnergy * 0.18f)
+            .coerceIn(0f, 1f)
+        val rate = if (target > current) 38f else 12.5f
+        val alpha = 1f - kotlin.math.exp(-rate * dt)
+        return (current + (target - current) * alpha).coerceIn(0f, 1f)
+    }
+}
+
+/**
  * Real-time PCM AudioProcessor implementing:
  * - 10-band ISO Studio Equalizer (31 Hz .. 16 kHz)
  * - 3-band quick tone shaping (Bass, Mid, Treble)
@@ -149,6 +242,15 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         fun setBypass() {
             bypass = true
             b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        }
+
+        fun setCoefficients(b0: Double, b1: Double, b2: Double, a1: Double, a2: Double) {
+            this.b0 = b0
+            this.b1 = b1
+            this.b2 = b2
+            this.a1 = a1
+            this.a2 = a2
+            this.bypass = false
         }
 
         fun configurePeaking(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double) {
@@ -224,6 +326,7 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private val toneBassFilter = Biquad()
     private val toneMidFilter = Biquad()
     private val toneTrebleFilter = Biquad()
+    private val bassAnalyzerFilter = Biquad()
 
     private var lastConfigVersion = -1
     private var cachedConfig = StudioDspConfig()
@@ -233,6 +336,74 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private var leftGain = 1.0
     private var rightGain = 1.0
     private var sampleBuffer = DoubleArray(2)
+
+    // Real-time bass envelope state (runs even in neutral/transparent DSP mode)
+    private var bassPeakTracker = 0.18
+    private var bassFastEnv = 0.0
+    private var bassPrevNorm = 0.0
+    private var bassAccumSq = 0.0
+    private var bassAccumPeak = 0.0
+    private var bassAccumFrames = 0
+    private var bassHopFrames = 512
+
+    private fun configureBassAnalyzer(sampleRateHz: Int) {
+        val sr = sampleRateHz.toDouble().coerceAtLeast(8000.0)
+        // 2-pole Butterworth low-pass at 115 Hz isolates kick drums & sub-bass fundamentals cleanly
+        val freq = 115.0
+        val q = 0.7071
+        val w0 = 2.0 * PI * freq / sr
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+        val invA0 = 1.0 / (1.0 + alpha)
+        bassAnalyzerFilter.ensureChannels(1)
+        bassAnalyzerFilter.b0 = ((1.0 - cosW0) * 0.5) * invA0
+        bassAnalyzerFilter.b1 = (1.0 - cosW0) * invA0
+        bassAnalyzerFilter.b2 = ((1.0 - cosW0) * 0.5) * invA0
+        bassAnalyzerFilter.a1 = (-2.0 * cosW0) * invA0
+        bassAnalyzerFilter.a2 = (1.0 - alpha) * invA0
+        // Set bypass = false by calling configurePeaking? No, configure directly via helper:
+        bassAnalyzerFilter.setCoefficients(
+            b0 = bassAnalyzerFilter.b0,
+            b1 = bassAnalyzerFilter.b1,
+            b2 = bassAnalyzerFilter.b2,
+            a1 = bassAnalyzerFilter.a1,
+            a2 = bassAnalyzerFilter.a2
+        )
+        bassHopFrames = (sr * 0.012).toInt().coerceIn(256, 2048) // ~12ms telemetry resolution
+    }
+
+    private fun analyzeBassSampleMono(mono: Double) {
+        val low = bassAnalyzerFilter.process(0, mono)
+        val a = abs(low)
+        bassAccumSq += low * low
+        if (a > bassAccumPeak) bassAccumPeak = a
+        bassAccumFrames++
+        if (bassAccumFrames >= bassHopFrames) {
+            val rms = sqrt(bassAccumSq / bassAccumFrames)
+            val blended = rms * 0.68 + bassAccumPeak * 0.32
+            // Track dynamic ceiling slowly so both mellow tracks & heavy bass drops punch nicely
+            if (blended > bassPeakTracker) {
+                bassPeakTracker = bassPeakTracker * 0.45 + blended * 0.55
+            } else {
+                bassPeakTracker = (bassPeakTracker * 0.992).coerceAtLeast(0.085)
+            }
+            val rawNorm = ((blended - 0.012) / (bassPeakTracker - 0.012).coerceAtLeast(0.06)).coerceIn(0.0, 1.0)
+            // Punchy perceptual curve emphasizes kick attacks and suppresses quiet noise floor
+            val shaped = rawNorm.pow(1.28)
+            val punch = ((shaped - bassFastEnv) * 3.1).coerceIn(0.0, 1.0)
+            val risePunch = ((shaped - bassPrevNorm) * 2.4).coerceIn(0.0, 1.0)
+            bassFastEnv = bassFastEnv * 0.72 + shaped * 0.28
+            bassPrevNorm = shaped
+            StudioBassTelemetry.publish(
+                bass = shaped.toFloat(),
+                punch = maxOf(punch, risePunch).toFloat(),
+                sub = (rms / bassPeakTracker.coerceAtLeast(0.085)).coerceIn(0.0, 1.0).toFloat()
+            )
+            bassAccumSq = 0.0
+            bassAccumPeak = 0.0
+            bassAccumFrames = 0
+        }
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -246,6 +417,7 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         toneBassFilter.ensureChannels(channels)
         toneMidFilter.ensureChannels(channels)
         toneTrebleFilter.ensureChannels(channels)
+        configureBassAnalyzer(inputAudioFormat.sampleRate)
         lastConfigVersion = -1
         return inputAudioFormat
     }
@@ -255,12 +427,20 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         toneBassFilter.resetState()
         toneMidFilter.resetState()
         toneTrebleFilter.resetState()
+        bassAnalyzerFilter.resetState()
+        bassAccumSq = 0.0
+        bassAccumPeak = 0.0
+        bassAccumFrames = 0
+        bassFastEnv = 0.0
+        bassPrevNorm = 0.0
         rmsEnergy = 0.04
         currentNormGain = 1.0
     }
 
     override fun onReset() {
         onFlush()
+        StudioBassTelemetry.clear()
+        bassPeakTracker = 0.18
         lastConfigVersion = -1
     }
 
@@ -306,16 +486,33 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         val cfg = cachedConfig
 
         val outBuffer = replaceOutputBuffer(remaining)
+        val channels = inputAudioFormat.channelCount
+        val useFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (useFloat) 4 else 2
+        val frameCount = remaining / (channels * bytesPerSample)
+
         if (cfg.isNeutral) {
+            // Read-only low-frequency bass scan preserving bit-transparent output bytes
+            val startPos = inputBuffer.position()
+            for (frame in 0 until frameCount) {
+                val frameOffset = startPos + frame * channels * bytesPerSample
+                var monoSum = 0.0
+                val tapChannels = minOf(channels, 2)
+                for (ch in 0 until tapChannels) {
+                    val sampleOffset = frameOffset + ch * bytesPerSample
+                    monoSum += if (useFloat) {
+                        inputBuffer.getFloat(sampleOffset).toDouble()
+                    } else {
+                        inputBuffer.getShort(sampleOffset).toDouble() / 32768.0
+                    }
+                }
+                analyzeBassSampleMono(monoSum / tapChannels)
+            }
             outBuffer.put(inputBuffer)
             outBuffer.flip()
             return
         }
 
-        val channels = inputAudioFormat.channelCount
-        val useFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        val bytesPerSample = if (useFloat) 4 else 2
-        val frameCount = remaining / (channels * bytesPerSample)
         val useDynamicNorm = cfg.loudnessNormalizationEnabled || cfg.replayGainMode == ReplayGainMode.SMART
 
         for (frame in 0 until frameCount) {
@@ -381,6 +578,10 @@ class StudioAudioProcessor : BaseAudioProcessor() {
                     val pcm = (out * 32767.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     outBuffer.putShort(pcm.toShort())
                 }
+            }
+            if (channels > 0) {
+                val monoOut = if (channels >= 2) (sampleBuffer[0] + sampleBuffer[1]) * 0.5 else sampleBuffer[0]
+                analyzeBassSampleMono(monoOut * totalGain)
             }
         }
 

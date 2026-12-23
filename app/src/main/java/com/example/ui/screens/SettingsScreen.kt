@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -101,6 +102,7 @@ import com.example.data.model.DownloadLocationMode
 import com.example.data.model.KeepScreenOnMode
 import com.example.data.model.LibraryFastScrollMode
 import com.example.data.model.NowPlayingSkin
+import com.example.data.model.SpeakerDesign
 import com.example.data.model.ThemeMode
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
@@ -151,6 +153,7 @@ fun SettingsScreen(
     var serverUrl by remember { mutableStateOf("") }
     var lastLogPath by remember { mutableStateOf<String?>(null) }
     var showVinylAppearance by remember { mutableStateOf(false) }
+    var showSpeakerAppearance by remember { mutableStateOf(false) }
     var showNowPlayingSkinSettings by remember { mutableStateOf(false) }
     var showWallpaperSettings by remember { mutableStateOf(false) }
     var showEqualizerStudio by remember { mutableStateOf(false) }
@@ -735,10 +738,10 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (prefs.nowPlayingSkin == NowPlayingSkin.VINYL) {
-                                "${prefs.vinylFinish.label} • ${if (prefs.vinylLandscapeFullDisc) "Full disc" else "Cropped"}"
-                            } else {
-                                "Skin, cover background, blur & volume slider"
+                            text = when (prefs.nowPlayingSkin) {
+                                NowPlayingSkin.VINYL -> "${prefs.vinylFinish.label} • ${if (prefs.vinylLandscapeFullDisc) "Full disc" else "Cropped"}"
+                                NowPlayingSkin.SPEAKER -> "${prefs.speakerDesign.label} • Bass-reactive woofer"
+                                else -> "Skin, cover background, blur & volume slider"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1099,6 +1102,7 @@ fun SettingsScreen(
             prefs = prefs,
             onUpdatePrefs = onUpdatePrefs,
             onOpenVinylPreview = { showVinylAppearance = true },
+            onOpenSpeakerPreview = { showSpeakerAppearance = true },
             onDismiss = { showNowPlayingSkinSettings = false }
         )
     }
@@ -1112,6 +1116,18 @@ fun SettingsScreen(
             reduceAnimation = prefs.reduceAnimation,
             onSelectFinish = { finish -> onUpdatePrefs { it.copy(vinylFinish = finish) } },
             onDismiss = { showVinylAppearance = false }
+        )
+    }
+
+    if (showSpeakerAppearance) {
+        SpeakerAppearanceDialog(
+            currentDesign = prefs.speakerDesign,
+            track = previewSampleTrack,
+            palette = com.example.ui.theme.AlbumAmbientExtractor.fallbackForTrack(previewSampleTrack),
+            isPlaying = true,
+            reduceAnimation = prefs.reduceAnimation,
+            onSelectDesign = { design -> onUpdatePrefs { it.copy(speakerDesign = design) } },
+            onDismiss = { showSpeakerAppearance = false }
         )
     }
 
@@ -1175,6 +1191,7 @@ private fun NowPlayingSkinSettingsDialog(
     prefs: UserPreferences,
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
     onOpenVinylPreview: () -> Unit,
+    onOpenSpeakerPreview: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -1336,6 +1353,34 @@ private fun NowPlayingSkinSettingsDialog(
                         checked = prefs.vinylLandscapeFullDisc,
                         onCheckedChange = { v -> onUpdatePrefs { it.copy(vinylLandscapeFullDisc = v) } }
                     )
+
+                    Text(
+                        text = stringResource(R.string.layout_picker_speaker_design),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SpeakerDesign.entries.forEach { design ->
+                            FilterChip(
+                                selected = prefs.speakerDesign == design,
+                                onClick = { onUpdatePrefs { it.copy(speakerDesign = design) } },
+                                label = { Text(design.label) },
+                                modifier = Modifier.testTag("settings_speaker_design_${design.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenSpeakerPreview,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_open_speaker_appearance_button")
+                    ) {
+                        Icon(Icons.Filled.Speaker, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Speaker Design Preview")
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

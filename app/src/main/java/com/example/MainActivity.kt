@@ -1260,6 +1260,7 @@ fun ArtSongRootApp(
                         onBack = { sheetController.close(prefs.reduceAnimation) },
                         onSelectSkin = { skin -> vm.updatePreferences { it.copy(nowPlayingSkin = skin) } },
                         onSelectVinylFinish = { finish -> vm.updatePreferences { it.copy(vinylFinish = finish) } },
+                        onSelectSpeakerDesign = { design -> vm.updatePreferences { it.copy(speakerDesign = design) } },
                         onToggleSpinCoverArt = { spin -> vm.updatePreferences { it.copy(spinCoverArt = spin) } },
                         onToggleVinylCoverDynamicBlur = { enabled -> vm.updatePreferences { it.copy(vinylCoverDynamicBlur = enabled) } },
                         onToggleVinylFullDisc = { full -> vm.updatePreferences { it.copy(vinylLandscapeFullDisc = full) } },

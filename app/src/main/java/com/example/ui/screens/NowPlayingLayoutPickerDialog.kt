@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.NowPlayingSkin
+import com.example.data.model.SpeakerDesign
 import com.example.data.model.Track
 import com.example.data.model.VinylFinish
 import com.example.ui.components.ArtworkImage
@@ -127,6 +129,7 @@ fun NowPlayingLayoutPickerDialog(
     palette: AmbientPalette,
     foregroundTint: Color = computeAmbientForegroundTint(palette),
     vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
+    speakerDesign: SpeakerDesign = SpeakerDesign.STUDIO_WOOFER,
     spinCoverArt: Boolean = true,
     vinylCoverDynamicBlur: Boolean = true,
     showVolumeSlider: Boolean = true,
@@ -141,6 +144,8 @@ fun NowPlayingLayoutPickerDialog(
     reduceAnimation: Boolean = false,
     onOpenVinylAppearance: (() -> Unit)? = null,
     onSelectVinylFinish: ((VinylFinish) -> Unit)? = null,
+    onOpenSpeakerAppearance: (() -> Unit)? = null,
+    onSelectSpeakerDesign: ((SpeakerDesign) -> Unit)? = null,
     onToggleSpinCoverArt: ((Boolean) -> Unit)? = null,
     onToggleVinylCoverDynamicBlur: ((Boolean) -> Unit)? = null,
     onApply: (NowPlayingSkin) -> Unit,
@@ -149,6 +154,7 @@ fun NowPlayingLayoutPickerDialog(
     val skins = NowPlayingSkin.entries
     var selectedSkin by remember(currentSkin) { mutableStateOf(currentSkin) }
     var pendingFinish by remember(vinylFinish) { mutableStateOf(vinylFinish) }
+    var pendingSpeakerDesign by remember(speakerDesign) { mutableStateOf(speakerDesign) }
     var pendingSpinCoverArt by remember(spinCoverArt) { mutableStateOf(spinCoverArt) }
     var pendingVinylCoverDynamicBlur by remember(vinylCoverDynamicBlur) { mutableStateOf(vinylCoverDynamicBlur) }
 
@@ -158,11 +164,17 @@ fun NowPlayingLayoutPickerDialog(
         listOf(VinylFinish.CLASSIC_BLACK) + featured + rest
     }
     val chipListState = rememberLazyListState()
+    val speakerChipListState = rememberLazyListState()
     LaunchedEffect(selectedSkin) {
         if (selectedSkin == NowPlayingSkin.VINYL) {
             val idx = orderedFinishes.indexOf(pendingFinish)
             if (idx > 1) {
                 chipListState.scrollToItem((idx - 1).coerceAtLeast(0))
+            }
+        } else if (selectedSkin == NowPlayingSkin.SPEAKER) {
+            val idx = SpeakerDesign.entries.indexOf(pendingSpeakerDesign)
+            if (idx > 1) {
+                speakerChipListState.scrollToItem((idx - 1).coerceAtLeast(0))
             }
         }
     }
@@ -194,6 +206,17 @@ fun NowPlayingLayoutPickerDialog(
                 onToggleVinylCoverDynamicBlur?.invoke(pendingVinylCoverDynamicBlur)
             }
             onOpenVinylAppearance()
+        }
+    } else {
+        null
+    }
+
+    val openFullSpeakerPicker: (() -> Unit)? = if (onOpenSpeakerAppearance != null) {
+        {
+            if (pendingSpeakerDesign != speakerDesign) {
+                onSelectSpeakerDesign?.invoke(pendingSpeakerDesign)
+            }
+            onOpenSpeakerAppearance()
         }
     } else {
         null
@@ -273,9 +296,9 @@ fun NowPlayingLayoutPickerDialog(
 
                     Spacer(Modifier.height(if (isLandscape) 10.dp else 16.dp))
 
-                    // All 3 tall miniature phone previews side-by-side simultaneously
+                    // All 4 tall miniature phone previews side-by-side simultaneously
                     val landscapeHeight = (modalMaxHeight - 210.dp).coerceIn(118.dp, 168.dp)
-                    val landscapeWidth = (landscapeHeight * 0.50f).coerceIn(78.dp, 114.dp)
+                    val landscapeWidth = (landscapeHeight * 0.49f).coerceIn(70.dp, 108.dp)
                     val outerDensity = LocalDensity.current
                     val previewDensity = remember(outerDensity) {
                         Density(
@@ -287,9 +310,9 @@ fun NowPlayingLayoutPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isLandscape) 18.dp else 12.dp),
+                            .padding(horizontal = if (isLandscape) 14.dp else 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(
-                            space = if (isLandscape) 10.dp else 8.dp,
+                            space = if (isLandscape) 8.dp else 6.dp,
                             alignment = Alignment.CenterHorizontally
                         ),
                         verticalAlignment = Alignment.CenterVertically
@@ -361,6 +384,17 @@ fun NowPlayingLayoutPickerDialog(
                                             elapsedText = elapsedText,
                                             showVolumeSlider = showVolumeSlider
                                         )
+                                        NowPlayingSkin.SPEAKER -> SpeakerSkinLivePreview(
+                                            track = track,
+                                            palette = palette,
+                                            foregroundTint = foregroundTint,
+                                            speakerDesign = pendingSpeakerDesign,
+                                            audioSpec = resolvedSpec,
+                                            outputDevice = resolvedOutput,
+                                            lyricLine = resolvedLyric,
+                                            progressFraction = progressFraction,
+                                            showVolumeSlider = showVolumeSlider
+                                        )
                                     }
                                 }
                             }
@@ -369,7 +403,7 @@ fun NowPlayingLayoutPickerDialog(
 
                     Spacer(Modifier.height(if (isLandscape) 12.dp else 16.dp))
 
-                    // Segmented capsule control: Default | Vinyl | Poster
+                    // Segmented capsule control: Default | Vinyl | Poster | Speaker
                     Surface(
                         color = PickerSegmentTrackBg,
                         shape = RoundedCornerShape(999.dp),
@@ -403,14 +437,15 @@ fun NowPlayingLayoutPickerDialog(
                                             role = Role.Tab,
                                             onClick = { selectedSkin = skin }
                                         )
-                                        .padding(horizontal = 8.dp)
+                                        .padding(horizontal = 4.dp)
                                         .testTag("layout_tab_${skin.name.lowercase()}"),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = skin.label,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontSize = 12.5.sp
                                         ),
                                         color = if (active) Color.White else Color.White.copy(alpha = 0.86f),
                                         maxLines = 1,
@@ -656,6 +691,153 @@ fun NowPlayingLayoutPickerDialog(
                         }
                     }
 
+                    // Speaker-specific design picker
+                    AnimatedVisibility(
+                        visible = selectedSkin == NowPlayingSkin.SPEAKER,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp)
+                        ) {
+                            Surface(
+                                color = PickerRowBg,
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, PickerCardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .heightIn(min = 58.dp)
+                                    .then(
+                                        if (openFullSpeakerPicker != null) {
+                                            Modifier.clickable(
+                                                onClickLabel = stringResource(R.string.layout_picker_choose),
+                                                onClick = openFullSpeakerPicker
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("layout_picker_speaker_design")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    MiniSpeakerDesignIcon(
+                                        design = pendingSpeakerDesign,
+                                        ambientPalette = palette,
+                                        artworkUri = track.artworkUri,
+                                        fallbackSeed = track.title.hashCode(),
+                                        size = 36.dp
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.layout_picker_speaker_design),
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.5.sp
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = pendingSpeakerDesign.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = PickerSubtitleGray,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (openFullSpeakerPicker != null) {
+                                        TextButton(
+                                            onClick = openFullSpeakerPicker,
+                                            modifier = Modifier.testTag("layout_picker_speaker_choose")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.layout_picker_choose),
+                                                color = PickerCyanAccent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+
+                            LazyRow(
+                                state = speakerChipListState,
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SpeakerDesign.entries, key = { it.name }) { design ->
+                                    val isChipSelected = pendingSpeakerDesign == design
+                                    val chipBg by animateColorAsState(
+                                        targetValue = if (isChipSelected) PickerChipSelectedBg else PickerChipIdleBg,
+                                        label = "speaker_chip_bg"
+                                    )
+                                    val chipBorder by animateColorAsState(
+                                        targetValue = if (isChipSelected) PickerCyanAccent else Color.White.copy(alpha = 0.14f),
+                                        label = "speaker_chip_border"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(chipBg)
+                                            .border(
+                                                width = if (isChipSelected) 1.5.dp else 1.dp,
+                                                color = chipBorder,
+                                                shape = RoundedCornerShape(999.dp)
+                                            )
+                                            .semantics { selected = isChipSelected }
+                                            .clickable(
+                                                role = Role.RadioButton,
+                                                onClick = { pendingSpeakerDesign = design }
+                                            )
+                                            .padding(start = 6.dp, end = 12.dp)
+                                            .testTag("layout_picker_speaker_${design.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            MiniSpeakerDesignIcon(
+                                                design = design,
+                                                ambientPalette = palette,
+                                                artworkUri = track.artworkUri,
+                                                fallbackSeed = track.title.hashCode(),
+                                                size = 20.dp
+                                            )
+                                            Text(
+                                                text = design.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (isChipSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    fontSize = 12.5.sp
+                                                ),
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(if (isLandscape) 12.dp else 18.dp))
 
                     // Bottom-right Cancel / Apply action buttons
@@ -681,6 +863,9 @@ fun NowPlayingLayoutPickerDialog(
                             onClick = {
                                 if (pendingFinish != vinylFinish) {
                                     onSelectVinylFinish?.invoke(pendingFinish)
+                                }
+                                if (pendingSpeakerDesign != speakerDesign) {
+                                    onSelectSpeakerDesign?.invoke(pendingSpeakerDesign)
                                 }
                                 if (pendingSpinCoverArt != spinCoverArt) {
                                     onToggleSpinCoverArt?.invoke(pendingSpinCoverArt)
@@ -1341,6 +1526,164 @@ private fun PosterSkinLivePreview(
                 PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
             }
 
+            if (!compact) {
+                PreviewBottomToolbar(ink = ink, outputDevice = outputDevice)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeakerSkinLivePreview(
+    track: Track,
+    palette: AmbientPalette,
+    foregroundTint: Color,
+    speakerDesign: SpeakerDesign,
+    audioSpec: String,
+    outputDevice: String,
+    lyricLine: String?,
+    progressFraction: Float,
+    showVolumeSlider: Boolean = true
+) {
+    val bgTop = lerp(palette.dominant, Color(0xFF1F1418), 0.56f)
+    val bgMid = lerp(palette.deepMuted, Color(0xFF160E12), 0.62f)
+    val ink = lerp(Color.White, foregroundTint, 0.22f)
+    val spPalette = remember(speakerDesign, palette) { speakerPaletteFor(speakerDesign, palette) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .background(Brush.verticalGradient(listOf(bgTop, bgMid, Color(0xFF090709))))
+    ) {
+        val compact = maxHeight < 175.dp
+        val w = maxWidth
+        val h = maxHeight
+        val outerR = minOf(w * 0.665f, h * 0.34f)
+        val cx = w * 0.13f
+        val cy = h * 0.285f
+        val capDiameter = outerR * 0.64f
+
+        // Left-bleed woofer assembly preview
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val centerPx = Offset(cx.toPx(), cy.toPx())
+            val outerRPx = outerR.toPx()
+            drawSpeakerAssembly(
+                center = centerPx,
+                outerRadius = outerRPx,
+                palette = spPalette,
+                excursion = 0f,
+                showArc = true,
+                progressFraction = progressFraction,
+                grooveCount = 14,
+                boltCount = 8,
+                miniMode = true
+            )
+        }
+
+        // Circular album-art dust cap centered on the woofer axis
+        Box(
+            modifier = Modifier
+                .offset(x = cx - capDiameter / 2f, y = cy - capDiameter / 2f)
+                .size(capDiameter)
+                .clip(CircleShape)
+                .background(spPalette.dustCapCollar)
+        ) {
+            ArtworkImage(
+                artworkUri = track.artworkUri,
+                contentDescription = track.title,
+                fallbackIndex = track.title.hashCode(),
+                targetSizePx = 180,
+                usePlaceholder = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Right-edge vertical rail of mini frosted buttons
+        val railIcons = if (compact) {
+            listOf(
+                Icons.Outlined.FavoriteBorder,
+                Icons.Filled.Repeat,
+                Icons.Filled.PlayArrow,
+                Icons.Filled.SkipNext
+            )
+        } else {
+            listOf(
+                Icons.Filled.ScreenRotation,
+                Icons.Filled.MoreHoriz,
+                Icons.Outlined.FavoriteBorder,
+                Icons.Filled.Repeat,
+                Icons.Filled.PlayArrow,
+                Icons.Filled.SkipNext
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = if (compact) 3.dp else 4.dp, bottom = if (compact) 26.dp else 32.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 2.5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            railIcons.forEach { icon ->
+                PreviewMiniCircleIcon(
+                    icon = icon,
+                    ink = ink,
+                    size = if (compact) 8.dp else 9.5.dp,
+                    iconSize = if (compact) 4.6.dp else 5.5.dp
+                )
+            }
+        }
+
+        // Bottom track info & controls
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = if (compact) 4.5.dp else 5.5.dp, vertical = if (compact) 4.dp else 5.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 1.5.dp else 2.dp)
+        ) {
+            Text(
+                text = track.title,
+                fontSize = if (compact) 5.2.sp else 5.8.sp,
+                lineHeight = if (compact) 6.sp else 6.6.sp,
+                fontWeight = FontWeight.Bold,
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist.uppercase(Locale.getDefault()),
+                fontSize = if (compact) 3.4.sp else 3.8.sp,
+                lineHeight = if (compact) 4.sp else 4.5.sp,
+                color = ink.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!compact && lyricLine != null) {
+                Text(
+                    text = lyricLine,
+                    fontSize = 3.8.sp,
+                    lineHeight = 4.6.sp,
+                    color = ink.copy(alpha = 0.90f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!compact) {
+                Text(
+                    text = audioSpec,
+                    fontSize = 3.1.sp,
+                    lineHeight = 3.8.sp,
+                    color = ink.copy(alpha = 0.62f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (showVolumeSlider) {
+                PreviewVolumeRow(ink = ink, fraction = 0.68f, compact = compact)
+            }
             if (!compact) {
                 PreviewBottomToolbar(ink = ink, outputDevice = outputDevice)
             }

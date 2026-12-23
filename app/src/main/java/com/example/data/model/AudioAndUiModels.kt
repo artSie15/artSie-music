@@ -30,7 +30,18 @@ enum class HomeMusicSource(val label: String) {
 enum class NowPlayingSkin(val label: String) {
     DEFAULT("Default"),
     VINYL("Vinyl"),
-    POSTER("Poster")
+    POSTER("Poster"),
+    SPEAKER("Speaker")
+}
+
+@Serializable
+enum class SpeakerDesign(val label: String, val subtitle: String) {
+    STUDIO_WOOFER("Studio Woofer", "Ambient cone & bolted bezel"),
+    CARBON_KEVLAR("Carbon Kevlar", "Woven yellow Kevlar & brass"),
+    TITANIUM_SILVER("Titanium", "Brushed silver Hi-Fi cone"),
+    AMBER_VINTAGE("Vintage Paper", "Walnut rim & pleated cloth"),
+    OBSIDIAN_NEON("Sub Glow", "Stealth cone & bass LED ring"),
+    PEARL_CERAMIC("Ceramic White", "Satin pearl & soft surround")
 }
 
 @Serializable
@@ -74,7 +85,7 @@ enum class AutoplayMode(val label: String) {
 
 @Serializable
 enum class LyricsAnimationStyle(val label: String) {
-    KARAOKE_GLOW("Karaoke Glow"),
+    KARAOKE_GLOW("Rise & Glow"),
     SPRING_SLIDE("Spring Slide"),
     TYPEWRITER_FADE("Editorial Fade"),
     MINIMAL_FOCUS("Minimal Focus")
@@ -140,6 +151,7 @@ data class UserPreferences(
     val customTealColorArgb: Long = 0xFF3FDCA8L,
     val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.VINYL,
     val vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
+    val speakerDesign: SpeakerDesign = SpeakerDesign.STUDIO_WOOFER,
     val spinCoverArt: Boolean = true,
     val vinylCoverDynamicBlur: Boolean = true,
     val vinylLandscapeFullDisc: Boolean = true,

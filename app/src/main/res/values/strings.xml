@@ -90,6 +90,10 @@
     <string name="layout_picker_spin_cover_art_subtitle">When off, only the black vinyl spins</string>
     <string name="layout_picker_vinyl_dynamic_blur">Dynamic Cover Blur</string>
     <string name="layout_picker_vinyl_dynamic_blur_subtitle">Shows blurred cover art colors on the vinyl circle</string>
+    <string name="layout_picker_speaker_design">Speaker design</string>
+    <string name="speaker_appearance_title">Speaker Design</string>
+    <string name="speaker_appearance_subtitle">Reacts in real time to bass &amp; kick drums</string>
+    <string name="cd_speaker_woofer">Bass-reactive speaker woofer</string>
     <string name="eq_section_title">EQUALIZER &amp; SPATIAL AUDIO</string>
     <string name="eq_row_title">Multi-Band EQ, Presets &amp; L/R Balance</string>
     <string name="eq_modal_title">Equalizer</string>

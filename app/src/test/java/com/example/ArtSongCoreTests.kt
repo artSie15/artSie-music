@@ -2242,4 +2242,115 @@ class ArtSongCoreTests {
             retryRanked.map { it.id }
         )
     }
+
+    @Test
+    fun riseAndGlowWordSizingAndInstrumentalBreaksWork() {
+        val phrase = listOf("Parang", "sa", "mundo", "ay")
+        val mults = phrase.mapIndexed { idx, w ->
+            com.example.ui.components.karaokeWordSizeMultiplier(w, lineIndex = 1, wordIndex = idx, lineWords = phrase)
+        }
+        // Exactly one hero word boosted to top tier (1.52f) and it must be a content word, not "sa"/"ay"
+        assertTrue("Expected hero multiplier 1.52f in $mults", mults.maxOrNull() == 1.52f)
+        assertTrue("Expected connector 'sa' to stay compact, got ${mults[1]}", mults[1] <= 0.88f)
+        assertTrue("Expected connector 'ay' to stay compact, got ${mults[3]}", mults[3] <= 0.88f)
+
+        // Vertical offset stays grounded (0f) without random jumping
+        assertEquals(0f, com.example.ui.components.karaokeLineVerticalOffsetFraction("Nang makita kita", 0), 0.0001f)
+        assertEquals(0f, com.example.ui.components.karaokeLineVerticalOffsetFraction("Gusto ka na mabura", 2, "Parang sa mundo ay"), 0.0001f)
+
+        val lines = listOf(
+            com.example.data.model.LyricLine(timestampMs = 4_000L, text = "Nang makita kita"),
+            com.example.data.model.LyricLine(timestampMs = 18_000L, text = "Bakit ganito")
+        )
+        // Intro dots visible before first line
+        val intro = com.example.ui.components.computeInstrumentalBreakState(lines, activeIdx = 0, effectivePosMs = 2_000L)
+        assertTrue(intro.showDots)
+        assertTrue(intro.dotsAlpha > 0.5f)
+        assertFalse(intro.isInExitWindow)
+
+        // Active line stays crisp during singing
+        val singing = com.example.ui.components.computeInstrumentalBreakState(lines, activeIdx = 0, effectivePosMs = 5_000L)
+        assertFalse(singing.showDots)
+        assertFalse(singing.isInExitWindow)
+
+        // Mid-song instrumental break shows dissolve exit then breathing dots
+        val midBreak = com.example.ui.components.computeInstrumentalBreakState(lines, activeIdx = 0, effectivePosMs = 12_000L)
+        assertTrue("Expected interlude breathing dots at 12s", midBreak.showDots)
+        assertFalse(midBreak.isInExitWindow)
+        assertTrue(midBreak.dotsAlpha > 0.5f)
+    }
+
+    @Test
+    fun speakerDesignsAndPreferencesSerializeRoundTrip() {
+        val designs = com.example.data.model.SpeakerDesign.entries
+        assertEquals(6, designs.size)
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        designs.forEach { design ->
+            val prefs = com.example.data.model.UserPreferences(
+                nowPlayingSkin = com.example.data.model.NowPlayingSkin.SPEAKER,
+                speakerDesign = design
+            )
+            val encoded = json.encodeToString(com.example.data.model.UserPreferences.serializer(), prefs)
+            val decoded = json.decodeFromString(com.example.data.model.UserPreferences.serializer(), encoded)
+            assertEquals(com.example.data.model.NowPlayingSkin.SPEAKER, decoded.nowPlayingSkin)
+            assertEquals(design, decoded.speakerDesign)
+        }
+    }
+
+    @Test
+    fun speakerBassTelemetryAndExcursionFollowerRespondToKickHits() {
+        val telemetry = com.example.playback.StudioBassTelemetry
+        telemetry.clear()
+        val t0 = 1_000_000_000L
+        telemetry.publish(bass = 0.85f, punch = 0.90f, sub = 0.60f, nowNs = t0)
+        telemetry.publish(bass = 0.10f, punch = 0.05f, sub = 0.05f, nowNs = t0 + 110_000_000L)
+
+        val delayed = telemetry.sampleDelayed(latencyMs = 105L, nowNs = t0 + 110_000_000L)
+        assertTrue("Expected delayed sample to pick up kick hit at t0, got $delayed", delayed.bassLevel > 0.7f)
+
+        val stale = telemetry.sampleDelayed(latencyMs = 105L, nowNs = t0 + 900_000_000L)
+        assertEquals(0f, stale.bassLevel, 0.0001f)
+        assertEquals(0f, stale.punchLevel, 0.0001f)
+
+        val hit = telemetry.stepExcursion(current = 0f, sample = delayed, dtSeconds = 0.016f)
+        assertTrue("Expected fast outward punch on bass hit, got $hit", hit > 0.4f)
+
+        val silent = telemetry.stepExcursion(
+            current = hit,
+            sample = com.example.playback.StudioBassTelemetry.BassSample(),
+            dtSeconds = 0.032f
+        )
+        assertTrue("Expected damped recoil toward 0 during silence, got $silent vs $hit", silent < hit)
+        telemetry.clear()
+    }
+
+    @Test
+    fun speakerProgressArcScrubberMapsAnglesAccurately() {
+        val center = androidx.compose.ui.geometry.Offset(100f, 100f)
+        val top = com.example.ui.screens.speakerProgressFractionFromPoint(
+            touch = androidx.compose.ui.geometry.Offset(228f, -53f), // -50 deg
+            center = center
+        ) ?: -1f
+        val middle = com.example.ui.screens.speakerProgressFractionFromPoint(
+            touch = androidx.compose.ui.geometry.Offset(300f, 100f), // 0 deg
+            center = center
+        ) ?: -1f
+        val bottom = com.example.ui.screens.speakerProgressFractionFromPoint(
+            touch = androidx.compose.ui.geometry.Offset(155f, 292f), // +74 deg
+            center = center
+        ) ?: -1f
+
+        assertEquals(0f, top, 0.02f)
+        assertTrue("Expected middle arc near 0.40, got $middle", middle in 0.36f..0.45f)
+        assertEquals(1f, bottom, 0.02f)
+
+        // Confirm scrubber ring and thumb sit strictly outside bolt socket outer edge
+        val boltSocketOuter = com.example.ui.screens.SPEAKER_BOLT_RING_RATIO + (0.024f * 1.25f)
+        val thumbInnerEdge = com.example.ui.screens.SPEAKER_ARC_RING_RATIO - 0.020f
+        assertTrue(
+            "Expected scrubber thumb ($thumbInnerEdge) strictly outside bolt sockets ($boltSocketOuter)",
+            thumbInnerEdge > boltSocketOuter + 0.02f
+        )
+    }
 }
+

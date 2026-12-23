@@ -680,7 +680,7 @@ fun PosterLyricsColumn(
         modifier = modifier
             .clickable { onOpenFullLyrics() }
             .testTag("poster_skin"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         horizontalAlignment = Alignment.Start
     ) {
         if (lines.isEmpty()) {
