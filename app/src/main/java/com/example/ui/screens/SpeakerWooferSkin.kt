@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -534,8 +533,8 @@ fun SpeakerWooferSkin(
         val dustCapBaseRadiusPx = outerRadiusPx * 0.32f
         val dustCapBaseSizeDp = with(density) { (dustCapBaseRadiusPx * 2f).toDp() }
         val arcRadiusPx = outerRadiusPx * SPEAKER_ARC_RING_RATIO
-        val trackHitSlopPx = with(density) { 18.dp.toPx() }
-        val thumbHitSlopPx = with(density) { 34.dp.toPx() }
+        val trackHitSlopPx = with(density) { 15.dp.toPx() }
+        val thumbHitSlopPx = with(density) { 26.dp.toPx() }
         val rootCoordsRef = rememberUpdatedState(sheetRootCoords)
         val allowMeasureRef = rememberUpdatedState(allowSlotMeasurement)
         val configKeyRef = rememberUpdatedState(configKey)
@@ -544,13 +543,15 @@ fun SpeakerWooferSkin(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(onLongPressArtwork != null) {
+                .then(
                     if (onLongPressArtwork != null) {
-                        detectTapGestures(
+                        Modifier.onCoverLongPressNonBlocking(
                             onLongPress = { currentOnLongPress?.invoke() }
                         )
+                    } else {
+                        Modifier
                     }
-                }
+                )
                 .pointerInput(centerPx, arcRadiusPx) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -607,8 +608,9 @@ fun SpeakerWooferSkin(
                                         val ty = nx
                                         val tang = abs(totalDx * tx + totalDy * ty)
                                         val norm = abs(totalDx * nx + totalDy * ny)
-                                        val clearlyVerticalDismiss = abs(totalDy) > abs(totalDx) * 1.25f && totalDy > 0f && abs(nx) < 0.72f
-                                        if (tang > norm * 1.15f && !clearlyVerticalDismiss) {
+                                        val clearlyVerticalDismiss = abs(totalDy) > abs(totalDx) * 1.15f && totalDy > 0f && abs(nx) < 0.78f
+                                        val clearlyHorizontalSkip = abs(totalDx) > abs(totalDy) * 1.25f && abs(ny) > 0.62f
+                                        if (tang > norm * 1.35f && !clearlyVerticalDismiss && !clearlyHorizontalSkip) {
                                             scrubbingActive = true
                                             change.consume()
                                             speakerProgressFractionFromPoint(change.position, centerPx)?.let { frac ->

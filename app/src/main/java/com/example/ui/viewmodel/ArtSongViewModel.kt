@@ -1655,16 +1655,34 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                             container.youTubeMusicRepository.searchSongsResult(query).fold(
                                 onSuccess = { tracks ->
                                     if (_homeSearchQuery.value.trim() == query) {
+                                        val qLower = query.lowercase()
+                                        val wantsVideo = qLower.contains("video") || qLower.contains("mv") ||
+                                            qLower.contains("m/v") || qLower.contains("live") || qLower.contains("official")
+                                        val combined = if (tracks.isEmpty() || tracks.size < 5 || wantsVideo) {
+                                            val videoHits = container.youTubeMusicRepository.searchVideos(query)
+                                            (if (wantsVideo && videoHits.isNotEmpty()) videoHits + tracks else tracks + videoHits)
+                                                .distinctBy { it.id }
+                                        } else {
+                                            tracks
+                                        }
                                         lastHomeYtmQuery = query
-                                        _homeYtmResults.value = tracks
+                                        _homeYtmResults.value = combined
                                         _homeYtmError.value = null
-                                        prewarmVisibleTracks(tracks.take(12))
+                                        prewarmVisibleTracks(combined.take(12))
                                     }
                                 },
                                 onFailure = { err ->
                                     if (_homeSearchQuery.value.trim() == query) {
-                                        _homeYtmResults.value = emptyList()
-                                        _homeYtmError.value = "Y Music: ${err.message?.take(120) ?: "search unavailable"}"
+                                        val videoFallback = container.youTubeMusicRepository.searchVideos(query)
+                                        if (videoFallback.isNotEmpty()) {
+                                            lastHomeYtmQuery = query
+                                            _homeYtmResults.value = videoFallback
+                                            _homeYtmError.value = null
+                                            prewarmVisibleTracks(videoFallback.take(12))
+                                        } else {
+                                            _homeYtmResults.value = emptyList()
+                                            _homeYtmError.value = "Y Music: ${err.message?.take(120) ?: "search unavailable"}"
+                                        }
                                     }
                                 }
                             )

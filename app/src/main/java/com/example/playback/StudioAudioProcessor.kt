@@ -21,6 +21,8 @@ import kotlin.math.tanh
  * Immutable snapshot of real-time studio DSP parameters consumed by [StudioAudioProcessor].
  */
 data class StudioDspConfig(
+    val eqPreampDb: Float = 0f,
+    val useSystemEqualizer: Boolean = false,
     val eqBandGainsDb: FloatArray = FloatArray(10),
     val toneBassDb: Float = 0f,
     val toneMidDb: Float = 0f,
@@ -31,17 +33,22 @@ data class StudioDspConfig(
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF
 ) {
     val isNeutral: Boolean
-        get() = eqBandGainsDb.all { abs(it) < 0.05f } &&
-            abs(toneBassDb) < 0.05f &&
-            abs(toneMidDb) < 0.05f &&
-            abs(toneTrebleDb) < 0.05f &&
-            abs(stereoBalance) < 0.01f &&
-            !spatialAudioEnabled &&
-            !loudnessNormalizationEnabled &&
-            replayGainMode == ReplayGainMode.OFF
+        get() = useSystemEqualizer || (
+            abs(eqPreampDb) < 0.05f &&
+                eqBandGainsDb.all { abs(it) < 0.05f } &&
+                abs(toneBassDb) < 0.05f &&
+                abs(toneMidDb) < 0.05f &&
+                abs(toneTrebleDb) < 0.05f &&
+                abs(stereoBalance) < 0.01f &&
+                !spatialAudioEnabled &&
+                !loudnessNormalizationEnabled &&
+                replayGainMode == ReplayGainMode.OFF
+            )
 
     fun fingerprint(): Int {
-        var h = eqBandGainsDb.contentHashCode()
+        var h = eqPreampDb.toBits()
+        h = 31 * h + if (useSystemEqualizer) 1 else 0
+        h = 31 * h + eqBandGainsDb.contentHashCode()
         h = 31 * h + toneBassDb.toBits()
         h = 31 * h + toneMidDb.toBits()
         h = 31 * h + toneTrebleDb.toBits()
@@ -55,7 +62,9 @@ data class StudioDspConfig(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is StudioDspConfig) return false
-        return eqBandGainsDb.contentEquals(other.eqBandGainsDb) &&
+        return eqPreampDb == other.eqPreampDb &&
+            useSystemEqualizer == other.useSystemEqualizer &&
+            eqBandGainsDb.contentEquals(other.eqBandGainsDb) &&
             toneBassDb == other.toneBassDb &&
             toneMidDb == other.toneMidDb &&
             toneTrebleDb == other.toneTrebleDb &&
@@ -71,6 +80,8 @@ data class StudioDspConfig(
         fun fromPreferences(prefs: UserPreferences): StudioDspConfig {
             val bands = prefs.normalizedEqBands
             return StudioDspConfig(
+                eqPreampDb = prefs.eqPreampDb.coerceIn(-12f, 12f),
+                useSystemEqualizer = prefs.useSystemEqualizer,
                 eqBandGainsDb = FloatArray(10) { i -> bands.getOrElse(i) { 0f } },
                 toneBassDb = prefs.toneBassDb.coerceIn(-12f, 12f),
                 toneMidDb = prefs.toneMidDb.coerceIn(-12f, 12f),
@@ -729,7 +740,8 @@ class StudioAudioProcessor : BaseAudioProcessor() {
             ReplayGainMode.ALBUM -> -0.8
             ReplayGainMode.SMART -> -1.0
         }
-        makeupGainLinear = 10.0.pow(replayGainDb / 20.0)
+        val preampDb = cfg.eqPreampDb.toDouble().coerceIn(-12.0, 12.0)
+        makeupGainLinear = 10.0.pow((replayGainDb + preampDb) / 20.0)
 
         val bal = cfg.stereoBalance.toDouble().coerceIn(-1.0, 1.0)
         leftGain = if (bal > 0.0) (1.0 - bal) else 1.0

@@ -435,27 +435,19 @@ class PlaybackManager(
                     val activeHeight = selectedVideoHeightById[current.id] ?: _uiState.value.activeVideoHeightPx
                     onVideoStreamPlaybackError?.invoke(current, failedVideoUri)
                     resolvedVideoUrlById.remove(current.id)
-                    if (vAttempts < 2 && !isTransientNetworkPlaybackError(error)) {
+                    if (vAttempts < 2) {
                         videoRetryCountByTrackId[current.id] = vAttempts + 1
-                        // On first retry keep selected resolution if > 0; on second retry fall back to lowest resolution (0)
+                        val transient = isTransientNetworkPlaybackError(error)
+                        // On first transient drop retry quickly; otherwise force-refresh with fallback to lowest res on 2nd attempt
+                        val forceRefresh = !transient || vAttempts >= 1
                         val retryHeight = if (vAttempts == 0 && activeHeight > 0) activeHeight else 0
                         if (retryHeight == 0) selectedVideoHeightById.remove(current.id)
                         resolveAndSwitchToVideo(
                             track = current,
                             index = idx,
-                            forceRefresh = true,
+                            forceRefresh = forceRefresh,
                             fallbackToAudioOnFailure = true,
                             preferredHeightPx = retryHeight
-                        )
-                        return
-                    } else if (vAttempts < 1 && isTransientNetworkPlaybackError(error)) {
-                        videoRetryCountByTrackId[current.id] = vAttempts + 1
-                        resolveAndSwitchToVideo(
-                            track = current,
-                            index = idx,
-                            forceRefresh = false,
-                            fallbackToAudioOnFailure = true,
-                            preferredHeightPx = activeHeight
                         )
                         return
                     } else {
@@ -631,6 +623,27 @@ class PlaybackManager(
                     player.seekTo(idx, curPos)
                     player.prepare()
                     player.play()
+                    return@launch
+                }
+                if (stallRecoveryCount <= 1 &&
+                    _uiState.value.isVideoModeActive &&
+                    !latest.hasDirectVideoContainer &&
+                    !_uiState.value.activeVideoUri.isNullOrBlank() &&
+                    (streamingVideoByHeightResolver != null || streamingVideoResolver != null)
+                ) {
+                    stallRecoveryCount = 2
+                    val stalledVideoUri = _uiState.value.activeVideoUri!!
+                    logger.log("Playback", "Persistent video stall at ${curPos}ms; refreshing video stream")
+                    onVideoStreamPlaybackError?.invoke(latest, stalledVideoUri)
+                    resolvedVideoUrlById.remove(latest.id)
+                    selectedVideoHeightById.remove(latest.id)
+                    resolveAndSwitchToVideo(
+                        track = latest,
+                        index = idx,
+                        forceRefresh = true,
+                        fallbackToAudioOnFailure = true,
+                        preferredHeightPx = 0
+                    )
                     return@launch
                 }
                 if (stallRecoveryCount <= 1 &&

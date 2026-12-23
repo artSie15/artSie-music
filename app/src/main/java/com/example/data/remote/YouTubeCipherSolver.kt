@@ -72,6 +72,24 @@ class YouTubeCipherSolver(
 
     fun isRuntimeReady(): Boolean = cachedRuntime?.scope != null
 
+    /**
+     * Clears in-memory (and optionally disk-cached) player JS & STS so the next decipher request
+     * re-fetches a fresh `base.js` after YouTube rotates player versions.
+     */
+    fun invalidatePlayerConfig(clearDiskCache: Boolean = true) {
+        cachedConfig = null
+        cachedRuntime = null
+        lastRuntimeError = null
+        nCache.clear()
+        sigCache.clear()
+        warmupStarted.set(false)
+        if (clearDiskCache) {
+            val dir = cacheDir ?: return
+            runCatching { File(dir, META_CACHE_FILE).delete() }
+            runCatching { File(dir, JS_CACHE_FILE).delete() }
+        }
+    }
+
     fun warmupAsync(sampleVideoId: String = "dQw4w9WgXcQ") {
         if (isRuntimeReady()) return
         if (!warmupStarted.compareAndSet(false, true)) return
@@ -669,14 +687,76 @@ class YouTubeCipherSolver(
             var Event = function(t){ this.type = t; };
             var CustomEvent = function(t, d){ this.type = t; this.detail = d && d.detail; };
             var MutationObserver = function(){ this.observe = _noop; this.disconnect = _noop; };
-            var URL = function(u){ this.href = String(u || ""); this.searchParams = new URLSearchParams(); };
-            var URLSearchParams = function(){
+            var URLSearchParams = function(init){
               var map = {};
+              var order = [];
+              if (typeof init === "string") {
+                var q = init.charAt(0) === "?" ? init.slice(1) : init;
+                if (q.length > 0) {
+                  var parts = q.split("&");
+                  for (var i = 0; i < parts.length; i++) {
+                    var kv = parts[i];
+                    if (!kv) continue;
+                    var eq = kv.indexOf("=");
+                    var rawK = eq >= 0 ? kv.slice(0, eq) : kv;
+                    var rawV = eq >= 0 ? kv.slice(eq + 1) : "";
+                    var k = rawK;
+                    var v = rawV;
+                    try { k = decodeURIComponent(rawK.replace(/\+/g, " ")); } catch (_e1) {}
+                    try { v = decodeURIComponent(rawV.replace(/\+/g, " ")); } catch (_e2) {}
+                    if (!Object.prototype.hasOwnProperty.call(map, k)) order.push(k);
+                    map[k] = v;
+                  }
+                }
+              }
               this.get = function(k){ return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; };
-              this.set = function(k, v){ map[k] = String(v); };
+              this.set = function(k, v){
+                if (!Object.prototype.hasOwnProperty.call(map, k)) order.push(k);
+                map[k] = String(v);
+              };
+              this.append = function(k, v){ this.set(k, v); };
               this.has = function(k){ return Object.prototype.hasOwnProperty.call(map, k); };
-              this.delete = function(k){ delete map[k]; };
-              this.toString = function(){ return ""; };
+              this.delete = function(k){
+                if (Object.prototype.hasOwnProperty.call(map, k)) {
+                  delete map[k];
+                  for (var j = order.length - 1; j >= 0; j--) {
+                    if (order[j] === k) order.splice(j, 1);
+                  }
+                }
+              };
+              this.toString = function(){
+                var out = [];
+                for (var idx = 0; idx < order.length; idx++) {
+                  var key = order[idx];
+                  if (Object.prototype.hasOwnProperty.call(map, key)) {
+                    out.push(encodeURIComponent(key) + "=" + encodeURIComponent(map[key]));
+                  }
+                }
+                return out.join("&");
+              };
+            };
+            var URL = function(u){
+              var s = String(u || "");
+              var hashIdx = s.indexOf("#");
+              this.hash = hashIdx >= 0 ? s.slice(hashIdx) : "";
+              var noHash = hashIdx >= 0 ? s.slice(0, hashIdx) : s;
+              var qIdx = noHash.indexOf("?");
+              var base = qIdx >= 0 ? noHash.slice(0, qIdx) : noHash;
+              this.search = qIdx >= 0 ? noHash.slice(qIdx) : "";
+              this.searchParams = new URLSearchParams(this.search);
+              var m = base.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]+)(\/.*)?$/);
+              this.protocol = m ? m[1] : "";
+              this.host = m ? m[2] : "";
+              this.hostname = this.host.split(":")[0];
+              this.origin = m ? (m[1] + "//" + m[2]) : "";
+              this.pathname = m ? (m[3] || "/") : base;
+              this.href = s;
+              var selfUrl = this;
+              this.toString = function(){
+                var qs = selfUrl.searchParams.toString();
+                if (m) return selfUrl.origin + selfUrl.pathname + (qs ? "?" + qs : "") + selfUrl.hash;
+                return base + (qs ? "?" + qs : "") + selfUrl.hash;
+              };
             };
             var ytcsi = { tick: _noop, info: _noop };
             var ytcfg = { d: function(){ return {}; }, get: function(){ return null; }, set: _noop };

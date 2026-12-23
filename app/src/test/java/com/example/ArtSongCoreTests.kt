@@ -2249,10 +2249,19 @@ class ArtSongCoreTests {
         val mults = phrase.mapIndexed { idx, w ->
             com.example.ui.components.karaokeWordSizeMultiplier(w, lineIndex = 1, wordIndex = idx, lineWords = phrase)
         }
-        // Exactly one hero word boosted to top tier (1.52f) and it must be a content word, not "sa"/"ay"
-        assertTrue("Expected hero multiplier 1.52f in $mults", mults.maxOrNull() == 1.52f)
-        assertTrue("Expected connector 'sa' to stay compact, got ${mults[1]}", mults[1] <= 0.88f)
-        assertTrue("Expected connector 'ay' to stay compact, got ${mults[3]}", mults[3] <= 0.88f)
+        // Exactly one hero word boosted to top tier (1.78f) and it must be a content word, not "sa"/"ay"
+        assertTrue("Expected hero multiplier 1.78f in $mults", mults.maxOrNull() == 1.78f)
+        assertEquals(1, mults.count { it == 1.78f })
+        assertTrue("Expected connector 'sa' to stay compact, got ${mults[1]}", mults[1] <= 0.82f)
+        assertTrue("Expected connector 'ay' to stay compact, got ${mults[3]}", mults[3] <= 0.82f)
+
+        // Hero word varies deterministically across different lines while ignoring connectors
+        val lineA = listOf("Nang", "makita", "kita")
+        val lineB = listOf("Gusto", "ka", "na", "mabura")
+        val heroA = com.example.ui.components.pickLineHeroWordIndex(lineA, lineIndex = 0)
+        val heroB = com.example.ui.components.pickLineHeroWordIndex(lineB, lineIndex = 2)
+        assertTrue("Expected valid content hero index for lineA, got $heroA", heroA in lineA.indices)
+        assertTrue("Expected valid content hero index for lineB (not 'ka'/'na'), got $heroB", heroB == 0 || heroB == 3)
 
         // Vertical offset stays grounded (0f) without random jumping
         assertEquals(0f, com.example.ui.components.karaokeLineVerticalOffsetFraction("Nang makita kita", 0), 0.0001f)

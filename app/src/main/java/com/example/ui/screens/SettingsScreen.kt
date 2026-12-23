@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +47,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -79,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -117,6 +126,7 @@ import com.example.ui.theme.CustomColorRole
 import com.example.ui.theme.LocalThemePalette
 import com.example.ui.theme.argbLongToOpaqueColor
 import com.example.ui.theme.colorToOpaqueArgbLong
+import com.example.ui.theme.themeGradientBorderStroke
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -159,6 +169,7 @@ fun SettingsScreen(
     var showEqualizerStudio by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showBuyMeACoffee by remember { mutableStateOf(false) }
+    var downloadsExpanded by remember { mutableStateOf(false) }
     var editingColorTarget by remember { mutableStateOf<Pair<CustomColorRole, Color>?>(null) }
     val activePalette = LocalThemePalette.current
 
@@ -302,8 +313,8 @@ fun SettingsScreen(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.56f),
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                    focusedBorderColor = activePalette.accent.copy(alpha = 0.85f),
+                    unfocusedBorderColor = activePalette.teal.copy(alpha = 0.50f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -315,7 +326,7 @@ fun SettingsScreen(
             item(key = "settings_search_empty") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    border = themeGradientBorderStroke(),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -912,79 +923,145 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Downloads & Template Engine
+        // 3. Downloads & Template Engine (collapsible dropdown)
         if (showDownloadsSection) item(key = "settings_section_downloads") {
-            SettingsCard(title = "Downloads & Naming Templates") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DownloadLocationMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = prefs.downloadLocationMode == mode,
-                            onClick = { onUpdatePrefs { it.copy(downloadLocationMode = mode) } },
-                            label = { Text(mode.label) }
+            val isExpanded = downloadsExpanded || normalizedQuery.isNotEmpty()
+            val arrowRotation by animateFloatAsState(
+                targetValue = if (isExpanded) 180f else 0f,
+                animationSpec = spring(stiffness = 500f),
+                label = "downloads_dropdown_arrow"
+            )
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                border = themeGradientBorderStroke(),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_downloads_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) {
+                                downloadsExpanded = !downloadsExpanded
+                            }
+                            .padding(vertical = 8.dp)
+                            .testTag("settings_downloads_header"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Downloads & Naming Templates",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-                }
-                if (prefs.downloadLocationMode == DownloadLocationMode.CUSTOM_SAF) {
-                    OutlinedButton(onClick = onPickDownloadSafFolder) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (prefs.downloadCustomSafUri != null) "Change SAF Folder" else "Choose SAF Folder")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = prefs.downloadFolderTemplate,
-                    onValueChange = { v -> onUpdatePrefs { it.copy(downloadFolderTemplate = v) } },
-                    label = { Text("Folder Template") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = prefs.downloadFilenameTemplate,
-                    onValueChange = { v -> onUpdatePrefs { it.copy(downloadFilenameTemplate = v) } },
-                    label = { Text("Filename Template") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text("Tap Tag Chip to Append to Filename", style = MaterialTheme.typography.labelSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DownloadTemplateEngine.availableChips.forEach { chip ->
-                        AssistChip(
-                            onClick = {
-                                onUpdatePrefs {
-                                    it.copy(downloadFilenameTemplate = "${it.downloadFilenameTemplate} $chip".trim())
-                                }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (isExpanded) {
+                                "Collapse Downloads & Naming Templates"
+                            } else {
+                                "Expand Downloads & Naming Templates"
                             },
-                            label = { Text(chip, style = MaterialTheme.typography.labelSmall) }
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .rotate(arrowRotation)
                         )
                     }
-                }
 
-                Surface(
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text("Live Template Preview", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Text("$previewFolder/$previewFile", style = MaterialTheme.typography.labelMedium)
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically(animationSpec = spring(stiffness = 400f)) + fadeIn(),
+                        exit = shrinkVertically(animationSpec = spring(stiffness = 400f)) + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DownloadLocationMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = prefs.downloadLocationMode == mode,
+                                        onClick = { onUpdatePrefs { it.copy(downloadLocationMode = mode) } },
+                                        label = { Text(mode.label) }
+                                    )
+                                }
+                            }
+                            if (prefs.downloadLocationMode == DownloadLocationMode.CUSTOM_SAF) {
+                                OutlinedButton(onClick = onPickDownloadSafFolder) {
+                                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (prefs.downloadCustomSafUri != null) "Change SAF Folder" else "Choose SAF Folder")
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = prefs.downloadFolderTemplate,
+                                onValueChange = { v -> onUpdatePrefs { it.copy(downloadFolderTemplate = v) } },
+                                label = { Text("Folder Template") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = prefs.downloadFilenameTemplate,
+                                onValueChange = { v -> onUpdatePrefs { it.copy(downloadFilenameTemplate = v) } },
+                                label = { Text("Filename Template") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Text("Tap Tag Chip to Append to Filename", style = MaterialTheme.typography.labelSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DownloadTemplateEngine.availableChips.forEach { chip ->
+                                    AssistChip(
+                                        onClick = {
+                                            onUpdatePrefs {
+                                                it.copy(downloadFilenameTemplate = "${it.downloadFilenameTemplate} $chip".trim())
+                                            }
+                                        },
+                                        label = { Text(chip, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = Color.Transparent,
+                                border = themeGradientBorderStroke(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Live Template Preview", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    Text("$previewFolder/$previewFile", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            SettingsSwitchRow(
+                                title = "Per-Playlist Subfolders",
+                                subtitle = "Organize playlist downloads in dedicated folders",
+                                checked = prefs.downloadPerPlaylistFolder,
+                                onCheckedChange = { v -> onUpdatePrefs { it.copy(downloadPerPlaylistFolder = v) } }
+                            )
+                            SettingsSwitchRow(
+                                title = "Album Artist Tagging",
+                                subtitle = "Write Album Artist metadata on every download",
+                                checked = prefs.tagAlbumArtistOnDownload,
+                                onCheckedChange = { v -> onUpdatePrefs { it.copy(tagAlbumArtistOnDownload = v) } }
+                            )
+                        }
                     }
                 }
-
-                SettingsSwitchRow(
-                    title = "Per-Playlist Subfolders",
-                    subtitle = "Organize playlist downloads in dedicated folders",
-                    checked = prefs.downloadPerPlaylistFolder,
-                    onCheckedChange = { v -> onUpdatePrefs { it.copy(downloadPerPlaylistFolder = v) } }
-                )
-                SettingsSwitchRow(
-                    title = "Album Artist Tagging",
-                    subtitle = "Write Album Artist metadata on every download",
-                    checked = prefs.tagAlbumArtistOnDownload,
-                    onCheckedChange = { v -> onUpdatePrefs { it.copy(tagAlbumArtistOnDownload = v) } }
-                )
             }
         }
 
@@ -1858,7 +1935,7 @@ private fun SettingsCard(
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        border = themeGradientBorderStroke(),
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {

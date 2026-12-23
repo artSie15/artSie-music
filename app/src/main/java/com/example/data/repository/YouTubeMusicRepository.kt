@@ -167,6 +167,14 @@ class YouTubeMusicRepository(
         innerTubeClient.searchSongs(query).map { list -> list.map { it.toTrack() } }
     }
 
+    suspend fun searchVideos(query: String): List<Track> = withContext(Dispatchers.IO) {
+        innerTubeClient.searchVideos(query).getOrDefault(emptyList()).map { it.toTrack() }
+    }
+
+    suspend fun searchVideosResult(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
+        innerTubeClient.searchVideos(query).map { list -> list.map { it.toTrack() } }
+    }
+
     fun isTrackPlayableDirectly(track: Track): Boolean {
         val uri = track.uri
         if (uri.startsWith("ytm://") || uri.contains("/streams/")) return false
@@ -476,11 +484,12 @@ class YouTubeMusicRepository(
                             mimeType = entry.mimeType,
                             companionAudioUrl = entry.companionAudioUrl,
                             heightPx = entry.heightPx,
-                            qualityLabel = entry.qualityLabel
+                            qualityLabel = entry.qualityLabel,
+                            resolvedVideoId = entry.resolvedVideoId
                         )
                         videoStreamCache.putIfAbsent(vid, stream)
                         if (!stream.companionAudioUrl.isNullOrBlank()) {
-                            VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, vid)
+                            VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, entry.resolvedVideoId ?: vid)
                         }
                     }
                 }
@@ -500,7 +509,8 @@ class YouTubeMusicRepository(
                     mimeType = s.mimeType,
                     companionAudioUrl = s.companionAudioUrl,
                     heightPx = s.heightPx,
-                    qualityLabel = s.qualityLabel
+                    qualityLabel = s.qualityLabel,
+                    resolvedVideoId = s.resolvedVideoId
                 )
             }
             videoCacheFile.writeText(json.encodeToString(snapshot))
@@ -623,10 +633,12 @@ class YouTubeMusicRepository(
                 }
             }
         }
+        val cachedAltVid = videoStreamCache[vid]?.resolvedVideoId
+        val targetVid = cachedAltVid?.takeIf { it.isNotBlank() } ?: vid
         val excludedClients = if (forceRefresh) failedVideoClientsByVideoId[vid]?.toSet().orEmpty() else emptySet()
         val excludedUrls = if (forceRefresh) failedVideoUrlsByVideoId[vid]?.toSet().orEmpty() else emptySet()
         val res = innerTubeClient.fetchPlayableVideoQualities(
-            videoId = vid,
+            videoId = targetVid,
             trackDurationMs = track.durationMs,
             excludedClients = excludedClients,
             excludedUrls = excludedUrls
@@ -669,7 +681,7 @@ class YouTubeMusicRepository(
         val isCompleteOffline = cached.companionAudioUrl.isNullOrBlank() &&
             streamCacheProvider?.hasCompleteCachedStream(vid, cached.url) == true
         if (isFresh || isCompleteOffline) {
-            VideoCompanionAudioRegistry.register(cached.url, cached.companionAudioUrl, vid)
+            VideoCompanionAudioRegistry.register(cached.url, cached.companionAudioUrl, cached.resolvedVideoId ?: vid)
             return track.copy(videoStreamUrl = cached.url)
         }
         return null
@@ -720,7 +732,7 @@ class YouTubeMusicRepository(
                 val isCompleteOffline = cached.companionAudioUrl.isNullOrBlank() &&
                     streamCacheProvider?.hasCompleteCachedStream(vid, cached.url) == true
                 if (isFresh || isCompleteOffline) {
-                    VideoCompanionAudioRegistry.register(cached.url, cached.companionAudioUrl, vid)
+                    VideoCompanionAudioRegistry.register(cached.url, cached.companionAudioUrl, cached.resolvedVideoId ?: vid)
                     return@withContext Result.success(track.copy(videoStreamUrl = cached.url))
                 }
             }
@@ -732,14 +744,20 @@ class YouTubeMusicRepository(
             videoId = vid,
             excludedClients = excludedClients,
             excludedUrls = excludedUrls,
-            preferredHeightPx = preferredHeightPx
+            preferredHeightPx = preferredHeightPx,
+            trackTitle = track.title,
+            trackArtist = track.artist,
+            trackDurationMs = track.durationMs,
+            allowAlternateVideoSearch = true
         )
         resolvedResult.fold(
             onSuccess = { stream ->
+                val effectiveVid = stream.resolvedVideoId ?: vid
                 videoStreamCache[vid] = stream
-                VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, vid)
+                VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, effectiveVid)
                 persistVideoCache()
-                logger.log("YouTubeMusic", "Resolved video for $vid via ${stream.clientUsed} (${stream.qualityLabel ?: "${stream.heightPx}p"})")
+                val altSuffix = if (effectiveVid != vid) " [alt=$effectiveVid]" else ""
+                logger.log("YouTubeMusic", "Resolved video for $vid$altSuffix via ${stream.clientUsed} (${stream.qualityLabel ?: "${stream.heightPx}p"})")
                 Result.success(track.copy(videoStreamUrl = stream.url))
             },
             onFailure = { err ->
@@ -895,7 +913,8 @@ class YouTubeMusicRepository(
         val mimeType: String? = null,
         val companionAudioUrl: String? = null,
         val heightPx: Int = 0,
-        val qualityLabel: String? = null
+        val qualityLabel: String? = null,
+        val resolvedVideoId: String? = null
     )
 
     companion object {

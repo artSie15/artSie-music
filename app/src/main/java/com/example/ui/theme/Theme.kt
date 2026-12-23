@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -9,10 +10,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.example.data.model.ThemeMode
 
 enum class CustomColorRole(val label: String) {
@@ -82,6 +86,27 @@ fun customThemePaletteSpec(
 }
 
 val LocalThemePalette = staticCompositionLocalOf { themePaletteSpec(ThemeMode.DEEP_SPACE) }
+
+@Composable
+fun themeGradientBorderBrush(alpha: Float = 0.72f): Brush {
+    val palette = LocalThemePalette.current
+    return Brush.linearGradient(
+        colors = listOf(
+            palette.teal.copy(alpha = alpha),
+            palette.accent.copy(alpha = alpha * 0.90f),
+            palette.teal.copy(alpha = alpha * 0.65f)
+        )
+    )
+}
+
+@Composable
+fun themeGradientBorderStroke(
+    width: Dp = 1.dp,
+    alpha: Float = 0.72f
+): BorderStroke = BorderStroke(
+    width = width,
+    brush = themeGradientBorderBrush(alpha = alpha)
+)
 
 fun themePaletteSpec(mode: ThemeMode): ThemePaletteSpec = when (mode) {
     ThemeMode.LIGHT -> ThemePaletteSpec(

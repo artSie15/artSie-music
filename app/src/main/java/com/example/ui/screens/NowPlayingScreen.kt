@@ -1211,6 +1211,7 @@ fun NowPlayingScreen(
                         PosterVideoSurface(
                             track = track,
                             mediaController = mediaController,
+                            activeVideoUri = playbackState.activeVideoUri,
                             isLoadingVideo = playbackState.isLoadingVideo,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1379,7 +1380,7 @@ fun NowPlayingScreen(
                             onOpenPipelineInspector = onOpenPipelineInspector,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
-                            onNext = onNext,
+                            onToggleVideoMode = onToggleVideoMode,
                             onCycleRepeat = onCycleRepeat,
                             onToggleLike = { onToggleLike(track) },
                             onSetVolumePercent = onSetVolumePercent
@@ -2806,7 +2807,7 @@ private fun SpeakerNowPlayingSkin(
     onOpenPipelineInspector: () -> Unit,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit
@@ -2976,13 +2977,21 @@ private fun SpeakerNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_play_pause"
                             )
-                            VinylGlassCircleButton(
-                                icon = Icons.Filled.SkipNext,
-                                contentDescription = stringResource(R.string.cd_next_track),
-                                onClick = onNext,
-                                tintColor = foregroundTint,
-                                tag = "now_playing_next_btn"
-                            )
+                            val canToggleVideo = track.canPlayVideoMode
+                            val isVideoActive = playbackState.isVideoModeActive
+                            if (canToggleVideo) {
+                                VinylGlassCircleButton(
+                                    icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                    contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                    onClick = onToggleVideoMode,
+                                    tintColor = foregroundTint,
+                                    iconTint = if (isVideoActive) accent else foregroundTint,
+                                    enabled = true,
+                                    isActive = isVideoActive,
+                                    isLoading = playbackState.isLoadingVideo,
+                                    tag = "now_playing_av_switch_btn"
+                                )
+                            }
                         }
 
                         Text(
@@ -3119,13 +3128,21 @@ private fun SpeakerNowPlayingSkin(
                         tintColor = foregroundTint,
                         tag = "now_playing_play_pause"
                     )
-                    VinylGlassCircleButton(
-                        icon = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next_track),
-                        onClick = onNext,
-                        tintColor = foregroundTint,
-                        tag = "now_playing_next_btn"
-                    )
+                    val canToggleVideo = track.canPlayVideoMode
+                    val isVideoActive = playbackState.isVideoModeActive
+                    if (canToggleVideo) {
+                        VinylGlassCircleButton(
+                            icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                            contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                            onClick = onToggleVideoMode,
+                            tintColor = foregroundTint,
+                            iconTint = if (isVideoActive) accent else foregroundTint,
+                            enabled = true,
+                            isActive = isVideoActive,
+                            isLoading = playbackState.isLoadingVideo,
+                            tag = "now_playing_av_switch_btn"
+                        )
+                    }
                 }
 
                 // Bottom scrolling marquee title, artist, quick lyrics, audio spec, bottom 3 icons & output device
@@ -3495,7 +3512,7 @@ private fun PosterNowPlayingSkin(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 10.dp),
+                        .padding(top = 4.dp, bottom = 26.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     PosterLyricsColumn(
@@ -3508,7 +3525,7 @@ private fun PosterNowPlayingSkin(
                         onSeekToMs = onSeekToMs,
                         isPlaying = playbackState.isPlaying,
                         reduceAnimation = prefs.reduceAnimation,
-                        baseLyricFontSize = 38.sp,
+                        baseLyricFontSize = 35.sp,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3700,7 +3717,7 @@ private fun PosterNowPlayingSkin(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(top = 48.dp, bottom = 14.dp),
+                            .padding(top = 12.dp, bottom = 52.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
                         PosterLyricsColumn(
@@ -3713,7 +3730,7 @@ private fun PosterNowPlayingSkin(
                             onSeekToMs = onSeekToMs,
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
-                            baseLyricFontSize = 36.sp,
+                            baseLyricFontSize = 33.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -3930,13 +3947,14 @@ private fun FloatingCircleActionButton(
 private fun PosterVideoSurface(
     track: Track,
     mediaController: MediaController,
+    activeVideoUri: String?,
     isLoadingVideo: Boolean,
     modifier: Modifier = Modifier
 ) {
-    var hasVideoTrack by remember(mediaController) {
+    var hasVideoTrack by remember(mediaController, activeVideoUri) {
         mutableStateOf(mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
     }
-    var hasRenderedFrame by remember(mediaController, track.id) {
+    var hasRenderedFrame by remember(mediaController, track.id, activeVideoUri) {
         val sz = mediaController.videoSize
         mutableStateOf(
             mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
@@ -3944,11 +3962,11 @@ private fun PosterVideoSurface(
                 mediaController.playbackState != Player.STATE_IDLE
         )
     }
-    var isBuffering by remember(mediaController) {
+    var isBuffering by remember(mediaController, activeVideoUri) {
         mutableStateOf(mediaController.playbackState == Player.STATE_BUFFERING)
     }
 
-    DisposableEffect(mediaController, track.id) {
+    DisposableEffect(mediaController, track.id, activeVideoUri) {
         fun syncFromPlayer() {
             val videoSelected = mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
             hasVideoTrack = videoSelected

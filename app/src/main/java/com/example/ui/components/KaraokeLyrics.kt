@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -96,7 +97,7 @@ private fun getCachedBlurEffect(radiusPx: Float): ComposeRenderEffect? {
  * 5 discrete editorial scale tiers for Rise & Glow kinetic typography,
  * matching the bold hero-word / compact-connector contrast in the video reference.
  */
-val KARAOKE_WORD_SIZE_TIERS = floatArrayOf(1.52f, 1.24f, 1.04f, 0.88f, 0.76f)
+val KARAOKE_WORD_SIZE_TIERS = floatArrayOf(1.78f, 1.28f, 1.00f, 0.82f, 0.68f)
 
 private val COMMON_CONNECTOR_WORDS = setOf(
     "sa", "ng", "na", "ni", "si", "ay", "ko", "mo", "ka", "pa", "ba", "at", "o",
@@ -150,22 +151,16 @@ fun karaokeWordSizeMultiplier(
     return KARAOKE_WORD_SIZE_TIERS[tierIdx.coerceIn(0, KARAOKE_WORD_SIZE_TIERS.lastIndex)]
 }
 
-private fun pickLineHeroWordIndex(words: List<String>, lineIndex: Int): Int {
+internal fun pickLineHeroWordIndex(words: List<String>, lineIndex: Int): Int {
     if (words.size <= 1) return 0
     val contentIndices = words.indices.filter { idx ->
         val clean = words[idx].trim { !it.isLetterOrDigit() }.lowercase()
         clean.length >= 3 && clean !in COMMON_CONNECTOR_WORDS
     }
     val pool = if (contentIndices.isNotEmpty()) contentIndices else words.indices.toList()
-    // Favor punchy 3-6 letter words just like "Nang", "mundo", "Gusto", "Son", "sila", "Mga"
-    val weightedPool = pool.sortedBy { idx ->
-        val len = words[idx].count { it.isLetterOrDigit() }
-        val distFromSweetSpot = abs(len - 4)
-        val tieBreak = abs(stableWordHash(words[idx], lineIndex, idx)) % 3
-        distFromSweetSpot * 2 + tieBreak
-    }
-    val h = abs(lineIndex * 37 + words.first().hashCode())
-    return if (weightedPool.size >= 2 && h % 5 == 0) weightedPool[1] else weightedPool.first()
+    // Deterministically vary which content word becomes the oversized hero word on each line
+    val seed = abs(stableWordHash(words.joinToString("|"), lineIndex, pool.size))
+    return pool[seed % pool.size]
 }
 
 private fun stableWordHash(word: String, lineIndex: Int, wordIndex: Int): Int {
@@ -399,8 +394,8 @@ fun KaraokeSweepLine(
     // Offscreen layers created by alpha < 1f or RenderEffect clip strictly to the composable's
     // own layout bounds. Expand the graphicsLayer box outward (and pull it back in .layout)
     // so heavy blur halos, rising words, and zoom bloom fade smoothly with zero edge clipping.
-    val verticalBleedDp = if (isPosterLine) 84.dp else 40.dp
-    val horizontalBleedDp = if (isPosterLine) 52.dp else 26.dp
+    val verticalBleedDp = if (isPosterLine) 92.dp else 44.dp
+    val horizontalBleedDp = if (isPosterLine) 56.dp else 28.dp
     val verticalBleedPx = remember(density, verticalBleedDp) {
         with(density) { verticalBleedDp.roundToPx() }
     }
@@ -484,6 +479,10 @@ fun KaraokeSweepLine(
         )
     }
 
+    val heroIndex = remember(wordTextList, lineIndex) {
+        pickLineHeroWordIndex(wordTextList, lineIndex)
+    }
+
     FlowRow(
         modifier = modifier.then(unclippedTransitionModifier),
         horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
@@ -494,12 +493,13 @@ fun KaraokeSweepLine(
             val mult = remember(word.text, lineIndex, wordIdx, wordTextList) {
                 karaokeWordSizeMultiplier(word.text, lineIndex, wordIdx, wordTextList)
             }
+            val isHeroWord = wordIdx == heroIndex
             val staticWordSize = remember(baseFontSize, mult) {
                 (baseFontSize.value * mult).sp
             }
             val staticWeight = remember(mult) {
                 when {
-                    mult >= 1.40f -> FontWeight.Bold
+                    mult >= 1.40f -> FontWeight.ExtraBold
                     mult >= 1.15f -> FontWeight.Bold
                     mult >= 0.95f -> FontWeight.SemiBold
                     else -> FontWeight.Medium
@@ -507,7 +507,7 @@ fun KaraokeSweepLine(
             }
             val staticTracking = remember(mult) {
                 when {
-                    mult >= 1.40f -> (-0.8).sp
+                    mult >= 1.40f -> (-1.0).sp
                     mult >= 1.15f -> (-0.5).sp
                     else -> (-0.25).sp
                 }
@@ -522,6 +522,7 @@ fun KaraokeSweepLine(
                 progress = progress,
                 wordIndex = wordIdx,
                 wordCount = totalWords,
+                isHeroWord = isHeroWord,
                 spokenColor = spokenColor,
                 activeWordColor = activeWordColor,
                 upcomingColor = upcomingColor,
@@ -547,6 +548,7 @@ private fun RiseGlowWord(
     progress: Float,
     wordIndex: Int,
     wordCount: Int,
+    isHeroWord: Boolean,
     spokenColor: Color,
     activeWordColor: Color,
     upcomingColor: Color,
@@ -600,12 +602,14 @@ private fun RiseGlowWord(
 
     Box(
         modifier = modifier.graphicsLayer {
-            var s = 1f + 0.015f * settleMix
+            // Anchor growth near the shared baseline so the hero word blooms upward & rightward cleanly
+            transformOrigin = TransformOrigin(if (wordIndex == 0) 0.06f else 0.45f, 0.84f)
+            var s = 1f + (if (isHeroWord) 0.060f else 0.015f) * settleMix
             var ty = 0f
 
             if (!reduceAnimation && arcPulse > 0f) {
-                s += 0.070f * arcPulse
-                ty -= liftPx * arcPulse
+                s += (if (isHeroWord) 0.185f else 0.072f) * arcPulse
+                ty -= (if (isHeroWord) liftPx * 1.45f else liftPx) * arcPulse
             }
 
             // Gentle staggered vertical wave rise during line entrance

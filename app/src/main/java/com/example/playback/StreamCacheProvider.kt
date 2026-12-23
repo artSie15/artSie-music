@@ -16,6 +16,8 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.example.data.remote.InnerTubeClient
+import com.example.data.remote.StreamRequestHeadersRegistry
+import com.example.data.remote.YouTubeCipherSolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -103,8 +105,8 @@ class StreamCacheProvider(
             }
         )
         .withOriginScopedAuth()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -126,9 +128,12 @@ class StreamCacheProvider(
 
     private fun createCallFactory(client: OkHttpClient): Call.Factory = Call.Factory { request ->
         val url = request.url.toString()
+        val registered = StreamRequestHeadersRegistry.lookup(url)
+        val ua = registered?.userAgent ?: InnerTubeClient.userAgentForStreamUrl(url)
+        val origin = if (registered != null) registered.originUrl else InnerTubeClient.originForStreamUrl(url)
         val patchedBuilder = request.newBuilder()
-            .header("User-Agent", InnerTubeClient.userAgentForStreamUrl(url))
-        InnerTubeClient.originForStreamUrl(url)?.let { origin ->
+            .header("User-Agent", ua)
+        if (!origin.isNullOrBlank()) {
             patchedBuilder.header("Origin", origin)
             patchedBuilder.header("Referer", "$origin/")
         }
@@ -380,26 +385,14 @@ class StreamCacheProvider(
 
         if (alreadyCached) {
             // Confirm the signed URL itself is still accepted by the CDN (avoids handing ExoPlayer an expired 403 URL).
-            val ok = runCatching {
-                val req = Request.Builder()
-                    .url(streamUrl)
-                    .header("Range", "bytes=0-63")
-                    .get()
-                    .build()
-                probeCallFactory.newCall(req).execute().use { resp ->
-                    if (resp.code !in 200..299) return@use false
-                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                    if (contentType.startsWith("text/html") || contentType.startsWith("application/json")) return@use false
-                    (resp.body?.byteStream()?.read() ?: -1) != -1
-                }
-            }.getOrDefault(false)
+            val ok = verifyDirectRangeFallback(streamUrl, rangeEnd = 63L)
             if (ok) recordPrewarmedKey(trackingKey)
             return ok
         }
 
         cancelPrewarm(videoId)
 
-        return runCatching {
+        val seeded = runCatching {
             var lastBytesCached = 0L
             val ds = buildProbeCacheDataSourceFactory().createDataSourceForDownloading()
             val specBuilder = DataSpec.Builder()
@@ -431,6 +424,60 @@ class StreamCacheProvider(
             }
             finalCached > 0L || lastBytesCached > 0L
         }.getOrDefault(false)
+
+        if (seeded) return true
+
+        // Fallback: if CacheWriter rejected headers/range or timed out on a 64KB seed, retry a lightweight
+        // 1KB range check (with Origin stripped and `&range=` query param fallback for googlevideo.com).
+        return verifyDirectRangeFallback(streamUrl, rangeEnd = 1023L)
+    }
+
+    private fun verifyDirectRangeFallback(streamUrl: String, rangeEnd: Long): Boolean {
+        val registered = StreamRequestHeadersRegistry.lookup(streamUrl)
+        val ua = registered?.userAgent ?: InnerTubeClient.userAgentForStreamUrl(streamUrl)
+        val origin = if (registered != null) registered.originUrl else InnerTubeClient.originForStreamUrl(streamUrl)
+
+        fun tryProbe(targetOrigin: String?, useQueryRange: Boolean): Boolean {
+            return runCatching {
+                val targetUrl = if (useQueryRange) {
+                    YouTubeCipherSolver.replaceQueryParam(streamUrl, "range", "0-$rangeEnd")
+                } else {
+                    streamUrl
+                }
+                val builder = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", ua)
+                    .header("Accept", "*/*")
+                    .header("Accept-Encoding", "identity")
+                    .get()
+                if (!targetOrigin.isNullOrBlank()) {
+                    builder.header("Origin", targetOrigin)
+                    builder.header("Referer", "$targetOrigin/")
+                }
+                if (!useQueryRange) {
+                    builder.header("Range", "bytes=0-$rangeEnd")
+                }
+                probeHttpClient.newCall(builder.build()).execute().use { resp ->
+                    if (resp.code !in 200..299) return@use false
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.startsWith("text/html") ||
+                        contentType.startsWith("application/json") ||
+                        contentType.startsWith("text/plain")
+                    ) {
+                        return@use false
+                    }
+                    (resp.body?.byteStream()?.read() ?: -1) != -1
+                }
+            }.getOrDefault(false)
+        }
+
+        if (tryProbe(origin, useQueryRange = false)) return true
+        if (InnerTubeClient.isGoogleVideoPlaybackUrl(streamUrl)) {
+            if (origin != null && tryProbe(targetOrigin = null, useQueryRange = false)) return true
+            if (tryProbe(origin, useQueryRange = true)) return true
+            if (origin != null && tryProbe(targetOrigin = null, useQueryRange = true)) return true
+        }
+        return false
     }
 
     suspend fun prebufferOpeningSegment(

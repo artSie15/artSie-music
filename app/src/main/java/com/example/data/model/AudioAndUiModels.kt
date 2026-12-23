@@ -135,6 +135,10 @@ enum class EqualizerPreset(val label: String, val gainsDb: List<Float>) {
             "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz",
             "1k Hz", "2k Hz", "4k Hz", "8k Hz", "16k Hz"
         )
+        val shortBandLabels: List<String> = listOf(
+            "31", "62", "125", "250", "500",
+            "1k", "2k", "4k", "8k", "16k"
+        )
         val bandFrequenciesHz: FloatArray = floatArrayOf(
             31f, 62f, 125f, 250f, 500f,
             1000f, 2000f, 4000f, 8000f, 16000f
@@ -183,6 +187,8 @@ data class UserPreferences(
     val autoplayMode: AutoplayMode = AutoplayMode.FAMILIAR,
     val playKeepsShuffle: Boolean = true,
     val eqPreset: EqualizerPreset = EqualizerPreset.FLAT,
+    val eqPreampDb: Float = 0f,
+    val useSystemEqualizer: Boolean = false,
     val eqBandGainsDb: List<Float> = List(10) { 0f },
     val stereoBalance: Float = 0f,
     val spatialAudioEnabled: Boolean = false,
@@ -221,14 +227,17 @@ data class UserPreferences(
         }
 
     val hasActiveStudioDsp: Boolean
-        get() = normalizedEqBands.any { kotlin.math.abs(it) > 0.05f } ||
-            kotlin.math.abs(toneBassDb) > 0.05f ||
-            kotlin.math.abs(toneMidDb) > 0.05f ||
-            kotlin.math.abs(toneTrebleDb) > 0.05f ||
-            kotlin.math.abs(stereoBalance) > 0.01f ||
-            spatialAudioEnabled ||
-            loudnessNormalizationEnabled ||
-            replayGainMode != ReplayGainMode.OFF
+        get() = !useSystemEqualizer && (
+            kotlin.math.abs(eqPreampDb) > 0.05f ||
+                normalizedEqBands.any { kotlin.math.abs(it) > 0.05f } ||
+                kotlin.math.abs(toneBassDb) > 0.05f ||
+                kotlin.math.abs(toneMidDb) > 0.05f ||
+                kotlin.math.abs(toneTrebleDb) > 0.05f ||
+                kotlin.math.abs(stereoBalance) > 0.01f ||
+                spatialAudioEnabled ||
+                loudnessNormalizationEnabled ||
+                replayGainMode != ReplayGainMode.OFF
+            )
 }
 
 @Serializable
