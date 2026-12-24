@@ -928,7 +928,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     // ---- Spotify Integration ----
 
-    fun saveSpotifySpDc(rawSpDc: String, onComplete: (Boolean) -> Unit = {}) {
+    fun saveSpotifySession(
+        rawSpDc: String,
+        accessToken: String? = null,
+        expiresAtMs: Long = 0L,
+        fromWebView: Boolean = false,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
         val clean = rawSpDc.trim()
         if (clean.isEmpty()) {
             _statusBanner.value = "Enter a valid Spotify sp_dc cookie"
@@ -937,18 +943,42 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             _integrationBusy.value = true
-            val result = container.spotifyIntegrationClient.verifyAndFetchProfile(clean)
-            result.onSuccess { displayName ->
-                container.integrationsStore.saveSpotifySpDc(clean, displayName)
-                _statusBanner.value = "Connected Spotify as $displayName"
+            val result = container.spotifyIntegrationClient.verifyAndFetchProfile(
+                spDc = clean,
+                preferredAccessToken = accessToken,
+                preferredExpiresAtMs = expiresAtMs
+            )
+            result.onSuccess { profile ->
+                container.integrationsStore.saveSpotifySpDc(
+                    rawSpDc = clean,
+                    displayName = profile.displayName,
+                    accessToken = profile.accessToken,
+                    accessTokenExpiresAtMs = profile.expiresAtMs
+                )
+                _statusBanner.value = "Connected Spotify as ${profile.displayName}"
                 onComplete(true)
             }.onFailure { err ->
-                // Save encrypted token anyway only if user explicitly wants offline canvas? No—report real error.
-                _statusBanner.value = err.message ?: "Could not verify Spotify sp_dc session"
-                onComplete(false)
+                if (fromWebView) {
+                    // User completed Spotify WebView sign-in and received a real sp_dc cookie.
+                    container.integrationsStore.saveSpotifySpDc(
+                        rawSpDc = clean,
+                        displayName = "Spotify Account",
+                        accessToken = accessToken,
+                        accessTokenExpiresAtMs = expiresAtMs
+                    )
+                    _statusBanner.value = "Spotify connected"
+                    onComplete(true)
+                } else {
+                    _statusBanner.value = err.message ?: "Could not verify Spotify sp_dc session"
+                    onComplete(false)
+                }
             }
             _integrationBusy.value = false
         }
+    }
+
+    fun saveSpotifySpDc(rawSpDc: String, onComplete: (Boolean) -> Unit = {}) {
+        saveSpotifySession(rawSpDc = rawSpDc, fromWebView = false, onComplete = onComplete)
     }
 
     fun disconnectSpotify() {
@@ -971,9 +1001,16 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = "Connect Spotify first"
             return
         }
+        val cachedAccessToken = container.integrationsStore.getValidSpotifyAccessToken()
         viewModelScope.launch {
             _integrationBusy.value = true
-            container.spotifyIntegrationClient.fetchUserPlaylists(spDc)
+            container.spotifyIntegrationClient.fetchUserPlaylists(
+                spDc = spDc,
+                preferredAccessToken = cachedAccessToken,
+                onTokenRefreshed = { info ->
+                    container.integrationsStore.updateSpotifyAccessToken(info.accessToken, info.expiresAtMs)
+                }
+            )
                 .onSuccess { list ->
                     _spotifyPlaylists.value = list
                     container.integrationsStore.updateSpotifyProfile(null, list.size)
@@ -992,9 +1029,18 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = "Connect Spotify first"
             return
         }
+        val cachedAccessToken = container.integrationsStore.getValidSpotifyAccessToken()
         viewModelScope.launch {
             _integrationBusy.value = true
-            val tracksResult = container.spotifyIntegrationClient.fetchPlaylistTracks(spDc, summary.id, maxTracks = 40)
+            val tracksResult = container.spotifyIntegrationClient.fetchPlaylistTracks(
+                spDc = spDc,
+                playlistId = summary.id,
+                maxTracks = 40,
+                preferredAccessToken = cachedAccessToken,
+                onTokenRefreshed = { info ->
+                    container.integrationsStore.updateSpotifyAccessToken(info.accessToken, info.expiresAtMs)
+                }
+            )
             tracksResult.onSuccess { entries ->
                 val playlistId = "sp_${summary.id}"
                 val matchedTracks = mutableListOf<Track>()

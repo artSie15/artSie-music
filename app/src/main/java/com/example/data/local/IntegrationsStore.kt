@@ -120,7 +120,12 @@ class IntegrationsStore(context: Context) {
     // ---- Spotify ----
 
     @Synchronized
-    fun saveSpotifySpDc(rawSpDc: String, displayName: String? = null) {
+    fun saveSpotifySpDc(
+        rawSpDc: String,
+        displayName: String? = null,
+        accessToken: String? = null,
+        accessTokenExpiresAtMs: Long = 0L
+    ) {
         val clean = sanitizeSingleToken(rawSpDc)
         if (clean.isBlank()) return
         val editor = prefs.edit()
@@ -128,8 +133,34 @@ class IntegrationsStore(context: Context) {
         if (!displayName.isNullOrBlank()) {
             editor.putString(KEY_SPOTIFY_NAME, displayName.trim().take(64))
         }
+        val cleanAccess = accessToken?.let { sanitizeSingleToken(it) }.orEmpty()
+        if (cleanAccess.isNotBlank()) {
+            editor.putString(KEY_ENC_SPOTIFY_ACCESS_TOKEN, encryptString(cleanAccess))
+            editor.putLong(KEY_SPOTIFY_ACCESS_TOKEN_EXP_MS, accessTokenExpiresAtMs.coerceAtLeast(0L))
+        }
         editor.apply()
         refreshState()
+    }
+
+    @Synchronized
+    fun updateSpotifyAccessToken(accessToken: String, expiresAtMs: Long) {
+        if (!state.value.isSpotifyConnected) return
+        val cleanAccess = sanitizeSingleToken(accessToken)
+        if (cleanAccess.isBlank()) return
+        prefs.edit()
+            .putString(KEY_ENC_SPOTIFY_ACCESS_TOKEN, encryptString(cleanAccess))
+            .putLong(KEY_SPOTIFY_ACCESS_TOKEN_EXP_MS, expiresAtMs.coerceAtLeast(0L))
+            .apply()
+    }
+
+    @Synchronized
+    fun getValidSpotifyAccessToken(): String? {
+        val expMs = prefs.getLong(KEY_SPOTIFY_ACCESS_TOKEN_EXP_MS, 0L)
+        if (expMs > 0L && System.currentTimeMillis() >= expMs - 60_000L) {
+            return null
+        }
+        val blob = prefs.getString(KEY_ENC_SPOTIFY_ACCESS_TOKEN, null) ?: return null
+        return runCatching { decryptString(blob) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     @Synchronized
@@ -156,6 +187,8 @@ class IntegrationsStore(context: Context) {
     fun clearSpotify() {
         prefs.edit()
             .remove(KEY_ENC_SPOTIFY_SP_DC)
+            .remove(KEY_ENC_SPOTIFY_ACCESS_TOKEN)
+            .remove(KEY_SPOTIFY_ACCESS_TOKEN_EXP_MS)
             .remove(KEY_SPOTIFY_NAME)
             .remove(KEY_SPOTIFY_PLAYLIST_COUNT)
             .apply()
@@ -348,6 +381,8 @@ class IntegrationsStore(context: Context) {
         const val PREFS_NAME = "artsong_secure_integrations"
 
         private const val KEY_ENC_SPOTIFY_SP_DC = "enc_spotify_sp_dc_v1"
+        private const val KEY_ENC_SPOTIFY_ACCESS_TOKEN = "enc_spotify_access_token_v1"
+        private const val KEY_SPOTIFY_ACCESS_TOKEN_EXP_MS = "spotify_access_token_exp_ms"
         private const val KEY_SPOTIFY_NAME = "spotify_display_name"
         private const val KEY_SPOTIFY_DISABLE_CANVAS = "spotify_disable_canvas"
         private const val KEY_SPOTIFY_PRIORITIZE_CANVAS = "spotify_prioritize_canvas"

@@ -58,6 +58,7 @@ class DiscordPresenceClient(
                 .url("https://discord.com/api/v10/users/@me")
                 .header("Authorization", clean)
                 .header("Accept", "application/json")
+                .header("User-Agent", DISCORD_USER_AGENT)
                 .get()
                 .build()
             httpClient.newCall(request).execute().use { response ->
@@ -427,5 +428,7 @@ class DiscordPresenceClient(
 
     companion object {
         private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
+        private const val DISCORD_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 }

@@ -1449,9 +1449,14 @@ fun ArtSongRootApp(
 
     if (showSpotifySignIn) {
         SpotifySignInWebViewDialog(
-            onSpDcCaptured = { spDc ->
+            onSessionCaptured = { session ->
                 showSpotifySignIn = false
-                vm.saveSpotifySpDc(spDc)
+                vm.saveSpotifySession(
+                    rawSpDc = session.spDc,
+                    accessToken = session.accessToken,
+                    expiresAtMs = session.expiresAtMs,
+                    fromWebView = true
+                )
             },
             onDismiss = { showSpotifySignIn = false }
         )
