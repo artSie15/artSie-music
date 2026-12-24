@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -304,6 +305,20 @@ fun VinylTurntableSkin(
     // Plain array ref avoids triggering recomposition on every spring frame while still driving draw-phase trails
     val motionSpeedNormRef = remember { floatArrayOf(0f) }
 
+    // Clear any stale pending swipe state when leaving composition (e.g. rotation or skin switch)
+    // so a future VinylTurntableSkin mount never transitions to an outdated target track.
+    DisposableEffect(swipeState) {
+        onDispose {
+            transitionJob?.cancel()
+            swipeState.isDragging = false
+            swipeState.dragOffsetPx = 0f
+            swipeState.dragVelocityPxPerSec = 0f
+            swipeState.committedFromFraction = 0f
+            swipeState.committedVelocityFracPerSec = 0f
+            swipeState.committedTargetTrack = null
+        }
+    }
+
     // Smooth 60/120 fps platter rotation — read exclusively inside graphicsLayer/draw lambdas (zero recomposition!)
     LaunchedEffect(isPlaying, reduceAnimation) {
         if (!isPlaying || reduceAnimation) return@LaunchedEffect
@@ -466,6 +481,18 @@ fun VinylTurntableSkin(
                     animationSpec = spring(dampingRatio = 0.64f, stiffness = 175f)
                 )
             }
+        }
+    }
+
+    // Keep displayed disc cover art & metadata immediately synced when the same track updates
+    // (e.g. async online artwork resolution, HD upgrades, tag edits, or manual cover art search).
+    LaunchedEffect(track) {
+        if (settledTrack.id == track.id && settledTrack != track) {
+            settledTrack = track
+        }
+        val out = outgoingTrack
+        if (out != null && out.id == track.id && out != track) {
+            outgoingTrack = track
         }
     }
 
@@ -1475,7 +1502,7 @@ private fun VinylPlatterDisc(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        key(discTrack.id) {
+                        key(discTrack.id, discTrack.artworkUri) {
                             ArtworkImage(
                                 artworkUri = discTrack.artworkUri,
                                 contentDescription = "${discTrack.title} picture disc",
@@ -1596,7 +1623,7 @@ private fun VinylPlatterDisc(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        key(discTrack.id) {
+                        key(discTrack.id, discTrack.artworkUri) {
                             ArtworkImage(
                                 artworkUri = discTrack.artworkUri,
                                 contentDescription = "${discTrack.title} vinyl label",
@@ -1723,7 +1750,7 @@ internal fun VinylCoverColorBlurLayer(
                             edgeTreatment = BlurredEdgeTreatment.Rectangle
                         )
                 ) {
-                    key(track.id) {
+                    key(track.id, track.artworkUri) {
                         ArtworkImage(
                             artworkUri = track.artworkUri,
                             contentDescription = "",

@@ -7,7 +7,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ArtSongApplication
+import com.example.data.local.DiscordArtworkSource
+import com.example.data.local.DiscordStatusType
 import com.example.data.local.GoogleAuthState
+import com.example.data.local.IntegrationsUiState
 import com.example.data.model.AddonServer
 import com.example.data.model.AudioPipelineState
 import com.example.data.model.BrowseCollectionDetail
@@ -34,6 +37,7 @@ import com.example.data.model.TasteMemory
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
 import com.example.data.remote.OpenMusicFeedHelper
+import com.example.data.remote.SpotifyPlaylistSummary
 import com.example.data.repository.OnlineCoverArtResult
 import com.example.data.repository.SearchNormalizer
 import com.example.playback.DetectedOutputDevice
@@ -303,6 +307,11 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     val isInitialLoading: StateFlow<Boolean> = _isInitialLoading.asStateFlow()
 
     val googleAuthState: StateFlow<GoogleAuthState> = container.youTubeMusicRepository.authState
+    val integrationsState: StateFlow<IntegrationsUiState> = container.integrationsStore.state
+    private val _integrationBusy = MutableStateFlow(false)
+    val integrationBusy: StateFlow<Boolean> = _integrationBusy.asStateFlow()
+    private val _spotifyPlaylists = MutableStateFlow<List<SpotifyPlaylistSummary>>(emptyList())
+    val spotifyPlaylists: StateFlow<List<SpotifyPlaylistSummary>> = _spotifyPlaylists.asStateFlow()
     val readyStreamVideoIds: StateFlow<Set<String>> = container.youTubeMusicRepository.readyStreamVideoIds
     val readyOpenTrackIds: StateFlow<Set<String>> = container.openMusicRepository.readyTrackIds
     val musicSourcesState: StateFlow<MusicSourcesState> = container.openMusicRepository.sourcesState
@@ -915,6 +924,217 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = "Signed out of Google"
             loadHomeFeed(forceRefresh = true)
         }
+    }
+
+    // ---- Spotify Integration ----
+
+    fun saveSpotifySpDc(rawSpDc: String, onComplete: (Boolean) -> Unit = {}) {
+        val clean = rawSpDc.trim()
+        if (clean.isEmpty()) {
+            _statusBanner.value = "Enter a valid Spotify sp_dc cookie"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _integrationBusy.value = true
+            val result = container.spotifyIntegrationClient.verifyAndFetchProfile(clean)
+            result.onSuccess { displayName ->
+                container.integrationsStore.saveSpotifySpDc(clean, displayName)
+                _statusBanner.value = "Connected Spotify as $displayName"
+                onComplete(true)
+            }.onFailure { err ->
+                // Save encrypted token anyway only if user explicitly wants offline canvas? No—report real error.
+                _statusBanner.value = err.message ?: "Could not verify Spotify sp_dc session"
+                onComplete(false)
+            }
+            _integrationBusy.value = false
+        }
+    }
+
+    fun disconnectSpotify() {
+        container.integrationsStore.clearSpotify()
+        _spotifyPlaylists.value = emptyList()
+        _statusBanner.value = "Disconnected Spotify"
+    }
+
+    fun setDisableSpotifyCanvas(disabled: Boolean) {
+        container.integrationsStore.setDisableSpotifyCanvas(disabled)
+    }
+
+    fun setPrioritizeSpotifyCanvas(prioritize: Boolean) {
+        container.integrationsStore.setPrioritizeSpotifyCanvas(prioritize)
+    }
+
+    fun loadSpotifyPlaylists() {
+        val spDc = container.integrationsStore.getSpotifySpDc()
+        if (spDc.isNullOrBlank()) {
+            _statusBanner.value = "Connect Spotify first"
+            return
+        }
+        viewModelScope.launch {
+            _integrationBusy.value = true
+            container.spotifyIntegrationClient.fetchUserPlaylists(spDc)
+                .onSuccess { list ->
+                    _spotifyPlaylists.value = list
+                    container.integrationsStore.updateSpotifyProfile(null, list.size)
+                    _statusBanner.value = "Loaded ${list.size} Spotify playlists"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to load Spotify playlists"
+                }
+            _integrationBusy.value = false
+        }
+    }
+
+    fun importSpotifyPlaylist(summary: SpotifyPlaylistSummary) {
+        val spDc = container.integrationsStore.getSpotifySpDc()
+        if (spDc.isNullOrBlank()) {
+            _statusBanner.value = "Connect Spotify first"
+            return
+        }
+        viewModelScope.launch {
+            _integrationBusy.value = true
+            val tracksResult = container.spotifyIntegrationClient.fetchPlaylistTracks(spDc, summary.id, maxTracks = 40)
+            tracksResult.onSuccess { entries ->
+                val playlistId = "sp_${summary.id}"
+                val matchedTracks = mutableListOf<Track>()
+                withContext(Dispatchers.IO) {
+                    for (entry in entries) {
+                        val query = "${entry.artist} ${entry.title}".trim()
+                        val match = runCatching {
+                            container.youTubeMusicRepository.searchSongs(query).firstOrNull()
+                        }.getOrNull()
+                        if (match != null) {
+                            matchedTracks.add(match)
+                        }
+                    }
+                    if (matchedTracks.isNotEmpty()) {
+                        container.database.trackDao().upsertTracks(matchedTracks)
+                        container.database.playlistDao().upsertPlaylist(
+                            Playlist(
+                                id = playlistId,
+                                name = summary.name,
+                                description = "Imported from Spotify • Playback via YouTube Music",
+                                sourceUrl = "https://open.spotify.com/playlist/${summary.id}",
+                                sourcePlatform = "Spotify",
+                                artworkUri = summary.artworkUrl ?: matchedTracks.firstOrNull()?.artworkUri
+                            )
+                        )
+                        val refs = matchedTracks.distinctBy { it.id }.mapIndexed { idx, t ->
+                            PlaylistTrackCrossRef(playlistId = playlistId, trackId = t.id, sortOrder = idx)
+                        }
+                        container.database.playlistDao().upsertCrossRefs(refs)
+                    }
+                }
+                _statusBanner.value = if (matchedTracks.isNotEmpty()) {
+                    "Imported '${summary.name}' (${matchedTracks.size} tracks)"
+                } else {
+                    "No playable YouTube Music matches found for '${summary.name}'"
+                }
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Could not import Spotify playlist"
+            }
+            _integrationBusy.value = false
+        }
+    }
+
+    // ---- Discord Rich Presence Integration ----
+
+    fun saveDiscordToken(rawToken: String, onComplete: (Boolean) -> Unit = {}) {
+        val clean = rawToken.trim().removeSurrounding("\"")
+        if (clean.isEmpty()) {
+            _statusBanner.value = "Enter a valid Discord token"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _integrationBusy.value = true
+            container.discordPresenceClient.verifyToken(clean)
+                .onSuccess { displayName ->
+                    container.integrationsStore.saveDiscordToken(clean, displayName)
+                    _statusBanner.value = "Connected Discord as $displayName"
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Discord rejected token"
+                    onComplete(false)
+                }
+            _integrationBusy.value = false
+        }
+    }
+
+    fun disconnectDiscord() {
+        container.discordPresenceClient.clearAndDisconnect()
+        container.integrationsStore.clearDiscord()
+        _statusBanner.value = "Disconnected Discord"
+    }
+
+    fun dismissDiscordWarning() {
+        container.integrationsStore.dismissDiscordWarning()
+    }
+
+    fun updateDiscordPrefs(
+        presenceEnabled: Boolean? = null,
+        leadWithSong: Boolean? = null,
+        showAudioQuality: Boolean? = null,
+        showOutputDevice: Boolean? = null,
+        artworkSource: DiscordArtworkSource? = null,
+        customCardEnabled: Boolean? = null,
+        customStatus: DiscordStatusType? = null,
+        customWording: String? = null,
+        button1Label: String? = null,
+        button1Url: String? = null,
+        button2Label: String? = null,
+        button2Url: String? = null
+    ) {
+        container.integrationsStore.updateDiscordPrefs(
+            presenceEnabled = presenceEnabled,
+            leadWithSong = leadWithSong,
+            showAudioQuality = showAudioQuality,
+            showOutputDevice = showOutputDevice,
+            artworkSource = artworkSource,
+            customCardEnabled = customCardEnabled,
+            customStatus = customStatus,
+            customWording = customWording,
+            button1Label = button1Label,
+            button1Url = button1Url,
+            button2Label = button2Label,
+            button2Url = button2Url
+        )
+    }
+
+    // ---- ListenBrainz Scrobbling Integration ----
+
+    fun saveListenBrainzToken(rawToken: String, onComplete: (Boolean) -> Unit = {}) {
+        val clean = rawToken.trim()
+        if (clean.isEmpty()) {
+            _statusBanner.value = "Enter your ListenBrainz user token"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _integrationBusy.value = true
+            container.listenBrainzClient.validateToken(clean)
+                .onSuccess { username ->
+                    container.integrationsStore.saveListenBrainzToken(clean, username)
+                    _statusBanner.value = "Connected ListenBrainz as $username"
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Invalid ListenBrainz token"
+                    onComplete(false)
+                }
+            _integrationBusy.value = false
+        }
+    }
+
+    fun setListenBrainzEnabled(enabled: Boolean) {
+        container.integrationsStore.setListenBrainzEnabled(enabled)
+    }
+
+    fun disconnectListenBrainz() {
+        container.integrationsStore.clearListenBrainz()
+        _statusBanner.value = "Disconnected ListenBrainz"
     }
 
     fun getMediaController() = container.playbackManager.getMediaController()

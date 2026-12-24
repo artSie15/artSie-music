@@ -136,9 +136,11 @@ import com.example.ui.components.rememberNowPlayingSheetController
 import com.example.ui.components.rememberVoiceSessionHost
 import com.example.ui.components.unscaleRectFromCenteredContainer
 import com.example.ui.screens.AudioPipelineInspectorDialog
+import com.example.ui.screens.DiscordSignInWebViewDialog
 import com.example.ui.screens.DownloadOptionsSheet
 import com.example.ui.screens.GoogleSignInWebViewDialog
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.SpotifySignInWebViewDialog
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MusicSourcesDialog
 import com.example.ui.screens.NowPlayingScreen
@@ -273,6 +275,9 @@ fun ArtSongRootApp(
     val selectedIds by vm.selectedTrackIds.collectAsStateWithLifecycle()
     val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
     val googleAuthState by vm.googleAuthState.collectAsStateWithLifecycle()
+    val integrationsState by vm.integrationsState.collectAsStateWithLifecycle()
+    val integrationBusy by vm.integrationBusy.collectAsStateWithLifecycle()
+    val spotifyPlaylists by vm.spotifyPlaylists.collectAsStateWithLifecycle()
     val homeFeedState by vm.homeFeedState.collectAsStateWithLifecycle()
     val openMusicFeedState by vm.openMusicFeedState.collectAsStateWithLifecycle()
     val musicSourcesState by vm.musicSourcesState.collectAsStateWithLifecycle()
@@ -308,6 +313,8 @@ fun ArtSongRootApp(
     var activeSharedKey by remember { mutableStateOf<String?>(null) }
     var showPipelineInspector by remember { mutableStateOf(false) }
     var showGoogleSignIn by remember { mutableStateOf(false) }
+    var showSpotifySignIn by remember { mutableStateOf(false) }
+    var showDiscordSignIn by remember { mutableStateOf(false) }
     var showMusicSources by remember { mutableStateOf(false) }
     var activePlaylistDetail by remember { mutableStateOf<Playlist?>(null) }
 
@@ -1117,7 +1124,25 @@ fun ArtSongRootApp(
                                                 imageCacheBytes = imageCacheBytes,
                                                 onRefreshStorageStats = vm::refreshStorageStats,
                                                 onClearSongCache = vm::clearSongCache,
-                                                onClearImageCache = vm::clearImageCache
+                                                onClearImageCache = vm::clearImageCache,
+                                                integrationsState = integrationsState,
+                                                integrationBusy = integrationBusy,
+                                                spotifyPlaylists = spotifyPlaylists,
+                                                onOpenSpotifyWebSignIn = { showSpotifySignIn = true },
+                                                onSaveSpotifySpDc = vm::saveSpotifySpDc,
+                                                onDisconnectSpotify = vm::disconnectSpotify,
+                                                onToggleDisableSpotifyCanvas = vm::setDisableSpotifyCanvas,
+                                                onTogglePrioritizeSpotifyCanvas = vm::setPrioritizeSpotifyCanvas,
+                                                onLoadSpotifyPlaylists = vm::loadSpotifyPlaylists,
+                                                onImportSpotifyPlaylist = vm::importSpotifyPlaylist,
+                                                onOpenDiscordWebSignIn = { showDiscordSignIn = true },
+                                                onSaveDiscordToken = vm::saveDiscordToken,
+                                                onDisconnectDiscord = vm::disconnectDiscord,
+                                                onDismissDiscordWarning = vm::dismissDiscordWarning,
+                                                onUpdateDiscordPrefs = vm::updateDiscordPrefs,
+                                                onToggleListenBrainz = vm::setListenBrainzEnabled,
+                                                onSaveListenBrainzToken = vm::saveListenBrainzToken,
+                                                onDisconnectListenBrainz = vm::disconnectListenBrainz
                                             )
                                         }
 
@@ -1419,6 +1444,26 @@ fun ArtSongRootApp(
                 vm.onGoogleSessionCaptured(cookies)
             },
             onDismiss = { showGoogleSignIn = false }
+        )
+    }
+
+    if (showSpotifySignIn) {
+        SpotifySignInWebViewDialog(
+            onSpDcCaptured = { spDc ->
+                showSpotifySignIn = false
+                vm.saveSpotifySpDc(spDc)
+            },
+            onDismiss = { showSpotifySignIn = false }
+        )
+    }
+
+    if (showDiscordSignIn) {
+        DiscordSignInWebViewDialog(
+            onTokenCaptured = { token ->
+                showDiscordSignIn = false
+                vm.saveDiscordToken(token)
+            },
+            onDismiss = { showDiscordSignIn = false }
         )
     }
 

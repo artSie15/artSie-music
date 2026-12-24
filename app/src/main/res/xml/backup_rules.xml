@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="artsong_secure_music_sources.xml" />
     <exclude domain="sharedpref" path="artsong_secure_ytm_auth.xml" />
+    <exclude domain="sharedpref" path="artsong_secure_integrations.xml" />
 </full-backup-content>

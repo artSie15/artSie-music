@@ -7,11 +7,15 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.local.ArtSongDatabase
 import com.example.data.local.AuthCookieStore
+import com.example.data.local.IntegrationsStore
 import com.example.data.local.MusicSourceConfigStore
 import com.example.data.local.RecentPlaysStore
 import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.DiscordPresenceClient
 import com.example.data.remote.InnerTubeClient
+import com.example.data.remote.ListenBrainzClient
 import com.example.data.remote.OpenMusicRepository
+import com.example.data.remote.SpotifyIntegrationClient
 import com.example.data.repository.DownloadManager
 import com.example.data.repository.LocalBackupRepository
 import com.example.data.repository.LocalLibraryScanner
@@ -27,6 +31,8 @@ import com.example.playback.StreamCacheProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
@@ -40,6 +46,7 @@ class AppContainer(application: Application) {
     val prefsRepo = UserPreferencesRepository(application)
     val authCookieStore = AuthCookieStore(application)
     val musicSourceConfigStore = MusicSourceConfigStore(application)
+    val integrationsStore = IntegrationsStore(application)
     val recentPlaysStore = RecentPlaysStore(application)
 
     val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -276,6 +283,21 @@ class AppContainer(application: Application) {
         prefsRepo = prefsRepo,
         logger = logger
     )
+
+    val listenBrainzClient = ListenBrainzClient(
+        httpClient = sharedHttpClient,
+        logger = logger
+    )
+
+    val spotifyIntegrationClient = SpotifyIntegrationClient(
+        httpClient = sharedHttpClient,
+        logger = logger
+    )
+
+    val discordPresenceClient = DiscordPresenceClient(
+        httpClient = sharedHttpClient,
+        logger = logger
+    )
 }
 
 class ArtSongApplication : Application(), ImageLoaderFactory {
@@ -311,6 +333,96 @@ class ArtSongApplication : Application(), ImageLoaderFactory {
             }
             val tracks = container.database.trackDao().getAllTracksSnapshot()
             container.onlineArtworkResolver.scheduleBackfillForTracks(tracks)
+        }
+        startIntegrationObservers()
+    }
+
+    private fun startIntegrationObservers() {
+        // Discord Rich Presence observer
+        appScope.launch {
+            data class PresenceSnapshot(
+                val trackId: String?,
+                val isPlaying: Boolean,
+                val outputLabel: String,
+                val discordKey: Int
+            )
+            combine(
+                container.playbackManager.uiState,
+                container.audioPipeline.pipelineState,
+                container.integrationsStore.state
+            ) { pb, pipe, integ ->
+                Triple(pb, pipe, integ)
+            }.distinctUntilChanged { old, new ->
+                val (oldPb, oldPipe, oldInt) = old
+                val (newPb, newPipe, newInt) = new
+                val oldOut = if (oldPipe.usbDacConnected && !oldPipe.usbDacName.isNullOrBlank()) oldPipe.usbDacName else oldPipe.outputStage.detail
+                val newOut = if (newPipe.usbDacConnected && !newPipe.usbDacName.isNullOrBlank()) newPipe.usbDacName else newPipe.outputStage.detail
+                PresenceSnapshot(
+                    trackId = oldPb.currentTrack?.id,
+                    isPlaying = oldPb.isPlaying,
+                    outputLabel = oldOut.orEmpty(),
+                    discordKey = oldInt.hashCode()
+                ) == PresenceSnapshot(
+                    trackId = newPb.currentTrack?.id,
+                    isPlaying = newPb.isPlaying,
+                    outputLabel = newOut.orEmpty(),
+                    discordKey = newInt.hashCode()
+                )
+            }.collect { (pb, pipe, integ) ->
+                val outputLabel = when {
+                    pipe.usbDacConnected && !pipe.usbDacName.isNullOrBlank() -> pipe.usbDacName
+                    pipe.outputStage.detail.isNotBlank() -> pipe.outputStage.detail
+                    else -> null
+                }
+                val qualityLabel = pb.currentTrack?.formatBadge?.takeIf { it.isNotBlank() }
+                container.discordPresenceClient.updatePresence(
+                    token = container.integrationsStore.getDiscordToken(),
+                    state = integ,
+                    track = pb.currentTrack,
+                    isPlaying = pb.isPlaying,
+                    positionMs = container.playbackManager.positionMs.value,
+                    audioQualityLabel = qualityLabel,
+                    outputDeviceLabel = outputLabel
+                )
+            }
+        }
+
+        // ListenBrainz playing_now & single scrobble observer
+        appScope.launch {
+            var lastNowPlayingTrackId: String? = null
+            var lastScrobbledTrackId: String? = null
+            combine(
+                container.playbackManager.uiState,
+                container.playbackManager.positionMs,
+                container.integrationsStore.state
+            ) { pb, posMs, integ ->
+                Triple(pb, posMs, integ)
+            }.collect { (pb, posMs, integ) ->
+                if (!integ.isListenBrainzConnected || !integ.listenBrainzEnabled) {
+                    lastNowPlayingTrackId = null
+                    return@collect
+                }
+                val track = pb.currentTrack ?: return@collect
+                if (!pb.isPlaying) return@collect
+                val token = container.integrationsStore.getListenBrainzToken() ?: return@collect
+
+                if (track.id != lastNowPlayingTrackId) {
+                    lastNowPlayingTrackId = track.id
+                    lastScrobbledTrackId = null
+                    container.listenBrainzClient.submitNowPlaying(token, track)
+                }
+
+                val durationMs = if (track.durationMs > 0L) track.durationMs else pb.durationMs
+                val thresholdMs = when {
+                    durationMs <= 10_000L -> Long.MAX_VALUE
+                    durationMs < 60_000L -> durationMs / 2L
+                    else -> minOf(durationMs / 2L, 240_000L).coerceAtLeast(30_000L)
+                }
+                if (posMs >= thresholdMs && track.id != lastScrobbledTrackId) {
+                    lastScrobbledTrackId = track.id
+                    container.listenBrainzClient.submitListen(token, track)
+                }
+            }
         }
     }
 

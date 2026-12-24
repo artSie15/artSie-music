@@ -3,9 +3,11 @@
     <cloud-backup>
         <exclude domain="sharedpref" path="artsong_secure_music_sources.xml" />
         <exclude domain="sharedpref" path="artsong_secure_ytm_auth.xml" />
+        <exclude domain="sharedpref" path="artsong_secure_integrations.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="artsong_secure_music_sources.xml" />
         <exclude domain="sharedpref" path="artsong_secure_ytm_auth.xml" />
+        <exclude domain="sharedpref" path="artsong_secure_integrations.xml" />
     </device-transfer>
 </data-extraction-rules>

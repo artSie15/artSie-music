@@ -103,7 +103,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import com.example.R
+import com.example.data.local.DiscordArtworkSource
+import com.example.data.local.DiscordStatusType
 import com.example.data.local.GoogleAuthState
+import com.example.data.local.IntegrationsUiState
 import com.example.data.model.AddonServer
 import com.example.data.model.AudioCodec
 import com.example.data.model.DacProfile
@@ -116,6 +119,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
 import com.example.data.model.VinylFinish
+import com.example.data.remote.SpotifyPlaylistSummary
 import java.util.Locale
 import com.example.data.repository.DownloadTemplateEngine
 import com.example.ui.components.BuyMeACoffeeDialog
@@ -127,6 +131,14 @@ import com.example.ui.theme.LocalThemePalette
 import com.example.ui.theme.argbLongToOpaqueColor
 import com.example.ui.theme.colorToOpaqueArgbLong
 import com.example.ui.theme.themeGradientBorderStroke
+
+private enum class SettingsSubScreen {
+    MAIN,
+    ACCOUNT_INTEGRATIONS,
+    SPOTIFY,
+    SPOTIFY_SETUP,
+    DISCORD
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -156,8 +168,31 @@ fun SettingsScreen(
     onRefreshStorageStats: () -> Unit = {},
     onClearSongCache: () -> Unit = {},
     onClearImageCache: () -> Unit = {},
+    integrationsState: IntegrationsUiState = IntegrationsUiState(),
+    integrationBusy: Boolean = false,
+    spotifyPlaylists: List<SpotifyPlaylistSummary> = emptyList(),
+    onOpenSpotifyWebSignIn: () -> Unit = {},
+    onSaveSpotifySpDc: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onDisconnectSpotify: () -> Unit = {},
+    onToggleDisableSpotifyCanvas: (Boolean) -> Unit = {},
+    onTogglePrioritizeSpotifyCanvas: (Boolean) -> Unit = {},
+    onLoadSpotifyPlaylists: () -> Unit = {},
+    onImportSpotifyPlaylist: (SpotifyPlaylistSummary) -> Unit = {},
+    onOpenDiscordWebSignIn: () -> Unit = {},
+    onSaveDiscordToken: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onDisconnectDiscord: () -> Unit = {},
+    onDismissDiscordWarning: () -> Unit = {},
+    onUpdateDiscordPrefs: (
+        Boolean?, Boolean?, Boolean?, Boolean?,
+        DiscordArtworkSource?, Boolean?, DiscordStatusType?, String?,
+        String?, String?, String?, String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onToggleListenBrainz: (Boolean) -> Unit = {},
+    onSaveListenBrainzToken: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onDisconnectListenBrainz: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var settingsSubScreen by remember { mutableStateOf(SettingsSubScreen.MAIN) }
     var settingsQuery by remember { mutableStateOf("") }
     var serverName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("") }
@@ -173,6 +208,70 @@ fun SettingsScreen(
     var editingColorTarget by remember { mutableStateOf<Pair<CustomColorRole, Color>?>(null) }
     val activePalette = LocalThemePalette.current
 
+    when (settingsSubScreen) {
+        SettingsSubScreen.ACCOUNT_INTEGRATIONS -> {
+            AccountIntegrationsScreen(
+                authState = authState,
+                integrationsState = integrationsState,
+                isBusy = integrationBusy,
+                onBack = { settingsSubScreen = SettingsSubScreen.MAIN },
+                onGoogleAction = {
+                    if (authState.isSignedIn) onSignOutGoogle() else onSignInGoogle()
+                },
+                onOpenSpotify = { settingsSubScreen = SettingsSubScreen.SPOTIFY },
+                onOpenDiscord = { settingsSubScreen = SettingsSubScreen.DISCORD },
+                onToggleListenBrainz = onToggleListenBrainz,
+                onSaveListenBrainzToken = onSaveListenBrainzToken,
+                onDisconnectListenBrainz = onDisconnectListenBrainz,
+                modifier = modifier
+            )
+            return
+        }
+        SettingsSubScreen.SPOTIFY -> {
+            SpotifyIntegrationScreen(
+                integrationsState = integrationsState,
+                playlists = spotifyPlaylists,
+                isBusy = integrationBusy,
+                onBack = { settingsSubScreen = SettingsSubScreen.ACCOUNT_INTEGRATIONS },
+                onOpenWebSignIn = onOpenSpotifyWebSignIn,
+                onOpenSetup = { settingsSubScreen = SettingsSubScreen.SPOTIFY_SETUP },
+                onLoadPlaylists = onLoadSpotifyPlaylists,
+                onImportPlaylist = onImportSpotifyPlaylist,
+                onDisconnect = onDisconnectSpotify,
+                modifier = modifier
+            )
+            return
+        }
+        SettingsSubScreen.SPOTIFY_SETUP -> {
+            SpotifySetupScreen(
+                integrationsState = integrationsState,
+                isBusy = integrationBusy,
+                onBack = { settingsSubScreen = SettingsSubScreen.SPOTIFY },
+                onToggleDisableCanvas = onToggleDisableSpotifyCanvas,
+                onTogglePrioritizeCanvas = onTogglePrioritizeSpotifyCanvas,
+                onSaveSpDc = onSaveSpotifySpDc,
+                onClearSpDc = onDisconnectSpotify,
+                modifier = modifier
+            )
+            return
+        }
+        SettingsSubScreen.DISCORD -> {
+            DiscordIntegrationScreen(
+                integrationsState = integrationsState,
+                isBusy = integrationBusy,
+                onBack = { settingsSubScreen = SettingsSubScreen.ACCOUNT_INTEGRATIONS },
+                onOpenWebSignIn = onOpenDiscordWebSignIn,
+                onSaveToken = onSaveDiscordToken,
+                onDisconnect = onDisconnectDiscord,
+                onDismissWarning = onDismissDiscordWarning,
+                onUpdatePrefs = onUpdateDiscordPrefs,
+                modifier = modifier
+            )
+            return
+        }
+        SettingsSubScreen.MAIN -> Unit
+    }
+
     LaunchedEffect(Unit) {
         onRefreshStorageStats()
     }
@@ -183,7 +282,11 @@ fun SettingsScreen(
         return keywords.any { it.lowercase().contains(normalizedQuery) }
     }
 
-    val showAccountSection = matchesSetting("account", "google", "sign in", "sign out", "guest", "online music", "personalization")
+    val showAccountSection = matchesSetting(
+        "account", "integrations", "google", "spotify", "discord", "rich presence",
+        "listenbrainz", "scrobble", "scrobbling", "canvas", "sign in", "sign out",
+        "guest", "online music", "personalization"
+    )
     val showLocalMusicSection = matchesSetting(
         "local music", "library", "fast scroll", "alphabet", "scroll bar",
         "filter", "non-music", "call recordings", "whatsapp", "voice notes",
@@ -350,45 +453,74 @@ fun SettingsScreen(
             }
         }
 
-        // 0. Online Music Account & Personalization
+        // 0. Account & integrations
         if (showAccountSection) item(key = "settings_section_account") {
-            SettingsCard(title = "Online Music Account") {
-                if (authState.isSignedIn) {
-                    Text(
-                        text = "Signed in as ${authState.accountLabel ?: "Google Account"}",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Text(
-                        text = "Session cookies are encrypted on-device with Android Keystore. Home feed includes Listen again, mixes, and recently played.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onSignOutGoogle,
-                        modifier = Modifier.testTag("settings_signout_google_button")
+            val connectedServices = buildList {
+                if (authState.isSignedIn) add("Google")
+                if (integrationsState.isSpotifyConnected) add("Spotify")
+                if (integrationsState.isDiscordConnected) add("Discord")
+                if (integrationsState.isListenBrainzConnected) add("ListenBrainz")
+            }
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                border = themeGradientBorderStroke(),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { settingsSubScreen = SettingsSubScreen.ACCOUNT_INTEGRATIONS }
+                    .testTag("settings_open_integrations_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sign out")
+                        Icon(
+                            imageVector = Icons.Filled.AccountCircle,
+                            contentDescription = null,
+                            tint = if (connectedServices.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(28.dp)
+                        )
                     }
-                } else {
-                    Text(
-                        text = "Guest Mode (Optional Sign-In)",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Text(
-                        text = "Sign in with Google via in-app browser to unlock personalized Online Music shelves. artSie never sees or stores your password.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = onSignInGoogle,
-                        modifier = Modifier.testTag("settings_signin_google_button")
-                    ) {
-                        Icon(Icons.Filled.AccountCircle, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sign in with Google")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Account & integrations",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = if (connectedServices.isNotEmpty()) {
+                                "Connected: ${connectedServices.joinToString(", ")}"
+                            } else {
+                                "Google, Spotify, Discord & ListenBrainz"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = "Open account and integrations",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
