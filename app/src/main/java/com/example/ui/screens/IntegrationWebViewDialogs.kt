@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Message
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -14,6 +19,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,18 +35,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,27 +60,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 private const val SPOTIFY_LOGIN_URL =
-    "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
-private const val DISCORD_LOGIN_URL =
-    "https://discord.com/login?redirect_to=%2Fchannels%2F%40me"
+    "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+private const val DISCORD_LOGIN_URL = "https://discord.com/login"
 private const val SPOTIFY_DARK_HEX = "#121212"
 private const val DISCORD_DARK_HEX = "#313338"
+private const val LOAD_WATCHDOG_TIMEOUT_MS = 12_000L
+
 private val SpotifyDarkBg = Color(0xFF121212)
 private val SpotifyGreen = Color(0xFF1ED760)
 private val DiscordHeaderBg = Color(0xFF1E1F22)
 private val DiscordDarkBg = Color(0xFF313338)
 private val DiscordBlurple = Color(0xFF5865F2)
 private val WebViewWvRegex = Regex(""";\s*wv\b""")
+private val MultiSpaceRegex = Regex("""\s{2,}""")
 
 data class SpotifyWebSession(
     val spDc: String,
@@ -76,66 +95,65 @@ data class SpotifyWebSession(
     val expiresAtMs: Long = 0L
 )
 
+private fun hostMatches(lowerHost: String, domain: String): Boolean {
+    return lowerHost == domain || lowerHost.endsWith(".$domain")
+}
+
 private fun isAllowedSpotifyAuthHost(host: String?): Boolean {
-    if (host.isNullOrBlank()) return false
-    val lower = host.lowercase()
-    return lower == "spotify.com" ||
-        lower.endsWith(".spotify.com") ||
-        lower.endsWith(".scdn.co") ||
-        lower.endsWith(".spotifycdn.com") ||
-        lower == "google.com" ||
-        lower.endsWith(".google.com") ||
-        lower.endsWith(".gstatic.com") ||
-        lower.endsWith(".googleusercontent.com") ||
-        lower == "facebook.com" ||
-        lower.endsWith(".facebook.com") ||
-        lower.endsWith(".fbcdn.net") ||
-        lower == "apple.com" ||
-        lower.endsWith(".apple.com") ||
-        lower == "recaptcha.net" ||
-        lower.endsWith(".recaptcha.net") ||
-        lower == "hcaptcha.com" ||
-        lower.endsWith(".hcaptcha.com") ||
-        lower == "challenges.cloudflare.com"
+    val lower = host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+    return hostMatches(lower, "spotify.com") ||
+        hostMatches(lower, "scdn.co") ||
+        hostMatches(lower, "spotifycdn.com") ||
+        hostMatches(lower, "spotify.link") ||
+        hostMatches(lower, "spotify.app.link") ||
+        hostMatches(lower, "google.com") ||
+        hostMatches(lower, "gstatic.com") ||
+        hostMatches(lower, "googleusercontent.com") ||
+        hostMatches(lower, "youtube.com") ||
+        hostMatches(lower, "facebook.com") ||
+        hostMatches(lower, "fbcdn.net") ||
+        hostMatches(lower, "apple.com") ||
+        hostMatches(lower, "recaptcha.net") ||
+        hostMatches(lower, "hcaptcha.com") ||
+        hostMatches(lower, "cloudflare.com") ||
+        hostMatches(lower, "cookielaw.org") ||
+        hostMatches(lower, "onetrust.com")
 }
 
 private fun isAllowedDiscordAuthHost(host: String?): Boolean {
-    if (host.isNullOrBlank()) return false
-    val lower = host.lowercase()
-    return lower == "discord.com" ||
-        lower.endsWith(".discord.com") ||
-        lower == "discord.gg" ||
-        lower.endsWith(".discord.gg") ||
-        lower == "discordapp.com" ||
-        lower.endsWith(".discordapp.com") ||
-        lower == "discordapp.net" ||
-        lower.endsWith(".discordapp.net") ||
-        lower == "hcaptcha.com" ||
-        lower.endsWith(".hcaptcha.com") ||
-        lower == "cloudflare.com" ||
-        lower.endsWith(".cloudflare.com") ||
-        lower == "recaptcha.net" ||
-        lower.endsWith(".recaptcha.net") ||
-        lower == "google.com" ||
-        lower.endsWith(".google.com") ||
-        lower.endsWith(".gstatic.com")
+    val lower = host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+    return hostMatches(lower, "discord.com") ||
+        hostMatches(lower, "discord.gg") ||
+        hostMatches(lower, "discordapp.com") ||
+        hostMatches(lower, "discordapp.net") ||
+        hostMatches(lower, "discordstatus.com") ||
+        hostMatches(lower, "hcaptcha.com") ||
+        hostMatches(lower, "cloudflare.com") ||
+        hostMatches(lower, "recaptcha.net") ||
+        hostMatches(lower, "google.com") ||
+        hostMatches(lower, "gstatic.com") ||
+        hostMatches(lower, "googleusercontent.com") ||
+        hostMatches(lower, "youtube.com") ||
+        hostMatches(lower, "apple.com")
 }
 
 private fun extractSpotifySpDcCookie(): String? {
-    val cm = CookieManager.getInstance()
-    cm.flush()
-    val cookies = listOfNotNull(
-        cm.getCookie("https://open.spotify.com"),
-        cm.getCookie("https://accounts.spotify.com"),
-        cm.getCookie("https://spotify.com"),
-        cm.getCookie("https://www.spotify.com")
-    ).joinToString("; ")
-    return cookies.split(";")
-        .map { it.trim() }
-        .firstOrNull { it.startsWith("sp_dc=") }
-        ?.substringAfter('=')
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
+    return runCatching {
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val cookies = listOfNotNull(
+            cm.getCookie("https://open.spotify.com"),
+            cm.getCookie("https://accounts.spotify.com"),
+            cm.getCookie("https://spotify.com"),
+            cm.getCookie("https://www.spotify.com")
+        ).joinToString("; ")
+        cookies.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("sp_dc=") }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 }
 
 private fun decodeJsStringResult(raw: String?): String? {
@@ -154,6 +172,7 @@ private fun buildCleanBrowserUserAgent(defaultUa: String): String {
     return defaultUa
         .replace(WebViewWvRegex, "")
         .replace("Version/4.0 ", "")
+        .replace(MultiSpaceRegex, " ")
         .trim()
 }
 
@@ -169,25 +188,580 @@ private fun parseSpotifyAccessTokenPayload(rawJsonResult: String?): Pair<String,
     }.getOrNull()
 }
 
+private fun openUrlInExternalBrowser(context: Context, url: String): Boolean {
+    return runCatching {
+        val uri = Uri.parse(url)
+        if (uri.scheme?.lowercase() != "https") return false
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+@Composable
+private fun AuthWebViewDialogFrame(
+    providerName: String,
+    title: String,
+    loginUrl: String,
+    headerColor: Color,
+    backgroundColor: Color,
+    backgroundHex: String,
+    accentColor: Color,
+    accentContentColor: Color,
+    dialogTestTag: String,
+    testTagPrefix: String,
+    isAllowedHost: (String?) -> Boolean,
+    initialStatusText: String? = null,
+    statusText: String?,
+    onStatusTextChange: (String?) -> Unit,
+    onWebViewReady: (WebView?) -> Unit,
+    onUrlEvent: (view: WebView?, url: String?, allowFallbackFinish: Boolean) -> Unit,
+    onVerifyClick: (WebView?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var isPageLoading by remember { mutableStateOf(true) }
+    var hasCommittedFrame by remember { mutableStateOf(false) }
+    var loadAttemptKey by remember { mutableIntStateOf(0) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    var webViewCreateFailed by remember { mutableStateOf(false) }
+
+    val noBrowserMsg = stringResource(R.string.auth_no_browser_error)
+    val webViewUnavailableMsg = stringResource(R.string.auth_webview_unavailable)
+    val loadingTimeoutHint = stringResource(R.string.auth_loading_hint)
+    val rendererStoppedMsg = stringResource(R.string.auth_renderer_stopped)
+    val sslErrorMsg = stringResource(R.string.auth_ssl_error, providerName)
+
+    fun launchBrowser() {
+        val current = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: loginUrl
+        if (!openUrlInExternalBrowser(context, current)) {
+            onStatusTextChange(noBrowserMsg)
+        }
+    }
+
+    fun reloadLogin() {
+        errorMessage = null
+        onStatusTextChange(initialStatusText)
+        hasCommittedFrame = false
+        loadProgress = 0
+        isPageLoading = true
+        loadAttemptKey++
+        val wv = activeWebView
+        if (wv != null) {
+            val current = wv.url
+            if (!current.isNullOrBlank() && current.startsWith("https://")) {
+                wv.reload()
+            } else {
+                wv.loadUrl(loginUrl)
+            }
+        } else {
+            webViewCreateFailed = false
+            loadAttemptKey++
+        }
+    }
+
+    LaunchedEffect(loadAttemptKey, isPageLoading, hasCommittedFrame, errorMessage) {
+        if (isPageLoading && !hasCommittedFrame && errorMessage == null) {
+            delay(LOAD_WATCHDOG_TIMEOUT_MS)
+            if (isPageLoading && !hasCommittedFrame && errorMessage == null) {
+                onStatusTextChange(loadingTimeoutHint)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching {
+                activeWebView?.stopLoading()
+                activeWebView?.onPause()
+                activeWebView?.destroy()
+            }
+            activeWebView = null
+            onWebViewReady(null)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BackHandler {
+            val wv = activeWebView
+            if (wv != null && wv.canGoBack()) {
+                wv.goBack()
+            } else {
+                onDismiss()
+            }
+        }
+
+        Surface(
+            color = backgroundColor,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(dialogTestTag)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerColor)
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("${testTagPrefix}_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.auth_cd_close, providerName),
+                            tint = Color.White
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    )
+                    IconButton(
+                        onClick = { launchBrowser() },
+                        modifier = Modifier.testTag("${testTagPrefix}_open_browser_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = stringResource(R.string.auth_cd_open_browser),
+                            tint = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
+                    IconButton(
+                        onClick = { reloadLogin() },
+                        modifier = Modifier.testTag("${testTagPrefix}_reload_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = stringResource(R.string.auth_cd_reload),
+                            tint = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
+                    TextButton(
+                        onClick = { onVerifyClick(activeWebView) },
+                        modifier = Modifier.testTag("${testTagPrefix}_verify_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auth_verify_action),
+                            color = accentColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (isPageLoading && loadProgress in 1..99 && errorMessage == null) {
+                    LinearProgressIndicator(
+                        progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
+                        color = accentColor,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (!statusText.isNullOrBlank()) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.84f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.32f))
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(backgroundColor)
+                ) {
+                    if (!webViewCreateFailed) {
+                        AndroidView(
+                            factory = { ctx ->
+                                runCatching {
+                                    createConfiguredAuthWebView(
+                                        ctx = ctx,
+                                        providerName = providerName,
+                                        loginUrl = loginUrl,
+                                        backgroundHex = backgroundHex,
+                                        isAllowedHost = isAllowedHost,
+                                        rendererStoppedMsg = rendererStoppedMsg,
+                                        sslErrorMsg = sslErrorMsg,
+                                        onProgress = { progress ->
+                                            loadProgress = progress
+                                            if (progress >= 80) {
+                                                isPageLoading = false
+                                            }
+                                        },
+                                        onPageStarted = {
+                                            isPageLoading = true
+                                            errorMessage = null
+                                        },
+                                        onPageCommitVisible = { view, url ->
+                                            hasCommittedFrame = true
+                                            isPageLoading = false
+                                            onUrlEvent(view, url, false)
+                                        },
+                                        onVisitedHistory = { view, url ->
+                                            onUrlEvent(view, url, false)
+                                        },
+                                        onPageFinished = { view, url ->
+                                            hasCommittedFrame = true
+                                            isPageLoading = false
+                                            onUrlEvent(view, url, true)
+                                        },
+                                        onBlockedHost = { host ->
+                                            onStatusTextChange(
+                                                context.getString(R.string.auth_redirect_blocked, host)
+                                            )
+                                        },
+                                        onMainFrameError = { desc ->
+                                            isPageLoading = false
+                                            errorMessage = context.getString(
+                                                R.string.auth_load_error,
+                                                providerName,
+                                                desc
+                                            )
+                                        },
+                                        onHttpError = { code ->
+                                            onStatusTextChange(
+                                                context.getString(R.string.auth_http_error, providerName, code)
+                                            )
+                                        },
+                                        onSslFailure = { msg ->
+                                            isPageLoading = false
+                                            errorMessage = msg
+                                        },
+                                        onRendererGone = { msg ->
+                                            isPageLoading = false
+                                            errorMessage = msg
+                                            activeWebView = null
+                                            onWebViewReady(null)
+                                        }
+                                    ).also { created ->
+                                        activeWebView = created
+                                        onWebViewReady(created)
+                                    }
+                                }.getOrElse {
+                                    webViewCreateFailed = true
+                                    isPageLoading = false
+                                    errorMessage = webViewUnavailableMsg
+                                    View(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        setBackgroundColor(android.graphics.Color.parseColor(backgroundHex))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    if (isPageLoading && !hasCommittedFrame && errorMessage == null) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(38.dp)
+                        )
+                    }
+
+                    errorMessage?.let { msg ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(backgroundColor.copy(alpha = 0.97f))
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = {
+                                    errorMessage = null
+                                    onStatusTextChange(initialStatusText)
+                                    hasCommittedFrame = false
+                                    loadProgress = 0
+                                    isPageLoading = true
+                                    activeWebView?.loadUrl(loginUrl) ?: run {
+                                        webViewCreateFailed = false
+                                    }
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accentColor,
+                                    contentColor = accentContentColor
+                                ),
+                                modifier = Modifier.testTag("${testTagPrefix}_retry_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.auth_retry_action),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrowser() },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("${testTagPrefix}_open_browser_error_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.auth_open_in_browser),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
+private fun createConfiguredAuthWebView(
+    ctx: Context,
+    providerName: String,
+    loginUrl: String,
+    backgroundHex: String,
+    isAllowedHost: (String?) -> Boolean,
+    rendererStoppedMsg: String,
+    sslErrorMsg: String,
+    onProgress: (Int) -> Unit,
+    onPageStarted: () -> Unit,
+    onPageCommitVisible: (WebView?, String?) -> Unit,
+    onVisitedHistory: (WebView?, String?) -> Unit,
+    onPageFinished: (WebView?, String?) -> Unit,
+    onBlockedHost: (String) -> Unit,
+    onMainFrameError: (String) -> Unit,
+    onHttpError: (Int) -> Unit,
+    onSslFailure: (String) -> Unit,
+    onRendererGone: (String) -> Unit
+): WebView {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+    runCatching { cm?.setAcceptCookie(true) }
+    return WebView(ctx).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        setBackgroundColor(android.graphics.Color.parseColor(backgroundHex))
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        runCatching { cm?.setAcceptThirdPartyCookies(this, true) }
+        isFocusable = true
+        isFocusableInTouchMode = true
+        settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            loadsImagesAutomatically = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = buildCleanBrowserUserAgent(userAgentString)
+        }
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                onProgress(newProgress)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val parent = view ?: return false
+                val hitUrl = parent.hitTestResult?.extra
+                if (!hitUrl.isNullOrBlank() && hitUrl.startsWith("https://")) {
+                    val host = runCatching { Uri.parse(hitUrl).host }.getOrNull()
+                    if (isAllowedHost(host)) {
+                        parent.loadUrl(hitUrl)
+                    } else if (!host.isNullOrBlank()) {
+                        onBlockedHost(host)
+                    }
+                    return false
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val popupHelper = WebView(parent.context).apply {
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            popupView: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val uri = request?.url
+                            val url = uri?.toString()
+                            if (uri != null && uri.scheme?.lowercase() == "https" && !url.isNullOrBlank()) {
+                                if (isAllowedHost(uri.host)) {
+                                    parent.loadUrl(url)
+                                } else {
+                                    uri.host?.takeIf { it.isNotBlank() }?.let(onBlockedHost)
+                                }
+                            }
+                            runCatching { popupView?.destroy() }
+                            return true
+                        }
+
+                        override fun onPageStarted(
+                            popupView: WebView?,
+                            url: String?,
+                            favicon: Bitmap?
+                        ) {
+                            if (!url.isNullOrBlank() && url.startsWith("https://")) {
+                                val host = runCatching { Uri.parse(url).host }.getOrNull()
+                                if (isAllowedHost(host)) {
+                                    parent.loadUrl(url)
+                                } else if (!host.isNullOrBlank()) {
+                                    onBlockedHost(host)
+                                }
+                            }
+                            runCatching { popupView?.destroy() }
+                        }
+                    }
+                }
+                transport.webView = popupHelper
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                if (scheme != "https") {
+                    // Ignore app deep links (spotify://, discord://, intent://) so login stays in WebView.
+                    return true
+                }
+                val host = uri.host
+                if (!isAllowedHost(host)) {
+                    host?.takeIf { it.isNotBlank() }?.let(onBlockedHost)
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                onPageStarted()
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                onPageCommitVisible(view, url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                onVisitedHistory(view, url)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                onPageFinished(view, url)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                        ?: "$providerName network error"
+                    onMainFrameError(desc)
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                val code = errorResponse?.statusCode ?: 0
+                if (request?.isForMainFrame == true && code >= 400) {
+                    onHttpError(code)
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                onSslFailure(sslErrorMsg)
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching { view?.destroy() }
+                onRendererGone(rendererStoppedMsg)
+                return true
+            }
+        }
+        onResume()
+        resumeTimers()
+        loadUrl(loginUrl)
+    }
+}
+
 @Composable
 fun SpotifySignInWebViewDialog(
     onSessionCaptured: (SpotifyWebSession) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var isPageLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var capturedOnce by remember { mutableStateOf(false) }
     var isExtracting by remember { mutableStateOf(false) }
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+
+    val verifyHint = stringResource(R.string.auth_spotify_verify_hint)
+    val finishingHint = stringResource(R.string.auth_spotify_finishing_hint)
 
     fun finishWithSession(view: WebView?, spDc: String, tokenPair: Pair<String, Long>?) {
         if (capturedOnce) return
         capturedOnce = true
         isExtracting = false
-        CookieManager.getInstance().flush()
+        runCatching { CookieManager.getInstance().flush() }
         runCatching {
             view?.clearFormData()
             view?.clearHistory()
@@ -211,7 +785,7 @@ fun SpotifySignInWebViewDialog(
         val spDc = extractSpotifySpDcCookie()
         if (spDc.isNullOrBlank()) {
             if (forceManual) {
-                statusText = "Sign in to Spotify first, then tap Verify."
+                statusText = verifyHint
             }
             return
         }
@@ -252,7 +826,7 @@ fun SpotifySignInWebViewDialog(
                 finishWithSession(view, spDc, tokenPair)
             } else if (allowFallbackFinish && host.contains("accounts.spotify.com") && path.contains("/status")) {
                 isExtracting = false
-                statusText = "Finishing Spotify sign-in…"
+                statusText = finishingHint
                 view.loadUrl("https://open.spotify.com/")
             } else {
                 isExtracting = false
@@ -260,298 +834,49 @@ fun SpotifySignInWebViewDialog(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            CookieManager.getInstance().flush()
-            runCatching {
-                activeWebView?.stopLoading()
-                activeWebView?.destroy()
-            }
-            activeWebView = null
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(SpotifyDarkBg)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .testTag("spotify_signin_dialog")
-        ) {
-            // Clean minimal header matching Spotify dark sign-in
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("spotify_webview_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close Spotify sign in",
-                        tint = Color.White
-                    )
-                }
-                Text(
-                    text = "Sign in with Spotify",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
-                )
-                IconButton(
-                    onClick = {
-                        errorMessage = null
-                        statusText = null
-                        isPageLoading = true
-                        activeWebView?.reload() ?: Unit
-                    },
-                    modifier = Modifier.testTag("spotify_webview_reload_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Reload page",
-                        tint = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        tryCaptureSession(activeWebView, activeWebView?.url, forceManual = true)
-                    },
-                    modifier = Modifier.testTag("spotify_webview_verify_button")
-                ) {
-                    Text(
-                        text = "Verify",
-                        color = SpotifyGreen,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            if (isPageLoading && loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
-                    color = SpotifyGreen,
-                    trackColor = Color.White.copy(alpha = 0.12f),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (!statusText.isNullOrBlank()) {
-                Text(
-                    text = statusText.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1F1F1F))
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(SpotifyDarkBg)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        WebView(ctx).apply {
-                            activeWebView = this
-                            setBackgroundColor(android.graphics.Color.parseColor(SPOTIFY_DARK_HEX))
-                            cm.setAcceptThirdPartyCookies(this, true)
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                @Suppress("DEPRECATION")
-                                databaseEnabled = true
-                                javaScriptCanOpenWindowsAutomatically = true
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                setSupportMultipleWindows(false)
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                cacheMode = WebSettings.LOAD_DEFAULT
-                                userAgentString = buildCleanBrowserUserAgent(userAgentString)
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                    if (newProgress >= 75) {
-                                        isPageLoading = false
-                                    }
-                                }
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val uri = request?.url ?: return true
-                                    val scheme = uri.scheme?.lowercase().orEmpty()
-                                    if (scheme != "https") {
-                                        // Ignore app deep links like spotify:// or intent:// without blanking WebView
-                                        return true
-                                    }
-                                    if (!isAllowedSpotifyAuthHost(uri.host)) {
-                                        return true
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageStarted(
-                                    view: WebView?,
-                                    url: String?,
-                                    favicon: Bitmap?
-                                ) {
-                                    isPageLoading = true
-                                    errorMessage = null
-                                }
-
-                                override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                    isPageLoading = false
-                                    tryCaptureSession(view, url, forceManual = false, allowFallbackFinish = false)
-                                }
-
-                                override fun doUpdateVisitedHistory(
-                                    view: WebView?,
-                                    url: String?,
-                                    isReload: Boolean
-                                ) {
-                                    tryCaptureSession(view, url, forceManual = false, allowFallbackFinish = false)
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isPageLoading = false
-                                    tryCaptureSession(view, url, forceManual = false, allowFallbackFinish = true)
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        isPageLoading = false
-                                        errorMessage = "Couldn't load Spotify sign-in (${error?.description ?: "network error"})."
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
-                                        isPageLoading = false
-                                        statusText = "Spotify returned HTTP ${errorResponse?.statusCode}. Tap Retry or use sp_dc token."
-                                    }
-                                }
-
-                                override fun onReceivedSslError(
-                                    view: WebView?,
-                                    handler: SslErrorHandler?,
-                                    error: SslError?
-                                ) {
-                                    handler?.cancel()
-                                    isPageLoading = false
-                                    errorMessage = "Secure connection to Spotify failed. Check your network and date/time settings."
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    isPageLoading = false
-                                    errorMessage = "Browser renderer stopped. Close and reopen Sign in with Spotify."
-                                    runCatching { view?.destroy() }
-                                    activeWebView = null
-                                    return true
-                                }
-                            }
-                            loadUrl(SPOTIFY_LOGIN_URL)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                errorMessage?.let { msg ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(SpotifyDarkBg.copy(alpha = 0.96f))
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = {
-                                errorMessage = null
-                                statusText = null
-                                isPageLoading = true
-                                activeWebView?.loadUrl(SPOTIFY_LOGIN_URL)
-                            },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SpotifyGreen,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier.testTag("spotify_webview_retry_button")
-                        ) {
-                            Text("Retry", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        }
-    }
+    AuthWebViewDialogFrame(
+        providerName = "Spotify",
+        title = stringResource(R.string.auth_spotify_title),
+        loginUrl = SPOTIFY_LOGIN_URL,
+        headerColor = Color.Black,
+        backgroundColor = SpotifyDarkBg,
+        backgroundHex = SPOTIFY_DARK_HEX,
+        accentColor = SpotifyGreen,
+        accentContentColor = Color.Black,
+        dialogTestTag = "spotify_signin_dialog",
+        testTagPrefix = "spotify_webview",
+        isAllowedHost = ::isAllowedSpotifyAuthHost,
+        statusText = statusText,
+        onStatusTextChange = { statusText = it },
+        onWebViewReady = {},
+        onUrlEvent = { view, url, allowFallbackFinish ->
+            tryCaptureSession(view, url, forceManual = false, allowFallbackFinish = allowFallbackFinish)
+        },
+        onVerifyClick = { view ->
+            tryCaptureSession(view, view?.url, forceManual = true)
+        },
+        onDismiss = onDismiss
+    )
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun DiscordSignInWebViewDialog(
     onTokenCaptured: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var isPageLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var statusText by remember { mutableStateOf("Signing in opens Discord's login page. Nothing is typed into artSie.") }
+    val defaultStatus = stringResource(R.string.auth_discord_default_status)
+    val verifyHint = stringResource(R.string.auth_discord_verify_hint)
+
+    var statusText by remember(defaultStatus) { mutableStateOf<String?>(defaultStatus) }
     var capturedOnce by remember { mutableStateOf(false) }
     var isCheckingToken by remember { mutableStateOf(false) }
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    var trackedWebView by remember { mutableStateOf<WebView?>(null) }
 
     fun finishWithToken(view: WebView?, token: String) {
         if (capturedOnce) return
         capturedOnce = true
         isCheckingToken = false
-        CookieManager.getInstance().flush()
+        runCatching { CookieManager.getInstance().flush() }
         runCatching {
             view?.clearFormData()
             view?.clearHistory()
@@ -562,7 +887,7 @@ fun DiscordSignInWebViewDialog(
     fun tryExtractToken(view: WebView?, showHintOnMiss: Boolean = false) {
         if (capturedOnce || isCheckingToken || view == null) return
         isCheckingToken = true
-        // Use separate try/catch blocks because Discord deletes window.localStorage on top-level window.
+        // Separate try/catch blocks because Discord removes window.localStorage on the top-level window.
         val script = """
             (function() {
                 function pickFromStorage(s) {
@@ -608,16 +933,16 @@ fun DiscordSignInWebViewDialog(
             if (!token.isNullOrBlank()) {
                 finishWithToken(view, token)
             } else if (showHintOnMiss) {
-                statusText = "Finish signing into Discord until your account loads, then tap Verify."
+                statusText = verifyHint
             }
         }
     }
 
-    // Periodically check for SPA login completion without requiring manual Verify.
-    androidx.compose.runtime.LaunchedEffect(capturedOnce, activeWebView) {
+    // Periodically detect SPA login completion without requiring manual Verify.
+    LaunchedEffect(capturedOnce, trackedWebView) {
         while (!capturedOnce) {
-            kotlinx.coroutines.delay(1500L)
-            val wv = activeWebView ?: continue
+            delay(1500L)
+            val wv = trackedWebView ?: continue
             val currentUrl = wv.url.orEmpty()
             val path = runCatching { Uri.parse(currentUrl).path.orEmpty().lowercase() }.getOrDefault("")
             if (path.startsWith("/channels") || path.startsWith("/app")) {
@@ -626,280 +951,33 @@ fun DiscordSignInWebViewDialog(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            CookieManager.getInstance().flush()
-            runCatching {
-                activeWebView?.stopLoading()
-                activeWebView?.destroy()
-            }
-            activeWebView = null
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(DiscordDarkBg)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .testTag("discord_signin_dialog")
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(DiscordHeaderBg)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("discord_webview_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close Discord sign in",
-                        tint = Color.White
-                    )
-                }
-                Text(
-                    text = "Sign in with Discord",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
-                )
-                IconButton(
-                    onClick = {
-                        errorMessage = null
-                        statusText = "Signing in opens Discord's login page. Nothing is typed into artSie."
-                        isPageLoading = true
-                        activeWebView?.reload() ?: Unit
-                    },
-                    modifier = Modifier.testTag("discord_webview_reload_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Reload page",
-                        tint = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-                TextButton(
-                    onClick = { tryExtractToken(activeWebView, showHintOnMiss = true) },
-                    modifier = Modifier.testTag("discord_webview_verify_button")
-                ) {
-                    Text(
-                        text = "Verify",
-                        color = DiscordBlurple,
-                        fontWeight = FontWeight.SemiBold
-                    )
+    AuthWebViewDialogFrame(
+        providerName = "Discord",
+        title = stringResource(R.string.auth_discord_title),
+        loginUrl = DISCORD_LOGIN_URL,
+        headerColor = DiscordHeaderBg,
+        backgroundColor = DiscordDarkBg,
+        backgroundHex = DISCORD_DARK_HEX,
+        accentColor = DiscordBlurple,
+        accentContentColor = Color.White,
+        dialogTestTag = "discord_signin_dialog",
+        testTagPrefix = "discord_webview",
+        isAllowedHost = ::isAllowedDiscordAuthHost,
+        initialStatusText = defaultStatus,
+        statusText = statusText,
+        onStatusTextChange = { statusText = it },
+        onWebViewReady = { trackedWebView = it },
+        onUrlEvent = { view, url, _ ->
+            if (!capturedOnce) {
+                val path = url?.let { runCatching { Uri.parse(it).path?.lowercase() }.getOrNull() }.orEmpty()
+                if (path.startsWith("/channels") || path.startsWith("/app")) {
+                    tryExtractToken(view, showHintOnMiss = false)
                 }
             }
-
-            if (isPageLoading && loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
-                    color = DiscordBlurple,
-                    trackColor = Color.White.copy(alpha = 0.12f),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.78f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF2B2D31))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(DiscordDarkBg)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        WebView(ctx).apply {
-                            activeWebView = this
-                            setBackgroundColor(android.graphics.Color.parseColor(DISCORD_DARK_HEX))
-                            cm.setAcceptThirdPartyCookies(this, true)
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                @Suppress("DEPRECATION")
-                                databaseEnabled = true
-                                javaScriptCanOpenWindowsAutomatically = true
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                setSupportMultipleWindows(false)
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                loadsImagesAutomatically = true
-                                cacheMode = WebSettings.LOAD_DEFAULT
-                                userAgentString = buildCleanBrowserUserAgent(userAgentString)
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                    if (newProgress >= 75) {
-                                        isPageLoading = false
-                                    }
-                                }
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val uri = request?.url ?: return true
-                                    val scheme = uri.scheme?.lowercase().orEmpty()
-                                    if (scheme != "https") {
-                                        // Ignore discord:// or intent:// handoff links so login stays inside WebView.
-                                        return true
-                                    }
-                                    if (!isAllowedDiscordAuthHost(uri.host)) {
-                                        return true
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageStarted(
-                                    view: WebView?,
-                                    url: String?,
-                                    favicon: Bitmap?
-                                ) {
-                                    isPageLoading = true
-                                    errorMessage = null
-                                }
-
-                                override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                    isPageLoading = false
-                                    val path = url?.let { runCatching { Uri.parse(it).path?.lowercase() }.getOrNull() }.orEmpty()
-                                    if (path.startsWith("/channels") || path.startsWith("/app")) {
-                                        tryExtractToken(view, showHintOnMiss = false)
-                                    }
-                                }
-
-                                override fun doUpdateVisitedHistory(
-                                    view: WebView?,
-                                    url: String?,
-                                    isReload: Boolean
-                                ) {
-                                    val path = url?.let { runCatching { Uri.parse(it).path?.lowercase() }.getOrNull() }.orEmpty()
-                                    if (path.startsWith("/channels") || path.startsWith("/app")) {
-                                        tryExtractToken(view, showHintOnMiss = false)
-                                    }
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isPageLoading = false
-                                    if (capturedOnce) return
-                                    val path = url?.let { runCatching { Uri.parse(it).path?.lowercase() }.getOrNull() }.orEmpty()
-                                    if (path.startsWith("/channels") || path.startsWith("/app")) {
-                                        tryExtractToken(view, showHintOnMiss = false)
-                                    }
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        isPageLoading = false
-                                        errorMessage = "Couldn't load Discord login (${error?.description ?: "network error"})."
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
-                                        isPageLoading = false
-                                        statusText = "Discord returned HTTP ${errorResponse?.statusCode}. Tap Reload or use 'Enter a token instead'."
-                                    }
-                                }
-
-                                override fun onReceivedSslError(
-                                    view: WebView?,
-                                    handler: SslErrorHandler?,
-                                    error: SslError?
-                                ) {
-                                    handler?.cancel()
-                                    isPageLoading = false
-                                    errorMessage = "Secure connection to Discord failed. Check your network and date/time settings."
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    isPageLoading = false
-                                    errorMessage = "Browser renderer stopped. Close and reopen to retry."
-                                    runCatching { view?.destroy() }
-                                    activeWebView = null
-                                    return true
-                                }
-                            }
-                            loadUrl(DISCORD_LOGIN_URL)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                errorMessage?.let { msg ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(DiscordDarkBg.copy(alpha = 0.96f))
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = {
-                                errorMessage = null
-                                isPageLoading = true
-                                activeWebView?.loadUrl(DISCORD_LOGIN_URL)
-                            },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DiscordBlurple,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.testTag("discord_webview_retry_button")
-                        ) {
-                            Text("Retry", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        }
-    }
+        },
+        onVerifyClick = { view ->
+            tryExtractToken(view, showHintOnMiss = true)
+        },
+        onDismiss = onDismiss
+    )
 }

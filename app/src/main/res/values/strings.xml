@@ -204,4 +204,24 @@
     <string name="settings_np_controls_section_title">Controls</string>
     <string name="settings_np_volume_slider_title">Show Volume Slider</string>
     <string name="settings_np_volume_slider_subtitle">Show the volume slider in Now Playing across Default, Vinyl &amp; Poster</string>
+    <string name="auth_spotify_title">Sign in with Spotify</string>
+    <string name="auth_discord_title">Sign in with Discord</string>
+    <string name="auth_verify_action">Verify</string>
+    <string name="auth_retry_action">Retry</string>
+    <string name="auth_open_in_browser">Open in browser</string>
+    <string name="auth_cd_close">Close %1$s sign in</string>
+    <string name="auth_cd_reload">Reload page</string>
+    <string name="auth_cd_open_browser">Open login page in browser</string>
+    <string name="auth_loading_hint">Taking longer than usual. Check your connection, tap Reload, or open in browser.</string>
+    <string name="auth_redirect_blocked">External redirect blocked (%1$s). Tap Open in browser if needed.</string>
+    <string name="auth_no_browser_error">No browser app found to open this login page.</string>
+    <string name="auth_webview_unavailable">System WebView is unavailable on this device. Open the login page in your browser or enter a token manually.</string>
+    <string name="auth_http_error">%1$s returned HTTP %2$d. If the page stays blank, tap Reload or Open in browser.</string>
+    <string name="auth_ssl_error">Secure connection to %1$s failed. Check your network and date/time settings.</string>
+    <string name="auth_renderer_stopped">Browser renderer stopped. Tap Retry or Open in browser.</string>
+    <string name="auth_load_error">Couldn\'t load %1$s sign-in (%2$s).</string>
+    <string name="auth_discord_default_status">Signing in opens Discord\'s login page. Nothing is typed into artSie.</string>
+    <string name="auth_discord_verify_hint">Finish signing into Discord until your account loads, then tap Verify.</string>
+    <string name="auth_spotify_verify_hint">Sign in to Spotify first, then tap Verify.</string>
+    <string name="auth_spotify_finishing_hint">Finishing Spotify sign-in…</string>
 </resources>
