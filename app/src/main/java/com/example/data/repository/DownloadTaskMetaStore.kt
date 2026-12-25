@@ -3,6 +3,9 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.model.DownloadRequestOptions
 import com.example.data.model.Track
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -31,9 +34,15 @@ class DownloadTaskMetaStore(context: Context) {
     }
     private val lock = Any()
     private val cache = ConcurrentHashMap<String, DownloadTaskMeta>()
+    private val _metasFlow = MutableStateFlow<Map<String, DownloadTaskMeta>>(emptyMap())
+    val metasFlow: StateFlow<Map<String, DownloadTaskMeta>> = _metasFlow.asStateFlow()
 
     init {
         loadFromDisk()
+    }
+
+    private fun publishSnapshot() {
+        _metasFlow.value = cache.toMap()
     }
 
     private fun loadFromDisk() {
@@ -43,6 +52,7 @@ class DownloadTaskMetaStore(context: Context) {
             if (raw.isBlank()) return
             val list = json.decodeFromString<List<DownloadTaskMeta>>(raw)
             list.forEach { cache[it.taskId] = it }
+            publishSnapshot()
         }
     }
 
@@ -66,18 +76,23 @@ class DownloadTaskMetaStore(context: Context) {
 
     fun put(meta: DownloadTaskMeta) {
         cache[meta.taskId] = meta
+        publishSnapshot()
         saveToDisk()
     }
 
     fun update(taskId: String, transform: (DownloadTaskMeta) -> DownloadTaskMeta) {
         val current = cache[taskId] ?: return
         cache[taskId] = transform(current)
+        publishSnapshot()
         saveToDisk()
     }
 
     fun remove(taskId: String): DownloadTaskMeta? {
         val removed = cache.remove(taskId)
-        if (removed != null) saveToDisk()
+        if (removed != null) {
+            publishSnapshot()
+            saveToDisk()
+        }
         return removed
     }
 }

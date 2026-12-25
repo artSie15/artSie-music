@@ -2,6 +2,9 @@ package com.example.data.local
 
 import android.content.Context
 import com.example.data.model.Track
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -9,15 +12,28 @@ import java.io.File
 import java.util.Locale
 
 @Serializable
+data class HiddenFolderRecord(
+    val path: String,
+    val displayName: String,
+    val safUri: String? = null,
+    val storageType: String = "Internal",
+    val trackCount: Int = 0,
+    val hiddenAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 private data class ExcludedTracksSnapshot(
     val excludedIds: Set<String> = emptySet(),
     val excludedUris: Set<String> = emptySet(),
-    val excludedPaths: Set<String> = emptySet()
+    val excludedPaths: Set<String> = emptySet(),
+    val excludedFolderPaths: Set<String> = emptySet(),
+    val excludedFolderUris: Set<String> = emptySet(),
+    val hiddenFolders: List<HiddenFolderRecord> = emptyList()
 )
 
 /**
- * Persists user-removed local tracks so automatic MediaStore/library scans never re-import them
- * unless the user explicitly runs a manual Scan or Import.
+ * Persists hidden/removed local folders and tracks so scans and imports never re-add them
+ * until the user explicitly removes them from the Hidden tab.
  */
 class ExcludedTracksStore(context: Context) {
     private val json = Json {
@@ -30,7 +46,19 @@ class ExcludedTracksStore(context: Context) {
     private val excludedIds = LinkedHashSet<String>()
     private val excludedUris = LinkedHashSet<String>()
     private val excludedPaths = LinkedHashSet<String>()
+    private val excludedFolderPaths = LinkedHashSet<String>()
+    private val excludedFolderUris = LinkedHashSet<String>()
+    private val hiddenFolders = ArrayList<HiddenFolderRecord>()
     private var loaded = false
+
+    private val _hiddenFoldersFlow = MutableStateFlow<List<HiddenFolderRecord>>(emptyList())
+    val hiddenFoldersFlow: StateFlow<List<HiddenFolderRecord>> = _hiddenFoldersFlow.asStateFlow()
+
+    init {
+        synchronized(lock) {
+            ensureLoadedLocked()
+        }
+    }
 
     private fun ensureLoadedLocked() {
         if (loaded) return
@@ -41,6 +69,11 @@ class ExcludedTracksStore(context: Context) {
             excludedIds.addAll(snap.excludedIds)
             excludedUris.addAll(snap.excludedUris)
             excludedPaths.addAll(snap.excludedPaths)
+            excludedFolderPaths.addAll(snap.excludedFolderPaths)
+            excludedFolderUris.addAll(snap.excludedFolderUris)
+            hiddenFolders.clear()
+            hiddenFolders.addAll(snap.hiddenFolders)
+            _hiddenFoldersFlow.value = hiddenFolders.toList()
         }
     }
 
@@ -49,7 +82,10 @@ class ExcludedTracksStore(context: Context) {
             val snap = ExcludedTracksSnapshot(
                 excludedIds = excludedIds.toSet(),
                 excludedUris = excludedUris.toSet(),
-                excludedPaths = excludedPaths.toSet()
+                excludedPaths = excludedPaths.toSet(),
+                excludedFolderPaths = excludedFolderPaths.toSet(),
+                excludedFolderUris = excludedFolderUris.toSet(),
+                hiddenFolders = hiddenFolders.toList()
             )
             val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
             tmp.writeText(json.encodeToString(snap))
@@ -58,6 +94,7 @@ class ExcludedTracksStore(context: Context) {
                 tmp.delete()
             }
         }
+        _hiddenFoldersFlow.value = hiddenFolders.toList()
     }
 
     fun excludeTrack(track: Track) {
@@ -79,6 +116,73 @@ class ExcludedTracksStore(context: Context) {
         }
     }
 
+    fun excludeFolder(record: HiddenFolderRecord) {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val normalizedPath = normalizeFolderPath(record.path)
+            val cleanUri = record.safUri?.trim()?.takeIf { it.isNotBlank() }
+            var changed = false
+            if (normalizedPath.isNotBlank() && excludedFolderPaths.add(normalizedPath)) {
+                changed = true
+            }
+            if (cleanUri != null && excludedFolderUris.add(cleanUri)) {
+                changed = true
+            }
+            val existingIdx = hiddenFolders.indexOfFirst { existing ->
+                (normalizedPath.isNotBlank() && normalizeFolderPath(existing.path) == normalizedPath) ||
+                    (cleanUri != null && existing.safUri == cleanUri)
+            }
+            val updatedRecord = record.copy(path = record.path.trim().trimEnd('/'))
+            if (existingIdx >= 0) {
+                hiddenFolders[existingIdx] = updatedRecord
+                changed = true
+            } else {
+                hiddenFolders.add(0, updatedRecord)
+                changed = true
+            }
+            if (changed) persistLocked()
+        }
+    }
+
+    fun unexcludeFolder(record: HiddenFolderRecord) {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val normalizedPath = normalizeFolderPath(record.path)
+            val cleanUri = record.safUri?.trim()?.takeIf { it.isNotBlank() }
+            var changed = false
+            if (normalizedPath.isNotBlank() && excludedFolderPaths.remove(normalizedPath)) {
+                changed = true
+            }
+            if (cleanUri != null && excludedFolderUris.remove(cleanUri)) {
+                changed = true
+            }
+            val removedFolders = hiddenFolders.removeAll { existing ->
+                (normalizedPath.isNotBlank() && normalizeFolderPath(existing.path) == normalizedPath) ||
+                    (cleanUri != null && existing.safUri == cleanUri)
+            }
+            if (removedFolders) changed = true
+            if (changed) persistLocked()
+        }
+    }
+
+    fun isFolderExcluded(folderPath: String, treeUri: String? = null): Boolean {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val cleanUri = treeUri?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanUri != null && cleanUri in excludedFolderUris) return true
+            val normalized = normalizeFolderPath(folderPath)
+            if (normalized.isNotBlank()) {
+                if (excludedFolderPaths.any { blocked ->
+                        normalized == blocked || normalized.startsWith("$blocked/")
+                    }
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
     fun isExcluded(trackId: String, uri: String, folderPath: String, fileName: String): Boolean {
         synchronized(lock) {
             ensureLoadedLocked()
@@ -86,6 +190,7 @@ class ExcludedTracksStore(context: Context) {
             if (uri.isNotBlank() && uri in excludedUris) return true
             val pathKey = normalizePathKey(folderPath, fileName)
             if (pathKey != null && pathKey in excludedPaths) return true
+            if (isFolderExcluded(folderPath)) return true
             return false
         }
     }
@@ -129,20 +234,50 @@ class ExcludedTracksStore(context: Context) {
     fun clearAll() {
         synchronized(lock) {
             ensureLoadedLocked()
-            if (excludedIds.isEmpty() && excludedUris.isEmpty() && excludedPaths.isEmpty()) return
+            if (
+                excludedIds.isEmpty() &&
+                excludedUris.isEmpty() &&
+                excludedPaths.isEmpty() &&
+                excludedFolderPaths.isEmpty() &&
+                excludedFolderUris.isEmpty() &&
+                hiddenFolders.isEmpty()
+            ) return
             excludedIds.clear()
             excludedUris.clear()
             excludedPaths.clear()
+            excludedFolderPaths.clear()
+            excludedFolderUris.clear()
+            hiddenFolders.clear()
             persistLocked()
         }
     }
 
     companion object {
+        fun normalizeFolderPath(folderPath: String): String {
+            return folderPath.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.US)
+        }
+
         fun normalizePathKey(folderPath: String, fileName: String): String? {
             val cleanFile = fileName.trim().lowercase(Locale.US)
             if (cleanFile.isBlank()) return null
-            val cleanFolder = folderPath.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.US)
+            val cleanFolder = normalizeFolderPath(folderPath)
             return if (cleanFolder.isNotBlank()) "$cleanFolder/$cleanFile" else cleanFile
+        }
+
+        fun matchesFolder(record: HiddenFolderRecord, track: Track): Boolean {
+            val targetPath = normalizeFolderPath(record.path)
+            val rawTrackPath = track.folderPath.trim().ifBlank {
+                if (track.uri.startsWith("file://")) {
+                    track.uri.removePrefix("file://").substringBeforeLast('/', "")
+                } else ""
+            }
+            val trackPath = normalizeFolderPath(rawTrackPath)
+            if (targetPath.isNotBlank() && trackPath.isNotBlank()) {
+                if (trackPath == targetPath || trackPath.startsWith("$targetPath/")) {
+                    return true
+                }
+            }
+            return false
         }
     }
 }

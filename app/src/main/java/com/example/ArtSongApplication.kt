@@ -275,6 +275,74 @@ class AppContainer(application: Application) {
             if (track.isYouTubeMusicTrack) {
                 youTubeMusicRepository.registerOfflineVideoUri(track, savedUri)
             }
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching {
+                    val parsed = android.net.Uri.parse(savedUri)
+                    val isMediaStoreVideo = savedUri.startsWith("content://media/") && savedUri.contains("/video/")
+                    val idSuffix = savedUri.substringAfterLast('/', "").substringBefore('?')
+                    val localVideoId = when {
+                        isMediaStoreVideo && idSuffix.toLongOrNull() != null -> "msv_$idSuffix"
+                        else -> "dlv_${track.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+                    }
+                    val rawName = when {
+                        savedUri.startsWith("file://") -> java.io.File(parsed.path.orEmpty()).name
+                        savedUri.startsWith("content://") -> {
+                            runCatching {
+                                application.contentResolver.query(
+                                    parsed,
+                                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                    null,
+                                    null,
+                                    null
+                                )?.use { c ->
+                                    if (c.moveToFirst()) c.getString(0) else null
+                                }
+                            }.getOrNull() ?: parsed.lastPathSegment?.substringAfterLast('/').orEmpty()
+                        }
+                        else -> track.fileName
+                    }
+                    val ext = rawName.substringAfterLast('.', "").lowercase()
+                        .takeIf { it in setOf("mp4", "m4v", "webm", "mkv", "mov", "3gp") }
+                        ?: "mp4"
+                    val safeFileName = if (rawName.substringAfterLast('.', "").lowercase() in setOf("mp4", "m4v", "webm", "mkv", "mov", "3gp")) {
+                        rawName
+                    } else {
+                        "${track.title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().ifBlank { localVideoId }}.$ext"
+                    }
+                    val folderPath = when {
+                        savedUri.startsWith("file://") -> java.io.File(parsed.path.orEmpty()).parent ?: "Offline Videos"
+                        savedUri.startsWith("content://media/") -> "Movies/artSie"
+                        else -> "Offline Videos"
+                    }
+                    val localVideoTrack = com.example.data.model.Track(
+                        id = localVideoId,
+                        title = track.title,
+                        artist = track.artist,
+                        albumArtist = track.albumArtist,
+                        album = track.album,
+                        trackNumber = track.trackNumber,
+                        durationMs = track.durationMs,
+                        uri = savedUri,
+                        artworkUri = track.artworkUri,
+                        folderPath = folderPath,
+                        fileName = safeFileName,
+                        sourceType = com.example.data.model.SourceType.LOCAL,
+                        codec = com.example.data.model.AudioCodec.fromExtensionOrMime(ext)
+                            .takeIf { it != com.example.data.model.AudioCodec.UNKNOWN }
+                            ?: com.example.data.model.AudioCodec.M4A,
+                        sampleRateHz = track.sampleRateHz.takeIf { it > 0 } ?: 48000,
+                        bitDepth = 16,
+                        bitrateKbps = track.bitrateKbps.takeIf { it > 0 } ?: 192,
+                        videoStreamUrl = savedUri,
+                        genre = track.genre,
+                        year = track.year
+                    )
+                    excludedTracksStore.unexcludeByUriOrFileName(savedUri, safeFileName)
+                    database.trackDao().upsertTrack(localVideoTrack)
+                }.onFailure { err ->
+                    logger.log("Downloads", "Failed to index downloaded video: ${err.message}")
+                }
+            }
         }
         dm.onPublicFileSaved = { savedUri, fileName ->
             excludedTracksStore.unexcludeByUriOrFileName(savedUri, fileName)

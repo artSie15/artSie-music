@@ -71,7 +71,7 @@ class OnlineArtworkResolver(
         File(context.filesDir, "artwork_cache").apply { mkdirs() }
     }
 
-    fun scheduleBackfillForTracks(tracks: List<Track>, maxPerPass: Int = 24) {
+    fun scheduleBackfillForTracks(tracks: List<Track>, maxPerPass: Int = 60) {
         val now = System.currentTimeMillis()
         val candidates = tracks.asSequence()
             .filter { it.sourceType == SourceType.LOCAL && !it.id.startsWith("ytm_") }
@@ -107,16 +107,23 @@ class OnlineArtworkResolver(
         }
 
         val safeKey = safeFileKey(track.id)
-        val cachedFile = File(cacheDir, "art_$safeKey.jpg")
+        val existingUri = track.artworkUri?.trim().orEmpty()
+        val isMediaStoreSharedArt = existingUri.startsWith("content://media/external/audio/albumart")
+        val latestCustom = cacheDir.listFiles()
+            ?.filter { it.isFile && it.length() > 512L && it.name.startsWith("custom_${safeKey}_") }
+            ?.maxByOrNull { it.lastModified() }
+        val hdEmbeddedCacheFile = File(cacheDir, "emb_hd_$safeKey.jpg")
         val embeddedCacheFile = File(cacheDir, "emb_$safeKey.jpg")
-        val existingCache = listOf(cachedFile, embeddedCacheFile).firstOrNull { it.exists() && it.length() > 512L }
+        val cachedFile = File(cacheDir, "art_$safeKey.jpg")
+        val existingCache = listOfNotNull(latestCustom, hdEmbeddedCacheFile, embeddedCacheFile, cachedFile)
+            .firstOrNull { it.exists() && it.length() > 512L }
         if (existingCache != null) {
             val fileUri = Uri.fromFile(existingCache).toString()
             imbueTrackArtwork(track.id, fileUri)
             return@withContext fileUri
         }
 
-        // 1. Embedded artwork inside the local audio file
+        // 1. Embedded artwork inside the local audio file (always preferred over shared MediaStore albumart)
         val embeddedBytes = extractEmbeddedBytes(track.uri)
         if (embeddedBytes != null && embeddedBytes.size > 512) {
             runCatching { embeddedCacheFile.writeBytes(embeddedBytes) }
@@ -132,6 +139,12 @@ class OnlineArtworkResolver(
             imbueTrackArtwork(track.id, folderCoverUri)
             logger.log("Artwork", "Attached folder cover art for '${track.title}'")
             return@withContext folderCoverUri
+        }
+
+        // If MediaStore already provides a readable cover and the file has no embedded/folder art, keep it
+        if (isMediaStoreSharedArt && isMediaStoreAlbumArtReadable(existingUri)) {
+            checkedMissIds[track.id] = System.currentTimeMillis()
+            return@withContext existingUri
         }
 
         // 3. Online search by title + artist (iTunes first, then YouTube Music fallback)
@@ -386,6 +399,17 @@ class OnlineArtworkResolver(
         }.getOrDefault(0)
     }
 
+    private fun isMediaStoreAlbumArtReadable(uriStr: String): Boolean {
+        return albumArtValidityCache[uriStr] ?: runCatching {
+            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
+                val buf = ByteArray(128)
+                stream.read(buf) > 0
+            } ?: false
+        }.getOrDefault(false).also { result ->
+            albumArtValidityCache[uriStr] = result
+        }
+    }
+
     private fun needsArtworkResolution(track: Track): Boolean {
         val uriStr = track.artworkUri?.trim().orEmpty()
         if (uriStr.isBlank()) return true
@@ -396,15 +420,8 @@ class OnlineArtworkResolver(
             return !(f.exists() && f.length() > 512L)
         }
         if (uriStr.startsWith("content://media/external/audio/albumart")) {
-            val valid = albumArtValidityCache[uriStr] ?: runCatching {
-                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
-                    val buf = ByteArray(128)
-                    stream.read(buf) > 0
-                } ?: false
-            }.getOrDefault(false).also { result ->
-                albumArtValidityCache[uriStr] = result
-            }
-            return !valid
+            // Always try to sync tracks using Android's shared albumart URI to their own embedded default art
+            return true
         }
         return false
     }

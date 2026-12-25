@@ -331,7 +331,7 @@ class PlaybackManager(
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
                 val keepVideoForNext = current != null &&
                     current.canPlayVideoMode &&
-                    (_uiState.value.isVideoModeActive || !prefs.preferMusicOnly)
+                    (current.hasDirectVideoContainer || _uiState.value.isVideoModeActive || !prefs.preferMusicOnly)
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
                     current.hasDirectVideoContainer -> current.uri
@@ -733,8 +733,13 @@ class PlaybackManager(
     }
 
     fun playTrack(track: Track, contextQueue: List<Track> = listOf(track), keepShuffleOverride: Boolean? = null) {
+        if (track.isHidden) {
+            logger.log("Playback", "Blocked playback of hidden track: ${track.title}")
+            return
+        }
+        val safeContext = contextQueue.filter { !it.isHidden }
         val useShuffle = keepShuffleOverride ?: (if (prefs.playKeepsShuffle) _uiState.value.shuffleEnabled else false)
-        val baseList = if (contextQueue.any { it.id == track.id }) contextQueue else listOf(track) + contextQueue
+        val baseList = if (safeContext.any { it.id == track.id }) safeContext else listOf(track) + safeContext
         val orderedQueue = if (useShuffle) {
             val rest = baseList.filter { it.id != track.id }.shuffled()
             listOf(track) + rest
@@ -747,9 +752,10 @@ class PlaybackManager(
     }
 
     fun shuffleAndPlay(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        val playable = tracks.filter { !it.isHidden }
+        if (playable.isEmpty()) return
         saveQueueForUndo()
-        val shuffled = tracks.shuffled()
+        val shuffled = playable.shuffled()
         setQueueAndPlay(shuffled, 0, true)
     }
 
@@ -775,7 +781,7 @@ class PlaybackManager(
         val needsRemoteStart = isRemoteTrack(initialCurrent)
         val startInVideoMode = initialCurrent != null &&
             initialCurrent.canPlayVideoMode &&
-            (!prefs.preferMusicOnly || (_uiState.value.isVideoModeActive && initialCurrent.hasDirectVideoContainer))
+            (initialCurrent.hasDirectVideoContainer || !prefs.preferMusicOnly)
         val initialVideoUri = when {
             !startInVideoMode || initialCurrent == null -> null
             initialCurrent.hasDirectVideoContainer -> initialCurrent.uri
@@ -1346,6 +1352,7 @@ class PlaybackManager(
     }
 
     fun enqueueNext(track: Track) {
+        if (track.isHidden) return
         saveQueueForUndo()
         val state = _uiState.value
         if (state.queue.isEmpty()) {
@@ -1361,6 +1368,7 @@ class PlaybackManager(
     }
 
     fun enqueueLater(track: Track) {
+        if (track.isHidden) return
         saveQueueForUndo()
         val state = _uiState.value
         if (state.queue.isEmpty()) {
@@ -1486,9 +1494,14 @@ class PlaybackManager(
                 activeVideoQualityLabel = null,
                 playbackError = null
             )
-            if (ctrl != null && ctrl.playbackState == Player.STATE_IDLE) {
-                ctrl.prepare()
-                ctrl.play()
+            if (ctrl != null) {
+                val activeUri = ctrl.currentMediaItem?.localConfiguration?.uri?.toString()
+                if (activeUri != current.uri && idx in 0 until ctrl.mediaItemCount) {
+                    swapActiveMediaItemPreservingPosition(ctrl, idx, current, useVideo = true)
+                } else if (ctrl.playbackState == Player.STATE_IDLE) {
+                    ctrl.prepare()
+                    ctrl.play()
+                }
             }
             return
         }

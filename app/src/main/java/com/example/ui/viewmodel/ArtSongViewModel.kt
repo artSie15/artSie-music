@@ -10,6 +10,7 @@ import com.example.ArtSongApplication
 import com.example.data.local.DiscordArtworkSource
 import com.example.data.local.DiscordStatusType
 import com.example.data.local.GoogleAuthState
+import com.example.data.local.HiddenFolderRecord
 import com.example.data.local.IntegrationsUiState
 import com.example.data.model.AddonServer
 import com.example.data.model.AudioPipelineState
@@ -147,6 +148,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     val hiddenTracks: StateFlow<List<Track>> = trackDao.observeHiddenTracks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val hiddenFolders: StateFlow<List<HiddenFolderRecord>> = container.excludedTracksStore.hiddenFoldersFlow
+
     val playlists: StateFlow<List<Playlist>> = playlistDao.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -167,6 +170,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     val downloads: StateFlow<List<DownloadTask>> = downloadDao.observeDownloads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadMetas: StateFlow<Map<String, com.example.data.repository.DownloadTaskMeta>> =
+        container.downloadManager.downloadMetasFlow
 
     val addonServers: StateFlow<List<AddonServer>> = addonServerDao.observeServers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1403,16 +1409,26 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun playTrack(track: Track, contextList: List<Track> = visibleTracks.value) {
+        if (track.isHidden) {
+            _statusBanner.value = "'${track.title}' is hidden. Remove it from Hidden to play."
+            return
+        }
+        val playableContext = contextList.filter { !it.isHidden }
         if (track.isUnresolvedRemoteUri || track.uri.contains("/streams/")) {
-            val queue = if (contextList.any { it.id == track.id }) contextList else listOf(track) + contextList
+            val queue = if (playableContext.any { it.id == track.id }) playableContext else listOf(track) + playableContext
             container.playbackManager.playTrack(track, queue)
         } else {
-            container.playbackManager.playTrack(track, contextList)
+            container.playbackManager.playTrack(track, playableContext)
         }
     }
 
     fun shuffleAll(tracks: List<Track>) {
-        container.playbackManager.shuffleAndPlay(tracks)
+        val playable = tracks.filter { !it.isHidden }
+        if (playable.isEmpty()) {
+            _statusBanner.value = "Hidden tracks cannot be played until removed from Hidden."
+            return
+        }
+        container.playbackManager.shuffleAndPlay(playable)
     }
 
     fun togglePlayPause() = container.playbackManager.togglePlayPause()
@@ -1422,8 +1438,20 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun skipPreviousTrack() = container.playbackManager.skipPrevious(forcePreviousTrack = true)
     fun toggleShuffle() = container.playbackManager.toggleShuffle()
     fun cycleRepeatMode() = container.playbackManager.cycleRepeatMode()
-    fun enqueueNext(track: Track) = container.playbackManager.enqueueNext(track)
-    fun enqueueLater(track: Track) = container.playbackManager.enqueueLater(track)
+    fun enqueueNext(track: Track) {
+        if (track.isHidden) {
+            _statusBanner.value = "'${track.title}' is hidden. Remove it from Hidden to play."
+            return
+        }
+        container.playbackManager.enqueueNext(track)
+    }
+    fun enqueueLater(track: Track) {
+        if (track.isHidden) {
+            _statusBanner.value = "'${track.title}' is hidden. Remove it from Hidden to play."
+            return
+        }
+        container.playbackManager.enqueueLater(track)
+    }
     fun removeFromQueue(idx: Int) = container.playbackManager.removeFromQueue(idx)
     fun undoQueueChange() = container.playbackManager.undoQueueChange()
     fun setVolumePercent(percent: Int) = container.playbackManager.setVolumePercent(percent)
@@ -1761,37 +1789,40 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun hideTrack(track: Track) {
         viewModelScope.launch {
+            container.excludedTracksStore.excludeTrack(track)
             trackDao.setHidden(track.id, true)
-            _statusBanner.value = "Hidden '${track.title}' from main library"
+            container.recentPlaysStore.removeTrack(track.id)
+            container.playbackManager.removeTrackCompletely(track.id)
+            _statusBanner.value = "Moved '${track.title}' to Hidden"
         }
     }
 
     fun restoreTrack(track: Track) {
         viewModelScope.launch {
+            container.excludedTracksStore.unexcludeTracks(listOf(track))
             trackDao.setHidden(track.id, false)
-            _statusBanner.value = "Restored '${track.title}'"
+            _statusBanner.value = "Removed '${track.title}' from Hidden"
         }
     }
 
     fun deleteTrack(track: Track) {
         viewModelScope.launch {
-            container.excludedTracksStore.excludeTrack(track)
+            container.excludedTracksStore.unexcludeTracks(listOf(track))
             trackDao.deleteTrackById(track.id)
             playlistDao.removeTrackFromAllPlaylists(track.id)
             container.recentPlaysStore.removeTrack(track.id)
             container.playbackManager.removeTrackCompletely(track.id)
-            _statusBanner.value = "Removed '${track.title}' from library"
+            _statusBanner.value = "Removed '${track.title}' from Hidden"
         }
     }
 
     fun removeTrackFromLibrary(track: Track) {
         viewModelScope.launch {
             container.excludedTracksStore.excludeTrack(track)
-            trackDao.deleteTrackById(track.id)
-            playlistDao.removeTrackFromAllPlaylists(track.id)
+            trackDao.setHidden(track.id, true)
             container.recentPlaysStore.removeTrack(track.id)
             container.playbackManager.removeTrackCompletely(track.id)
-            _statusBanner.value = "Removed '${track.title}' from library"
+            _statusBanner.value = "Moved '${track.title}' to Hidden"
         }
     }
 
@@ -1941,31 +1972,80 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             _isScanning.value = true
             val count = container.scanner.scanMediaStore(
                 options = currentScanOptions(),
-                respectExclusions = !isManual
+                respectExclusions = true
             )
             container.onlineArtworkResolver.scheduleBackfillForTracks(trackDao.getAllTracksSnapshot())
             _isScanning.value = false
-            _statusBanner.value = if (count > 0) "Indexed $count local audio tracks" else "Scan complete (add SAF folders for SD/USB drives)"
+            _statusBanner.value = if (count > 0) "Indexed $count local audio tracks" else "Scan complete (use Import for audio, video, or folders)"
+        }
+    }
+
+    fun importMediaUris(uris: List<Uri>, isVideo: Boolean) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isScanning.value = true
+            val result = container.scanner.importDocumentUris(
+                uris = uris,
+                defaultFolderLabel = if (isVideo) "Imported Videos" else "Imported Audio",
+                forceVideo = isVideo
+            )
+            container.onlineArtworkResolver.scheduleBackfillForTracks(trackDao.getAllTracksSnapshot())
+            _isScanning.value = false
+            _statusBanner.value = when {
+                result.importedCount > 0 && result.skippedHiddenCount > 0 -> {
+                    val noun = if (isVideo) "video(s)" else "track(s)"
+                    "Imported ${result.importedCount} $noun • Skipped ${result.skippedHiddenCount} in Hidden"
+                }
+                result.importedCount > 0 -> {
+                    val noun = when {
+                        isVideo && result.importedCount == 1 -> "video"
+                        isVideo -> "videos"
+                        result.importedCount == 1 -> "audio track"
+                        else -> "audio tracks"
+                    }
+                    "Imported ${result.importedCount} $noun"
+                }
+                result.skippedHiddenCount > 0 -> {
+                    "Skipped ${result.skippedHiddenCount} hidden file(s). Remove them from Hidden to import."
+                }
+                else -> "No supported media files found in selection"
+            }
         }
     }
 
     fun addSafFolder(uri: Uri) {
         viewModelScope.launch {
             _isScanning.value = true
+            val isHiddenSaf = container.excludedTracksStore.isFolderExcluded("", uri.toString())
             val count = container.scanner.scanSafFolder(
                 treeUri = uri,
                 storageLabel = "SAF / SD / USB",
                 options = currentScanOptions(),
-                respectExclusions = false
+                respectExclusions = true
             )
             container.onlineArtworkResolver.scheduleBackfillForTracks(trackDao.getAllTracksSnapshot())
             _isScanning.value = false
-            _statusBanner.value = "Indexed $count tracks from selected folder"
+            _statusBanner.value = if (count == 0 && isHiddenSaf) {
+                "This folder is in Hidden. Remove it from Hidden to rescan."
+            } else {
+                "Indexed $count tracks from selected folder"
+            }
         }
     }
 
     fun removeFolder(folder: LibraryFolder) {
-        viewModelScope.launch { folderDao.deleteFolder(folder.uri) }
+        viewModelScope.launch {
+            val record = HiddenFolderRecord(
+                path = folder.displayName,
+                displayName = folder.displayName,
+                safUri = folder.uri,
+                storageType = folder.storageType,
+                trackCount = folder.trackCount
+            )
+            container.excludedTracksStore.excludeFolder(record)
+            folderDao.deleteFolder(folder.uri)
+            _statusBanner.value = "Moved '${folder.displayName}' to Hidden"
+        }
     }
 
     fun removeFolderAndTracks(
@@ -2000,13 +2080,20 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             val tracksToExclude = idsToRemove.mapNotNull { id ->
                 allById[id] ?: tracksInFolder.firstOrNull { it.id == id }
             }
+            val folderRecord = HiddenFolderRecord(
+                path = normalizedTarget.ifBlank { displayName },
+                displayName = displayName,
+                safUri = safFolder?.uri,
+                storageType = safFolder?.storageType ?: "Internal",
+                trackCount = tracksToExclude.size
+            )
+            container.excludedTracksStore.excludeFolder(folderRecord)
             if (tracksToExclude.isNotEmpty()) {
                 container.excludedTracksStore.excludeTracks(tracksToExclude)
             }
 
             idsToRemove.forEach { trackId ->
-                trackDao.deleteTrackById(trackId)
-                playlistDao.removeTrackFromAllPlaylists(trackId)
+                trackDao.setHidden(trackId, true)
                 container.recentPlaysStore.removeTrack(trackId)
                 container.playbackManager.removeTrackCompletely(trackId)
             }
@@ -2016,11 +2103,65 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             }
 
             _statusBanner.value = if (idsToRemove.isEmpty()) {
-                "Removed folder '$displayName'"
+                "Moved folder '$displayName' to Hidden"
             } else {
                 val noun = if (idsToRemove.size == 1) "track" else "tracks"
-                "Removed '$displayName' and ${idsToRemove.size} $noun from library"
+                "Moved '$displayName' and ${idsToRemove.size} $noun to Hidden"
             }
+        }
+    }
+
+    fun restoreHiddenFolder(folder: HiddenFolderRecord, folderTracks: List<Track>) {
+        viewModelScope.launch {
+            container.excludedTracksStore.unexcludeFolder(folder)
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val matchedTracks = (folderTracks + allSnapshotTracks.filter {
+                com.example.data.local.ExcludedTracksStore.matchesFolder(folder, it)
+            }).distinctBy { it.id }
+            if (matchedTracks.isNotEmpty()) {
+                container.excludedTracksStore.unexcludeTracks(matchedTracks)
+                matchedTracks.forEach { track ->
+                    trackDao.setHidden(track.id, false)
+                }
+            }
+            if (!folder.safUri.isNullOrBlank()) {
+                folderDao.upsertFolder(
+                    LibraryFolder(
+                        uri = folder.safUri,
+                        displayName = folder.displayName,
+                        storageType = folder.storageType,
+                        isAvailable = true,
+                        trackCount = matchedTracks.size,
+                        lastScannedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            _statusBanner.value = if (matchedTracks.isEmpty()) {
+                "Removed '${folder.displayName}' from Hidden"
+            } else {
+                val noun = if (matchedTracks.size == 1) "track" else "tracks"
+                "Restored '${folder.displayName}' (${matchedTracks.size} $noun) from Hidden"
+            }
+        }
+    }
+
+    fun deleteHiddenFolder(folder: HiddenFolderRecord, folderTracks: List<Track>) {
+        viewModelScope.launch {
+            container.excludedTracksStore.unexcludeFolder(folder)
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val matchedTracks = (folderTracks + allSnapshotTracks.filter {
+                com.example.data.local.ExcludedTracksStore.matchesFolder(folder, it)
+            }).distinctBy { it.id }
+            if (matchedTracks.isNotEmpty()) {
+                container.excludedTracksStore.unexcludeTracks(matchedTracks)
+                matchedTracks.forEach { track ->
+                    trackDao.deleteTrackById(track.id)
+                    playlistDao.removeTrackFromAllPlaylists(track.id)
+                    container.recentPlaysStore.removeTrack(track.id)
+                    container.playbackManager.removeTrackCompletely(track.id)
+                }
+            }
+            _statusBanner.value = "Removed '${folder.displayName}' from Hidden"
         }
     }
 

@@ -3951,67 +3951,88 @@ private fun PosterVideoSurface(
     isLoadingVideo: Boolean,
     modifier: Modifier = Modifier
 ) {
-    var hasVideoTrack by remember(mediaController, activeVideoUri) {
-        mutableStateOf(mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
+    fun playerHasVideoTrack(): Boolean =
+        mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) ||
+            (mediaController.videoSize.width > 0 && mediaController.videoSize.height > 0)
+
+    fun playerHasVideoSize(): Boolean =
+        mediaController.videoSize.width > 0 && mediaController.videoSize.height > 0
+
+    var hasVideoTrack by remember(mediaController, track.id, activeVideoUri) {
+        mutableStateOf(playerHasVideoTrack())
     }
     var hasRenderedFrame by remember(mediaController, track.id, activeVideoUri) {
-        val sz = mediaController.videoSize
         mutableStateOf(
-            mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
-                sz.width > 0 && sz.height > 0 &&
+            playerHasVideoTrack() &&
+                playerHasVideoSize() &&
                 mediaController.playbackState != Player.STATE_IDLE
         )
     }
-    var isBuffering by remember(mediaController, activeVideoUri) {
+    var isBuffering by remember(mediaController, track.id, activeVideoUri) {
         mutableStateOf(mediaController.playbackState == Player.STATE_BUFFERING)
+    }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    var timedOutWithoutVideo by remember(mediaController, track.id, activeVideoUri) {
+        mutableStateOf(false)
+    }
+
+    fun syncFromPlayer(view: PlayerView? = playerViewRef) {
+        val videoSelected = mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+        val sizeValid = playerHasVideoSize()
+        val state = mediaController.playbackState
+        isBuffering = state == Player.STATE_BUFFERING
+        if (videoSelected || sizeValid) {
+            hasVideoTrack = true
+            timedOutWithoutVideo = false
+        }
+        if ((videoSelected || sizeValid) && sizeValid && state != Player.STATE_IDLE) {
+            hasRenderedFrame = true
+            view?.requestLayout()
+        }
     }
 
     DisposableEffect(mediaController, track.id, activeVideoUri) {
-        fun syncFromPlayer() {
-            val videoSelected = mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
-            hasVideoTrack = videoSelected
-            isBuffering = mediaController.playbackState == Player.STATE_BUFFERING
-            if (videoSelected && mediaController.videoSize.width > 0 && mediaController.videoSize.height > 0 &&
-                mediaController.playbackState != Player.STATE_IDLE
-            ) {
-                hasRenderedFrame = true
-            }
-        }
         syncFromPlayer()
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 if (tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                     hasVideoTrack = true
+                    timedOutWithoutVideo = false
+                    if (playerHasVideoSize() && mediaController.playbackState != Player.STATE_IDLE) {
+                        hasRenderedFrame = true
+                        playerViewRef?.requestLayout()
+                    }
                 }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     hasVideoTrack = true
+                    timedOutWithoutVideo = false
                     if (mediaController.playbackState != Player.STATE_IDLE) {
                         hasRenderedFrame = true
                     }
+                    playerViewRef?.requestLayout()
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 hasVideoTrack = true
                 hasRenderedFrame = true
+                timedOutWithoutVideo = false
+                playerViewRef?.requestLayout()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
                     syncFromPlayer()
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 syncFromPlayer()
-                if (!mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) ||
-                    mediaController.videoSize.width <= 0 ||
-                    mediaController.videoSize.height <= 0
-                ) {
+                if (!playerHasVideoTrack() || !playerHasVideoSize()) {
                     hasRenderedFrame = false
                 }
             }
@@ -4022,7 +4043,38 @@ private fun PosterVideoSurface(
         }
     }
 
-    val showVideoLayer = hasVideoTrack && hasRenderedFrame && !isLoadingVideo
+    val showVideoLayer = hasRenderedFrame && !isLoadingVideo
+
+    // MediaController over binder IPC can occasionally deliver track/videoSize state slightly after
+    // surface attachment when switching skins into Video Mode. Poll briefly so video never stays hidden.
+    LaunchedEffect(mediaController, track.id, activeVideoUri, isLoadingVideo, showVideoLayer) {
+        if (isLoadingVideo || showVideoLayer) return@LaunchedEffect
+        var elapsedMs = 0L
+        while (!showVideoLayer && elapsedMs < 12_000L) {
+            syncFromPlayer()
+            if (hasRenderedFrame) break
+            // If playback is actively ready/playing with a selected video track for >1.5s, reveal the
+            // video surface even if onRenderedFirstFrame was missed during skin transition.
+            if (hasVideoTrack &&
+                mediaController.playbackState == Player.STATE_READY &&
+                elapsedMs >= 1_500L
+            ) {
+                hasRenderedFrame = true
+                playerViewRef?.requestLayout()
+                break
+            }
+            if (!hasVideoTrack &&
+                mediaController.playbackState == Player.STATE_READY &&
+                elapsedMs >= 8_000L
+            ) {
+                timedOutWithoutVideo = true
+                break
+            }
+            kotlinx.coroutines.delay(150L)
+            elapsedMs += 150L
+        }
+    }
+
     val fallbackArtworkAlpha by animateFloatAsState(
         targetValue = if (showVideoLayer) 0f else 1f,
         animationSpec = tween(durationMillis = 220),
@@ -4042,17 +4094,22 @@ private fun PosterVideoSurface(
                     isClickable = false
                     isFocusable = false
                     keepScreenOn = true
+                    setKeepContentOnPlayerReset(true)
                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    playerViewRef = this
                 }
             },
             update = { view ->
+                playerViewRef = view
                 if (view.player !== mediaController) {
                     view.player = mediaController
                 }
                 view.useController = false
                 view.keepScreenOn = true
+                view.setKeepContentOnPlayerReset(true)
             },
             onRelease = { view ->
+                if (playerViewRef === view) playerViewRef = null
                 view.player = null
             },
             modifier = Modifier.fillMaxSize()
@@ -4099,6 +4156,21 @@ private fun PosterVideoSurface(
                         color = Color.White
                     )
                 }
+            }
+        } else if (timedOutWithoutVideo && !showVideoLayer) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.64f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .testTag("poster_video_unavailable_pill")
+            ) {
+                Text(
+                    text = "No video frame available for this stream",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
             }
         }
     }

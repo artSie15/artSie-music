@@ -520,6 +520,11 @@ class DownloadManager(
     var onPublicFileSaved: ((savedUri: String, fileName: String) -> Unit)? = null
     var prefsProvider: (() -> UserPreferences)? = null
 
+    val downloadMetasFlow: kotlinx.coroutines.flow.StateFlow<Map<String, DownloadTaskMeta>>
+        get() = metaStore.metasFlow
+
+    fun getDownloadMeta(taskId: String): DownloadTaskMeta? = metaStore.get(taskId)
+
     fun isDownloading(trackId: String, isVideo: Boolean = false): Boolean =
         activeTrackDownloads.containsKey(activeKey(trackId, isVideo))
 

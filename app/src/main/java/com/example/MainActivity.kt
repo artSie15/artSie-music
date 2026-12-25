@@ -254,6 +254,7 @@ fun ArtSongRootApp(
     val visibleTracks by vm.visibleTracks.collectAsStateWithLifecycle()
     val likedTracks by vm.likedTracks.collectAsStateWithLifecycle()
     val hiddenTracks by vm.hiddenTracks.collectAsStateWithLifecycle()
+    val hiddenFolders by vm.hiddenFolders.collectAsStateWithLifecycle()
     val recentlyPlayedTracks by vm.recentlyPlayedTracks.collectAsStateWithLifecycle()
     val isNowPlayingOpen by vm.isNowPlayingOpen.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
@@ -261,6 +262,7 @@ fun ArtSongRootApp(
     val folders by vm.folders.collectAsStateWithLifecycle()
     val dacProfiles by vm.dacProfiles.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val downloadMetas by vm.downloadMetas.collectAsStateWithLifecycle()
     val downloadSheetState by vm.downloadSheetState.collectAsStateWithLifecycle()
     val addonServers by vm.addonServers.collectAsStateWithLifecycle()
     val lyricsDoc by vm.lyricsDoc.collectAsStateWithLifecycle()
@@ -362,17 +364,16 @@ fun ArtSongRootApp(
         }
     }
 
-    // Permissions launchers (Notifications on Android 13+, Local Audio & Video read)
+    // Permissions launchers (Notifications on Android 13+, Local Audio read only)
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val mediaGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            results[Manifest.permission.READ_MEDIA_AUDIO] == true ||
-                results[Manifest.permission.READ_MEDIA_VIDEO] == true
+        val audioGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            results[Manifest.permission.READ_MEDIA_AUDIO] == true
         } else {
             results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
         }
-        if (mediaGranted) {
+        if (audioGranted) {
             vm.scanLocalDevice(isManual = false)
         }
     }
@@ -382,7 +383,6 @@ fun ArtSongRootApp(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
                 add(Manifest.permission.READ_MEDIA_AUDIO)
-                add(Manifest.permission.READ_MEDIA_VIDEO)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
@@ -390,7 +390,39 @@ fun ArtSongRootApp(
         permissionLauncher.launch(perms.toTypedArray())
     }
 
-    // SAF Folder Pickers (Library + Custom Downloads)
+    // SAF Manual Import Pickers (Audio files, Video files, Folder) + Custom Downloads
+    val importAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            vm.importMediaUris(uris, isVideo = false)
+        }
+    }
+
+    val importVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            vm.importMediaUris(uris, isVideo = true)
+        }
+    }
+
     val librarySafLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -988,10 +1020,12 @@ fun ArtSongRootApp(
                                                 tracks = visibleTracks,
                                                 likedTracks = likedTracks,
                                                 hiddenTracks = hiddenTracks,
+                                                hiddenFolders = hiddenFolders,
                                                 folders = folders,
                                                 playlists = playlists,
                                                 playlistTracksMap = playlistTracksMap,
                                                 downloads = downloads,
+                                                downloadMetas = downloadMetas,
                                                 selectedTrackIds = selectedIds,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 isScanning = isScanning,
@@ -1023,17 +1057,20 @@ fun ArtSongRootApp(
                                                 onScanDevice = {
                                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                                         permissionLauncher.launch(
-                                                            arrayOf(
-                                                                Manifest.permission.READ_MEDIA_AUDIO,
-                                                                Manifest.permission.READ_MEDIA_VIDEO
-                                                            )
+                                                            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
                                                         )
                                                     } else {
                                                         permissionLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
                                                     }
                                                     vm.scanLocalDevice(isManual = true)
                                                 },
-                                                onPickSafFolder = { librarySafLauncher.launch(null) },
+                                                onImportAudio = {
+                                                    importAudioLauncher.launch(arrayOf("audio/*", "application/ogg"))
+                                                },
+                                                onImportVideo = {
+                                                    importVideoLauncher.launch(arrayOf("video/*"))
+                                                },
+                                                onImportFolder = { librarySafLauncher.launch(null) },
                                                 onRemoveFolder = vm::removeFolder,
                                                 onRemoveFolderAndTracks = { entry ->
                                                     vm.removeFolderAndTracks(
@@ -1043,6 +1080,8 @@ fun ArtSongRootApp(
                                                         safFolder = entry.removableSafFolder
                                                     )
                                                 },
+                                                onRestoreHiddenFolder = vm::restoreHiddenFolder,
+                                                onDeleteHiddenFolder = vm::deleteHiddenFolder,
                                                 fastScrollMode = prefs.libraryFastScrollMode,
                                                 showCachedSongsFolder = prefs.showCachedSongsFolder,
                                                 cachedOnlineSongs = cachedOnlineSongs,

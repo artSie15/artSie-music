@@ -46,12 +46,14 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -61,16 +63,25 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -111,6 +122,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.local.ExcludedTracksStore
+import com.example.data.local.HiddenFolderRecord
 import com.example.data.model.AudioCodec
 import com.example.data.model.DownloadStatus
 import com.example.data.model.DownloadTask
@@ -213,32 +226,100 @@ fun buildLocalFolderEntries(
     )
 }
 
+private val KNOWN_VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "mov", "3gp", "webm")
+
+private fun String.hasVideoExtensionSuffix(): Boolean {
+    val clean = substringBefore('?').substringBefore('#').lowercase()
+    val ext = clean.substringAfterLast('/', "").substringAfterLast('.', "")
+    return ext in KNOWN_VIDEO_EXTS
+}
+
 fun resolvePlayableDownloadedTrack(
     task: DownloadTask,
-    knownTracks: List<Track>
+    knownTracks: List<Track>,
+    meta: com.example.data.repository.DownloadTaskMeta? = null
 ): Track {
     val existing = knownTracks.firstOrNull { it.id == task.trackId }
-    val localFile = if (task.destinationPath.startsWith("/")) File(task.destinationPath) else null
+    val metaUri = meta?.savedUri?.trim()?.takeIf { it.isNotBlank() }
+    val metaFileExists = when {
+        metaUri == null -> false
+        metaUri.startsWith("file://") -> {
+            val path = Uri.parse(metaUri).path
+            !path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 0L }
+        }
+        metaUri.startsWith("content://") -> true
+        metaUri.startsWith("/") -> File(metaUri).let { it.exists() && it.length() > 0L }
+        else -> false
+    }
+    val localDestFile = if (task.destinationPath.startsWith("/")) File(task.destinationPath) else null
     val resolvedUri = when {
+        metaUri != null && metaFileExists -> {
+            if (metaUri.startsWith("/")) Uri.fromFile(File(metaUri)).toString() else metaUri
+        }
         task.destinationPath.startsWith("content://") -> task.destinationPath
-        localFile != null && localFile.exists() -> Uri.fromFile(localFile).toString()
+        localDestFile != null && localDestFile.exists() -> Uri.fromFile(localDestFile).toString()
         existing != null -> existing.uri
         else -> task.sourceUri
     }
-    return existing?.copy(uri = resolvedUri) ?: Track(
+    val isRemoteUri = resolvedUri.startsWith("http") ||
+        resolvedUri.startsWith("ytm://") ||
+        resolvedUri.startsWith("ia://") ||
+        resolvedUri.startsWith("jam://") ||
+        resolvedUri.startsWith("sub://") ||
+        resolvedUri.startsWith("jf://")
+    val isVideoDownload = meta?.isVideo == true ||
+        meta?.options?.isVideo == true ||
+        (resolvedUri.startsWith("content://media/") && resolvedUri.contains("/video/")) ||
+        resolvedUri.hasVideoExtensionSuffix() ||
+        task.destinationPath.hasVideoExtensionSuffix() ||
+        task.destinationPath.startsWith("Offline Videos/", ignoreCase = true) ||
+        task.destinationPath.startsWith("Movies/", ignoreCase = true)
+    val rawFileName = task.destinationPath.substringAfterLast('/')
+    val resolvedFileName = when {
+        rawFileName.hasVideoExtensionSuffix() -> rawFileName
+        resolvedUri.hasVideoExtensionSuffix() -> resolvedUri.substringBefore('?').substringAfterLast('/')
+        isVideoDownload -> {
+            val ext = (meta?.options?.extensionOverride ?: "mp4").trimStart('.').lowercase()
+                .takeIf { it in KNOWN_VIDEO_EXTS } ?: "mp4"
+            val base = rawFileName.substringBeforeLast('.').ifBlank { task.title }
+            "$base.$ext"
+        }
+        else -> rawFileName
+    }
+    val resolvedCodec = if (isVideoDownload) {
+        AudioCodec.fromExtensionOrMime(resolvedFileName).takeIf { it != AudioCodec.UNKNOWN } ?: AudioCodec.M4A
+    } else {
+        existing?.codec ?: AudioCodec.fromExtensionOrMime(resolvedFileName)
+    }
+    val baseTrack = existing ?: meta?.track
+    return (baseTrack?.copy(
+        id = if (isVideoDownload && !isRemoteUri && existing?.id?.startsWith("ytm_") == true) {
+            "dlv_${existing.id.removePrefix("ytm_")}"
+        } else {
+            task.trackId
+        },
+        title = task.title.ifBlank { baseTrack.title },
+        artist = task.artist.ifBlank { baseTrack.artist },
+        albumArtist = task.albumArtist.ifBlank { baseTrack.albumArtist },
+        album = task.album.ifBlank { baseTrack.album },
+        uri = resolvedUri,
+        fileName = resolvedFileName,
+        folderPath = task.destinationPath.substringBeforeLast('/', baseTrack.folderPath),
+        codec = resolvedCodec,
+        videoStreamUrl = if (isVideoDownload && !isRemoteUri) resolvedUri else baseTrack.videoStreamUrl,
+        sourceType = if (isRemoteUri) SourceType.STREAMING else SourceType.LOCAL
+    )) ?: Track(
         id = task.trackId,
         title = task.title,
         artist = task.artist,
         albumArtist = task.albumArtist,
         album = task.album,
         uri = resolvedUri,
-        fileName = task.destinationPath.substringAfterLast('/'),
+        fileName = resolvedFileName,
         folderPath = task.destinationPath.substringBeforeLast('/', ""),
-        codec = AudioCodec.UNKNOWN,
-        sourceType = if (resolvedUri.startsWith("http") || resolvedUri.startsWith("ytm://") ||
-            resolvedUri.startsWith("ia://") || resolvedUri.startsWith("jam://") ||
-            resolvedUri.startsWith("sub://") || resolvedUri.startsWith("jf://")
-        ) SourceType.STREAMING else SourceType.LOCAL
+        codec = resolvedCodec,
+        videoStreamUrl = if (isVideoDownload && !isRemoteUri) resolvedUri else null,
+        sourceType = if (isRemoteUri) SourceType.STREAMING else SourceType.LOCAL
     )
 }
 
@@ -247,10 +328,12 @@ fun LibraryScreen(
     tracks: List<Track>,
     likedTracks: List<Track>,
     hiddenTracks: List<Track>,
+    hiddenFolders: List<HiddenFolderRecord> = emptyList(),
     folders: List<LibraryFolder>,
     playlists: List<Playlist>,
     playlistTracksMap: Map<String, List<Track>> = emptyMap(),
     downloads: List<DownloadTask>,
+    downloadMetas: Map<String, com.example.data.repository.DownloadTaskMeta> = emptyMap(),
     selectedTrackIds: Set<String>,
     currentTrackId: String?,
     isScanning: Boolean,
@@ -283,11 +366,15 @@ fun LibraryScreen(
     onAddTrackToPlaylist: (String, String) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onScanDevice: () -> Unit,
-    onPickSafFolder: () -> Unit,
+    onImportAudio: () -> Unit,
+    onImportVideo: () -> Unit,
+    onImportFolder: () -> Unit,
     onRemoveFolder: (LibraryFolder) -> Unit,
     onRemoveFolderAndTracks: (LocalAudioFolderEntry) -> Unit = { entry ->
         entry.removableSafFolder?.let(onRemoveFolder)
     },
+    onRestoreHiddenFolder: (HiddenFolderRecord, List<Track>) -> Unit = { _, _ -> },
+    onDeleteHiddenFolder: (HiddenFolderRecord, List<Track>) -> Unit = { _, _ -> },
     fastScrollMode: LibraryFastScrollMode = LibraryFastScrollMode.ALPHABET,
     showCachedSongsFolder: Boolean = false,
     cachedOnlineSongs: List<CachedSongEntry> = emptyList(),
@@ -313,6 +400,10 @@ fun LibraryScreen(
     var pendingSystemDeleteTrack by remember { mutableStateOf<Track?>(null) }
     var openedGroupDialog by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
     var removeFolderConfirmEntry by remember { mutableStateOf<LocalAudioFolderEntry?>(null) }
+    var showImportMenu by remember { mutableStateOf(false) }
+    var expandedHiddenFolderKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var deleteHiddenFolderConfirm by remember { mutableStateOf<Pair<HiddenFolderRecord, List<Track>>?>(null) }
+    var deleteHiddenTrackConfirm by remember { mutableStateOf<Track?>(null) }
 
     val artworkPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -407,14 +498,6 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onPickSafFolder,
-                    modifier = Modifier.testTag("add_saf_folder_btn")
-                ) {
-                    Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("SAF Folder")
-                }
                 Button(
                     onClick = onScanDevice,
                     enabled = !isScanning,
@@ -422,7 +505,112 @@ fun LibraryScreen(
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (isScanning) "Scanning" else "Scan")
+                    Text(if (isScanning) "Scanning" else "Scan", maxLines = 1, softWrap = false)
+                }
+                Box {
+                    OutlinedButton(
+                        onClick = { showImportMenu = true },
+                        modifier = Modifier.testTag("import_media_btn")
+                    ) {
+                        Icon(
+                            Icons.Filled.LibraryAdd,
+                            contentDescription = stringResource(R.string.offline_import_button_cd),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.offline_import_button),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showImportMenu,
+                        onDismissRequest = { showImportMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        stringResource(R.string.offline_import_audio_title),
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        stringResource(R.string.offline_import_audio_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.AudioFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                showImportMenu = false
+                                onImportAudio()
+                            },
+                            modifier = Modifier.testTag("import_audio_option")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        stringResource(R.string.offline_import_video_title),
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        stringResource(R.string.offline_import_video_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.VideoFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                showImportMenu = false
+                                onImportVideo()
+                            },
+                            modifier = Modifier.testTag("import_video_option")
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        stringResource(R.string.offline_import_folder_title),
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        stringResource(R.string.offline_import_folder_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.CreateNewFolder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                showImportMenu = false
+                                onImportFolder()
+                            },
+                            modifier = Modifier.testTag("import_folder_option")
+                        )
+                    }
                 }
             }
         }
@@ -1188,7 +1376,7 @@ fun LibraryScreen(
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("No local audio folders indexed yet.", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            "Tap Scan to discover audio folders on your device or SAF Folder to pick SD/USB storage.",
+                                            "Tap Scan to discover audio on your device, or Import to add audio files, videos, or folders.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1410,10 +1598,10 @@ fun LibraryScreen(
 
             LibraryTab.DOWNLOADS -> {
                 val knownPool = remember(tracks, hiddenTracks) { tracks + hiddenTracks }
-                val completedDownloadTracks = remember(downloads, knownPool) {
+                val completedDownloadTracks = remember(downloads, knownPool, downloadMetas) {
                     downloads
                         .filter { it.status == DownloadStatus.COMPLETED }
-                        .map { resolvePlayableDownloadedTrack(it, knownPool) }
+                        .map { resolvePlayableDownloadedTrack(it, knownPool, downloadMetas[it.id]) }
                 }
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1441,7 +1629,7 @@ fun LibraryScreen(
                     }
                     items(downloads, key = { it.id }) { dl ->
                         val playableTrack = if (dl.status == DownloadStatus.COMPLETED) {
-                            resolvePlayableDownloadedTrack(dl, knownPool)
+                            resolvePlayableDownloadedTrack(dl, knownPool, downloadMetas[dl.id])
                         } else null
                         Card(
                             colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
@@ -1636,44 +1824,309 @@ fun LibraryScreen(
             }
 
             LibraryTab.HIDDEN -> {
+                val groupedHiddenFolders = remember(hiddenFolders, hiddenTracks) {
+                    hiddenFolders.map { folder ->
+                        folder to hiddenTracks.filter { track ->
+                            ExcludedTracksStore.matchesFolder(folder, track)
+                        }
+                    }
+                }
+                val folderGroupedTrackIds = remember(groupedHiddenFolders) {
+                    groupedHiddenFolders.flatMap { (_, list) -> list.map { it.id } }.toSet()
+                }
+                val standaloneHiddenTracks = remember(hiddenTracks, folderGroupedTrackIds) {
+                    hiddenTracks.filter { it.id !in folderGroupedTrackIds }
+                }
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("hidden_tab_list"),
                     contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 140.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (hiddenTracks.isNotEmpty()) {
-                        item(key = "hidden_shuffle_all") {
-                            ShuffleAllTabBanner(
-                                trackCount = hiddenTracks.size,
-                                label = "Shuffle All Hidden",
-                                testTag = "hidden_shuffle_all_btn",
-                                onClick = { onShuffleTracks(hiddenTracks) }
+                    item(key = "hidden_info_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.hidden_info_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (groupedHiddenFolders.isEmpty() && standaloneHiddenTracks.isEmpty()) {
+                        item(key = "hidden_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.hidden_empty_message),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (groupedHiddenFolders.isNotEmpty()) {
+                        item(key = "hidden_folders_header") {
+                            Text(
+                                text = stringResource(R.string.hidden_folders_header, groupedHiddenFolders.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                    }
-                    if (hiddenTracks.isEmpty()) {
-                        item {
-                            Text("No hidden tracks.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        items(
+                            items = groupedHiddenFolders,
+                            key = { (folder, _) -> "hidden_folder_${folder.safUri ?: folder.path}" }
+                        ) { (folder, folderTracks) ->
+                            val folderKey = folder.safUri ?: folder.path
+                            val isExpanded = folderKey in expandedHiddenFolderKeys
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hidden_folder_card_${folder.displayName}")
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = folderTracks.isNotEmpty()) {
+                                                expandedHiddenFolderKeys = if (isExpanded) {
+                                                    expandedHiddenFolderKeys - folderKey
+                                                } else {
+                                                    expandedHiddenFolderKeys + folderKey
+                                                }
+                                            }
+                                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.FolderOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folder.displayName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = when (folderTracks.size) {
+                                                    0 -> stringResource(R.string.hidden_folder_meta_empty)
+                                                    1 -> stringResource(R.string.hidden_folder_meta_single)
+                                                    else -> stringResource(R.string.hidden_folder_meta_plural, folderTracks.size)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (folder.path.isNotBlank() && folder.path != folder.displayName) {
+                                                Text(
+                                                    text = folder.path,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (folderTracks.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    expandedHiddenFolderKeys = if (isExpanded) {
+                                                        expandedHiddenFolderKeys - folderKey
+                                                    } else {
+                                                        expandedHiddenFolderKeys + folderKey
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                    contentDescription = if (isExpanded) "Collapse hidden folder" else "Expand hidden folder"
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onRestoreHiddenFolder(folder, folderTracks) },
+                                            modifier = Modifier.testTag("restore_hidden_folder_${folder.displayName}")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.RestoreFromTrash,
+                                                contentDescription = stringResource(R.string.hidden_remove_from_hidden_cd),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { deleteHiddenFolderConfirm = folder to folderTracks },
+                                            modifier = Modifier.testTag("delete_hidden_folder_${folder.displayName}")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = stringResource(R.string.hidden_delete_cd),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(visible = isExpanded && folderTracks.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                                modifier = Modifier.padding(bottom = 4.dp)
+                                            )
+                                            folderTracks.forEach { track ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.VisibilityOff,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = track.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = track.artist,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    items(hiddenTracks, key = { it.id }) { track ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPlayTrack(track, hiddenTracks, "lib_hidden_${track.id}") }
-                        ) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(track.title, style = MaterialTheme.typography.titleMedium)
-                                    Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(onClick = { onRestoreTrack(track) }) {
-                                    Icon(Icons.Filled.RestoreFromTrash, contentDescription = "Restore track")
-                                }
-                                IconButton(onClick = { onDeleteTrack(track) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Delete permanently", tint = MaterialTheme.colorScheme.error)
+
+                    if (standaloneHiddenTracks.isNotEmpty()) {
+                        item(key = "hidden_tracks_header") {
+                            Text(
+                                text = stringResource(R.string.hidden_tracks_header, standaloneHiddenTracks.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(standaloneHiddenTracks, key = { it.id }) { track ->
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hidden_track_card_${track.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = listOfNotNull(
+                                                track.artist.takeIf { it.isNotBlank() },
+                                                resolveFolderDisplayName(track).takeIf { it.isNotBlank() }
+                                            ).joinToString(" • "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRestoreTrack(track) },
+                                        modifier = Modifier.testTag("restore_hidden_track_${track.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.RestoreFromTrash,
+                                            contentDescription = stringResource(R.string.hidden_remove_from_hidden_cd),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deleteHiddenTrackConfirm = track },
+                                        modifier = Modifier.testTag("delete_hidden_track_${track.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = stringResource(R.string.hidden_delete_cd),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1732,18 +2185,66 @@ fun LibraryScreen(
     removeLibraryConfirmTrack?.let { target ->
         AlertDialog(
             onDismissRequest = { removeLibraryConfirmTrack = null },
-            title = { Text("Remove from library?") },
+            title = { Text("Move to Hidden?") },
             text = {
-                Text("'${target.title}' will be removed from your library and queue, while keeping the audio file on your device.")
+                Text("'${target.title}' will be moved to the Hidden tab and cannot be played or rescanned until removed from Hidden. The file on your device will not be deleted.")
             },
             confirmButton = {
                 Button(onClick = {
                     removeLibraryConfirmTrack = null
                     onRemoveFromLibrary(target)
-                }) { Text("Remove") }
+                }) { Text("Move to Hidden") }
             },
             dismissButton = {
                 TextButton(onClick = { removeLibraryConfirmTrack = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Delete Hidden Folder Confirmation Dialog
+    deleteHiddenFolderConfirm?.let { (folder, folderTracks) ->
+        AlertDialog(
+            onDismissRequest = { deleteHiddenFolderConfirm = null },
+            title = { Text(stringResource(R.string.hidden_delete_folder_title)) },
+            text = { Text(stringResource(R.string.hidden_delete_folder_message, folder.displayName)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteHiddenFolderConfirm = null
+                        onDeleteHiddenFolder(folder, folderTracks)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(stringResource(R.string.hidden_delete_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteHiddenFolderConfirm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Delete Hidden Track Confirmation Dialog
+    deleteHiddenTrackConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteHiddenTrackConfirm = null },
+            title = { Text(stringResource(R.string.hidden_delete_track_title)) },
+            text = { Text(stringResource(R.string.hidden_delete_track_message, target.title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteHiddenTrackConfirm = null
+                        onDeleteTrack(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(stringResource(R.string.hidden_delete_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteHiddenTrackConfirm = null }) { Text("Cancel") }
             }
         )
     }

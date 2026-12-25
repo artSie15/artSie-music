@@ -10,6 +10,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.ExcludedTracksStore
@@ -27,6 +29,11 @@ data class LocalScanOptions(
     val filterNonMusicAudio: Boolean = true,
     val skipNomediaFolders: Boolean = true,
     val ignoreShortAudioSeconds: Int = 15
+)
+
+data class ImportMediaResult(
+    val importedCount: Int,
+    val skippedHiddenCount: Int
 )
 
 class LocalLibraryScanner(
@@ -52,27 +59,13 @@ class LocalLibraryScanner(
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun hasVideoPermission(): Boolean {
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_VIDEO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-    }
-
     suspend fun scanMediaStore(
         options: LocalScanOptions = LocalScanOptions(),
         respectExclusions: Boolean = true
     ): Int = withContext(Dispatchers.IO) {
-        val canReadAudio = hasAudioPermission()
-        val canReadVideo = hasVideoPermission()
-        if (!canReadAudio && !canReadVideo) {
-            logger.log("Scanner", "MediaStore scan skipped: neither audio nor video permission granted")
+        if (!hasAudioPermission()) {
+            logger.log("Scanner", "MediaStore scan skipped: audio permission not granted")
             return@withContext 0
-        }
-        if (!respectExclusions) {
-            excludedTracksStore?.clearAll()
         }
 
         val discovered = mutableListOf<Track>()
@@ -103,7 +96,7 @@ class LocalLibraryScanner(
         var skippedShort = 0
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-        if (canReadAudio) runCatching {
+        runCatching {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -157,34 +150,39 @@ class LocalLibraryScanner(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    if (respectExclusions &&
-                        excludedTracksStore?.isExcluded(trackId, contentUri.toString(), folderPath, fileName) == true
+                    if (excludedTracksStore?.isFolderExcluded(folderPath) == true ||
+                        excludedTracksStore?.isExcluded(trackId, contentUri.toString(), folderPath, fileName) == true ||
+                        existing?.isHidden == true
                     ) {
                         continue
                     }
                     val ext = fileName.substringAfterLast('.', "")
                     val mime = cursor.getString(mimeCol) ?: ""
                     val codec = AudioCodec.fromExtensionOrMime(if (ext.isNotBlank()) ext else mime)
-                    val albumId = cursor.getLong(albumIdCol)
-                    val mediaStoreArtUri = ContentUris.withAppendedId(
-                        Uri.parse("content://media/external/audio/albumart"),
-                        albumId
-                    )
-                    val hasAlbumArt = albumArtValidCache.getOrPut(albumId) {
-                        isContentUriReadable(mediaStoreArtUri)
-                    }
+                    val preservedArtwork = existing?.artworkUri
+                        ?.takeIf { isValidPreservedArtworkUri(it) }
+                        ?: findPreferredCachedArtworkUri(artworkCacheDir, trackId)
 
                     val audioSpec = probeAudioSpec(
                         uri = contentUri,
-                        embeddedCacheTarget = if (!hasAlbumArt) {
+                        embeddedCacheTarget = if (preservedArtwork == null) {
                             java.io.File(artworkCacheDir, "emb_$trackId.jpg")
                         } else null
                     )
                     val resolvedArtworkUri = when {
-                        hasAlbumArt -> mediaStoreArtUri.toString()
+                        preservedArtwork != null -> preservedArtwork
                         !audioSpec.extractedArtworkUri.isNullOrBlank() -> audioSpec.extractedArtworkUri
-                        !existing?.artworkUri.isNullOrBlank() -> existing?.artworkUri
-                        else -> findCachedArtworkUri(artworkCacheDir, trackId)
+                        else -> {
+                            val albumId = cursor.getLong(albumIdCol)
+                            val mediaStoreArtUri = ContentUris.withAppendedId(
+                                Uri.parse("content://media/external/audio/albumart"),
+                                albumId
+                            )
+                            val hasAlbumArt = albumArtValidCache.getOrPut(albumId) {
+                                isContentUriReadable(mediaStoreArtUri)
+                            }
+                            if (hasAlbumArt) mediaStoreArtUri.toString() else findCachedArtworkUri(artworkCacheDir, trackId)
+                        }
                     }
                     val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Unknown Artist"
 
@@ -240,173 +238,134 @@ class LocalLibraryScanner(
             "Indexed ${discovered.size} MediaStore audio tracks (skipped: nonMusic=$skippedNonMusic, nomedia=$skippedNomedia, short=$skippedShort)"
         )
 
-        val videoCount = if (canReadVideo) {
-            scanMediaStoreVideos(existingById, nomediaDirCache, artworkCacheDir, options, respectExclusions)
-        } else {
-            0
-        }
-        discovered.size + videoCount
+        discovered.size
     }
 
-    private suspend fun scanMediaStoreVideos(
-        existingById: Map<String, Track>,
-        nomediaDirCache: HashMap<String, Boolean>,
-        artworkCacheDir: java.io.File,
-        options: LocalScanOptions,
-        respectExclusions: Boolean
-    ): Int {
-        val discoveredVideos = mutableListOf<Track>()
-        val projection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.TITLE,
-            MediaStore.Video.Media.ARTIST,
-            MediaStore.Video.Media.ALBUM,
-            MediaStore.Video.Media.DURATION,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.MIME_TYPE,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.DATA
-        ).let { base ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                base + MediaStore.Video.Media.RELATIVE_PATH
-            } else base
-        }
+    suspend fun importDocumentUris(
+        uris: List<Uri>,
+        defaultFolderLabel: String,
+        forceVideo: Boolean = false
+    ): ImportMediaResult = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext ImportMediaResult(0, 0)
+        val existingById = trackDao.getAllTracksSnapshot().associateBy { it.id }
+        val artworkCacheDir = java.io.File(context.filesDir, "artwork_cache").apply { mkdirs() }
+        val discovered = mutableListOf<Track>()
+        var skippedHidden = 0
 
-        var skipped = 0
-        runCatching {
-            context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
-                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.ARTIST)
-                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.ALBUM)
-                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
-                val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
-                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
-                } else -1
-
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idCol)
-                    val trackId = "msv_$id"
-                    val existing = existingById[trackId]
-                    val fileName = cursor.getString(nameCol) ?: "video_$id.mp4"
-                    val ext = fileName.substringAfterLast('.', "").lowercase()
-                    val mime = cursor.getString(mimeCol).orEmpty()
-                    if (ext !in videoExtensions && !mime.startsWith("video/")) continue
-
-                    val rawPath = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
-                    val relPath = if (relPathCol >= 0) cursor.getString(relPathCol).orEmpty().trimEnd('/') else ""
-                    val folderPath = when {
-                        rawPath.contains('/') -> rawPath.substringBeforeLast('/')
-                        relPath.isNotBlank() -> "/storage/emulated/0/$relPath"
-                        else -> "Movies"
-                    }
-                    val durationMs = cursor.getLong(durCol).coerceAtLeast(0L)
-
-                    if (options.filterNonMusicAudio && isNonMusicVideo(folderPath, fileName)) {
-                        skipped++
-                        continue
-                    }
-                    if (options.skipNomediaFolders && hasNomediaMarkerCached(folderPath, nomediaDirCache)) {
-                        skipped++
-                        continue
-                    }
-                    if (shouldSkipForDuration(durationMs, options.ignoreShortAudioSeconds)) {
-                        skipped++
-                        continue
-                    }
-
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    )
-                    if (respectExclusions &&
-                        excludedTracksStore?.isExcluded(trackId, contentUri.toString(), folderPath, fileName) == true
-                    ) {
-                        continue
-                    }
-                    val spec = probeAudioSpec(
-                        uri = contentUri,
-                        embeddedCacheTarget = java.io.File(artworkCacheDir, "emb_$trackId.jpg"),
-                        isVideo = true
-                    )
-                    val resolvedArt = spec.extractedArtworkUri
-                        ?: existing?.artworkUri
-                        ?: findCachedArtworkUri(artworkCacheDir, trackId)
-                    val codec = AudioCodec.fromExtensionOrMime(if (ext.isNotBlank()) ext else mime)
-                    val artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" }
-                        ?: spec.artist?.takeIf { it.isNotBlank() }
-                        ?: "Video"
-                    val album = cursor.getString(albumCol)?.takeIf { it.isNotBlank() && it != "<unknown>" }
-                        ?: folderPath.substringAfterLast('/').ifBlank { "Videos" }
-                    val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() }
-                        ?: spec.title?.takeIf { it.isNotBlank() }
-                        ?: fileName.substringBeforeLast('.')
-
-                    discoveredVideos.add(
-                        Track(
-                            id = trackId,
-                            title = title,
-                            artist = artist,
-                            albumArtist = spec.albumArtist ?: artist,
-                            album = album,
-                            durationMs = durationMs.takeIf { it > 0L } ?: spec.durationMs,
-                            uri = contentUri.toString(),
-                            artworkUri = resolvedArt,
-                            folderPath = folderPath,
-                            fileName = fileName,
-                            sourceType = SourceType.LOCAL,
-                            codec = codec,
-                            sampleRateHz = spec.sampleRateHz,
-                            bitDepth = spec.bitDepth,
-                            bitrateKbps = spec.bitrateKbps,
-                            channels = spec.channels,
-                            isLiked = existing?.isLiked ?: false,
-                            likeOrder = existing?.likeOrder ?: 0,
-                            isHidden = existing?.isHidden ?: false,
-                            lyricsOffsetMs = existing?.lyricsOffsetMs ?: 0L,
-                            playCount = existing?.playCount ?: 0,
-                            lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-                            skipCount = existing?.skipCount ?: 0
-                        )
-                    )
-                }
+        for (uri in uris) {
+            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            val rawName = doc?.name?.takeIf { it.isNotBlank() }
+                ?: queryDisplayName(uri)
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: if (forceVideo) "video_${uri.hashCode()}" else "audio_${uri.hashCode()}"
+            val mime = runCatching {
+                doc?.type?.takeIf { it.isNotBlank() } ?: context.contentResolver.getType(uri)
+            }.getOrNull().orEmpty()
+            var ext = rawName.substringAfterLast('.', "").lowercase()
+            if (ext.isBlank() && mime.isNotBlank()) {
+                ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty().lowercase()
             }
-        }.onFailure { err ->
-            logger.log("Scanner", "MediaStore video query failed: ${err.message}")
-        }
+            val isVideo = forceVideo || ext in videoExtensions || mime.startsWith("video/")
+            val fileName = when {
+                rawName.contains('.') -> rawName
+                ext.isNotBlank() -> "$rawName.$ext"
+                isVideo -> "$rawName.mp4"
+                else -> "$rawName.m4a"
+            }
+            val resolvedExt = fileName.substringAfterLast('.', "").lowercase()
+            if (!isVideo && resolvedExt !in supportedExtensions && !mime.startsWith("audio/") && mime != "application/ogg") {
+                continue
+            }
 
-        if (discoveredVideos.isNotEmpty()) {
-            trackDao.upsertTracks(discoveredVideos)
-            folderDao.upsertFolder(
-                LibraryFolder(
-                    uri = "mediastore://internal_video",
-                    displayName = "Device Videos (MediaStore)",
-                    storageType = "Internal",
-                    isAvailable = true,
-                    trackCount = discoveredVideos.size,
-                    lastScannedAt = System.currentTimeMillis()
+            val trackId = "saf_${uri.toString().hashCode()}"
+            val existing = existingById[trackId]
+            if (existing?.isHidden == true ||
+                excludedTracksStore?.isExcluded(trackId, uri.toString(), defaultFolderLabel, fileName) == true
+            ) {
+                skippedHidden++
+                continue
+            }
+
+            val preservedArtwork = existing?.artworkUri
+                ?.takeIf { isValidPreservedArtworkUri(it) }
+                ?: findPreferredCachedArtworkUri(artworkCacheDir, trackId)
+            val spec = probeAudioSpec(
+                uri = uri,
+                embeddedCacheTarget = if (preservedArtwork == null) {
+                    java.io.File(artworkCacheDir, "emb_$trackId.jpg")
+                } else null,
+                isVideo = isVideo
+            )
+            val resolvedArt = preservedArtwork
+                ?: spec.extractedArtworkUri
+                ?: findCachedArtworkUri(artworkCacheDir, trackId)
+            val codecInput = if (resolvedExt.isNotBlank()) resolvedExt else mime
+            val codec = AudioCodec.fromExtensionOrMime(codecInput).let { detected ->
+                if (isVideo && detected == AudioCodec.OPUS) AudioCodec.M4A else detected
+            }
+            val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { fileName }
+            val defaultArtist = if (isVideo) "Video" else "Unknown Artist"
+
+            discovered.add(
+                Track(
+                    id = trackId,
+                    title = spec.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+                    artist = spec.artist?.takeIf { it.isNotBlank() } ?: defaultArtist,
+                    albumArtist = spec.albumArtist?.takeIf { it.isNotBlank() }
+                        ?: spec.artist?.takeIf { it.isNotBlank() }
+                        ?: defaultArtist,
+                    album = spec.album?.takeIf { it.isNotBlank() } ?: defaultFolderLabel,
+                    durationMs = spec.durationMs,
+                    uri = uri.toString(),
+                    artworkUri = resolvedArt,
+                    folderPath = defaultFolderLabel,
+                    fileName = fileName,
+                    sourceType = SourceType.LOCAL,
+                    codec = codec,
+                    sampleRateHz = spec.sampleRateHz,
+                    bitDepth = spec.bitDepth,
+                    bitrateKbps = spec.bitrateKbps,
+                    channels = spec.channels,
+                    isLiked = existing?.isLiked ?: false,
+                    likeOrder = existing?.likeOrder ?: 0,
+                    isHidden = false,
+                    lyricsOffsetMs = existing?.lyricsOffsetMs ?: 0L,
+                    playCount = existing?.playCount ?: 0,
+                    lastPlayedAt = existing?.lastPlayedAt ?: 0L,
+                    skipCount = existing?.skipCount ?: 0
                 )
             )
         }
-        logger.log("Scanner", "Indexed ${discoveredVideos.size} MediaStore videos (skipped=$skipped)")
-        return discoveredVideos.size
+
+        if (discovered.isNotEmpty()) {
+            trackDao.upsertTracks(discovered)
+        }
+        logger.log("Scanner", "Manually imported ${discovered.size} file(s) into '$defaultFolderLabel' (skippedHidden=$skippedHidden)")
+        ImportMediaResult(discovered.size, skippedHidden)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) cursor.getString(col) else null
+                } else null
+            }
+        }.getOrNull()
     }
 
     suspend fun scanSafFolder(
         treeUri: Uri,
         storageLabel: String = "SAF / External",
         options: LocalScanOptions = LocalScanOptions(),
-        respectExclusions: Boolean = false
+        respectExclusions: Boolean = true
     ): Int = withContext(Dispatchers.IO) {
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
         if (rootDoc == null || !rootDoc.exists() || !rootDoc.canRead()) {
@@ -415,16 +374,18 @@ class LocalLibraryScanner(
             return@withContext 0
         }
 
+        val folderName = rootDoc.name ?: "Custom Music Folder"
+        if (excludedTracksStore?.isFolderExcluded(folderName, treeUri.toString()) == true) {
+            logger.log("Scanner", "SAF folder '$folderName' skipped: currently in Hidden")
+            return@withContext 0
+        }
+
         val existingById = trackDao.getAllTracksSnapshot().associateBy { it.id }
         val artworkCacheDir = java.io.File(context.filesDir, "artwork_cache").apply { mkdirs() }
         val discovered = mutableListOf<Track>()
-        val folderName = rootDoc.name ?: "Custom Music Folder"
         traverseDocumentTree(rootDoc, folderName, discovered, existingById, artworkCacheDir, options, respectExclusions)
 
         if (discovered.isNotEmpty()) {
-            if (!respectExclusions) {
-                excludedTracksStore?.unexcludeTracks(discovered)
-            }
             trackDao.upsertTracks(discovered)
         }
         folderDao.upsertFolder(
@@ -452,13 +413,17 @@ class LocalLibraryScanner(
         depth: Int = 0
     ) {
         if (depth > 6) return
+        if (excludedTracksStore?.isFolderExcluded(folderPath) == true) return
         val children = dir.listFiles()
         if (options.skipNomediaFolders && children.any { it.isFile && it.name.equals(".nomedia", ignoreCase = true) }) {
             return
         }
         for (child in children) {
             if (child.isDirectory) {
-                traverseDocumentTree(child, "$folderPath/${child.name ?: "dir"}", out, existingById, artworkCacheDir, options, respectExclusions, depth + 1)
+                val childPath = "$folderPath/${child.name ?: "dir"}"
+                if (excludedTracksStore?.isFolderExcluded(childPath) != true) {
+                    traverseDocumentTree(child, childPath, out, existingById, artworkCacheDir, options, respectExclusions, depth + 1)
+                }
             } else if (child.isFile) {
                 val name = child.name ?: continue
                 val ext = name.substringAfterLast('.', "").lowercase()
@@ -467,22 +432,27 @@ class LocalLibraryScanner(
                         continue
                     }
                     val trackId = "saf_${child.uri.toString().hashCode()}"
-                    if (respectExclusions &&
+                    val existing = existingById[trackId]
+                    if (existing?.isHidden == true ||
                         excludedTracksStore?.isExcluded(trackId, child.uri.toString(), folderPath, name) == true
                     ) {
                         continue
                     }
-                    val existing = existingById[trackId]
+                    val preservedArtwork = existing?.artworkUri
+                        ?.takeIf { isValidPreservedArtworkUri(it) }
+                        ?: findPreferredCachedArtworkUri(artworkCacheDir, trackId)
                     val spec = probeAudioSpec(
                         uri = child.uri,
-                        embeddedCacheTarget = java.io.File(artworkCacheDir, "emb_$trackId.jpg"),
+                        embeddedCacheTarget = if (preservedArtwork == null) {
+                            java.io.File(artworkCacheDir, "emb_$trackId.jpg")
+                        } else null,
                         isVideo = ext in videoExtensions
                     )
                     if (shouldSkipForDuration(spec.durationMs, options.ignoreShortAudioSeconds)) {
                         continue
                     }
-                    val resolvedArt = spec.extractedArtworkUri
-                        ?: existing?.artworkUri
+                    val resolvedArt = preservedArtwork
+                        ?: spec.extractedArtworkUri
                         ?: findCachedArtworkUri(artworkCacheDir, trackId)
                     val codec = AudioCodec.fromExtensionOrMime(ext)
                     val fallbackTitle = name.substringBeforeLast('.')
@@ -526,13 +496,38 @@ class LocalLibraryScanner(
         }.getOrDefault(false)
     }
 
-    private fun findCachedArtworkUri(cacheDir: java.io.File, trackId: String): String? {
+    private fun isValidPreservedArtworkUri(uriStr: String): Boolean {
+        val trimmed = uriStr.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.startsWith("content://media/external/audio/albumart")) return false
+        if (trimmed.startsWith("file://")) {
+            val path = Uri.parse(trimmed).path ?: return false
+            val f = java.io.File(path)
+            return f.exists() && f.length() > 512L
+        }
+        return trimmed.startsWith("http")
+    }
+
+    private fun findPreferredCachedArtworkUri(cacheDir: java.io.File, trackId: String): String? {
         val safeKey = trackId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(96)
-        val cached = listOf(
-            java.io.File(cacheDir, "art_$safeKey.jpg"),
+        val latestCustom = cacheDir.listFiles()
+            ?.filter { it.isFile && it.length() > 512L && it.name.startsWith("custom_${safeKey}_") }
+            ?.maxByOrNull { it.lastModified() }
+        if (latestCustom != null) return Uri.fromFile(latestCustom).toString()
+
+        val preferred = listOf(
+            java.io.File(cacheDir, "emb_hd_$safeKey.jpg"),
             java.io.File(cacheDir, "emb_$safeKey.jpg")
         ).firstOrNull { it.exists() && it.length() > 512L }
-        return cached?.let { Uri.fromFile(it).toString() }
+        return preferred?.let { Uri.fromFile(it).toString() }
+    }
+
+    private fun findCachedArtworkUri(cacheDir: java.io.File, trackId: String): String? {
+        val preferred = findPreferredCachedArtworkUri(cacheDir, trackId)
+        if (preferred != null) return preferred
+        val safeKey = trackId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(96)
+        val cached = java.io.File(cacheDir, "art_$safeKey.jpg")
+        return cached.takeIf { it.exists() && it.length() > 512L }?.let { Uri.fromFile(it).toString() }
     }
 
     private data class ProbedAudioSpec(

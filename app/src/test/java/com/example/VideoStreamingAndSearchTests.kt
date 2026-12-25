@@ -262,4 +262,55 @@ class VideoStreamingAndSearchTests {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun downloadedVideoContainerFlagsWorkForLocalAndYtmPrefixedFiles() {
+        val privateMp4 = com.example.data.model.Track(
+            id = "ytm_abc123",
+            title = "Song Video",
+            artist = "Artist",
+            uri = "file:///data/user/0/com.example/files/offline_videos/abc123.mp4",
+            fileName = "abc123.mp4",
+            sourceType = com.example.data.model.SourceType.LOCAL,
+            codec = com.example.data.model.AudioCodec.M4A
+        )
+        assertTrue(privateMp4.hasDirectVideoContainer)
+        assertTrue(privateMp4.canPlayVideoMode)
+
+        val mediaStoreMp4 = com.example.data.model.Track(
+            id = "msv_42",
+            title = "Public Video",
+            artist = "Artist",
+            uri = "content://media/external/video/media/42",
+            fileName = "Public Video.mp4",
+            sourceType = com.example.data.model.SourceType.LOCAL,
+            codec = com.example.data.model.AudioCodec.M4A
+        )
+        assertTrue(mediaStoreMp4.hasDirectVideoContainer)
+        assertTrue(mediaStoreMp4.canPlayVideoMode)
+
+        val safMp4 = com.example.data.model.Track(
+            id = "dlv_abc123",
+            title = "SAF Video",
+            artist = "Artist",
+            uri = "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fvideo_99",
+            fileName = "SAF Video.mp4",
+            sourceType = com.example.data.model.SourceType.LOCAL,
+            codec = com.example.data.model.AudioCodec.M4A
+        )
+        assertTrue(safMp4.hasDirectVideoContainer)
+        assertTrue(safMp4.canPlayVideoMode)
+
+        val onlineAudioOnly = com.example.data.model.Track(
+            id = "ytm_xyz",
+            title = "Online Song",
+            artist = "Artist",
+            uri = "ytm://play/xyz",
+            fileName = "Online Song.opus",
+            sourceType = com.example.data.model.SourceType.STREAMING,
+            codec = com.example.data.model.AudioCodec.OPUS
+        )
+        assertFalse(onlineAudioOnly.hasDirectVideoContainer)
+        assertTrue(onlineAudioOnly.canPlayVideoMode)
+    }
 }
