@@ -676,7 +676,8 @@ class InnerTubeClient(
         excludedClients: Set<String> = emptySet(),
         excludedUrls: Set<String> = emptySet(),
         targetHeightPx: Int = 0,
-        preferredContainer: String? = null
+        preferredContainer: String? = null,
+        audioOnly: Boolean = false
     ): Result<List<DownloadFormatOption>> = withContext(Dispatchers.IO) {
         val isSignedIn = authCookieStore.authState.value.isSignedIn
         val profilesByName = buildPlayerClientProfiles(isSignedIn)
@@ -729,11 +730,13 @@ class InnerTubeClient(
             val fresh = candidates.filter { it.streamUrl !in excludedUrls }
             if (fresh.isEmpty()) return
             rawAudio.addAll(fresh.filter { !it.isVideo })
-            rawVideo.addAll(fresh.filter { it.isVideo })
+            if (!audioOnly) {
+                rawVideo.addAll(fresh.filter { it.isVideo })
+            }
 
             val (clientAudio, clientVideo) = pairAndFilterCandidates(
                 rawAudio = rawAudio.toList(),
-                rawVideo = rawVideo.toList(),
+                rawVideo = if (audioOnly) emptyList() else rawVideo.toList(),
                 excludedUrls = excludedUrls
             )
             // Verify representative candidates from this client (and cross-client pairs)
@@ -756,12 +759,16 @@ class InnerTubeClient(
                         .flatMap { group -> group.take(3) }
                     distinctContainers.sortedByDescending { it.bitrateKbps }.take(8)
                 }
-            val newVideo = clientVideo.filter { opt ->
-                verifiedVideo.none { it.streamUrl == opt.streamUrl && it.companionAudioUrl == opt.companionAudioUrl }
+            val newVideo = if (audioOnly) {
+                emptyList()
+            } else {
+                clientVideo.filter { opt ->
+                    verifiedVideo.none { it.streamUrl == opt.streamUrl && it.companionAudioUrl == opt.companionAudioUrl }
+                }
             }
             val verifiedFromBatch = verifyDownloadCandidatesParallel(
                 audioCandidates = prioritizedAudio,
-                videoCandidates = prioritizeCandidatesForProbe(newVideo, targetHeightPx, preferredContainer),
+                videoCandidates = if (audioOnly) emptyList() else prioritizeCandidatesForProbe(newVideo, targetHeightPx, preferredContainer),
                 alreadyVerifiedAudio = verifiedAudio,
                 alreadyVerifiedVideo = verifiedVideo
             )
@@ -780,7 +787,7 @@ class InnerTubeClient(
             }
         }
 
-        // Try healthy clients in order until we have VERIFIED accessible audio + video options
+        // Try healthy clients in order until we have VERIFIED accessible audio (+ video when requested)
         for (name in orderedNames) {
             val profile = profilesByName[name] ?: continue
             val res = runCatching {
@@ -815,6 +822,17 @@ class InnerTubeClient(
                 logger.log("InnerTube", "Format list failed on ${profile.clientName} for $videoId: ${err.message}")
             }
 
+            if (audioOnly) {
+                val wantExt = preferredContainer?.trim()?.trimStart('.')?.lowercase(java.util.Locale.US)
+                val hasMatchingAudio = if (!wantExt.isNullOrBlank()) {
+                    verifiedAudio.any { it.ext.equals(wantExt, ignoreCase = true) || it.container.equals(wantExt, ignoreCase = true) }
+                } else {
+                    verifiedAudio.isNotEmpty()
+                }
+                if (hasMatchingAudio) break
+                continue
+            }
+
             val wantMp4 = preferredContainer.isNullOrBlank() ||
                 preferredContainer.equals("MP4", ignoreCase = true) ||
                 preferredContainer.equals("mp4", ignoreCase = true)
@@ -835,7 +853,9 @@ class InnerTubeClient(
         val wantMp4Fallback = preferredContainer.isNullOrBlank() ||
             preferredContainer.equals("MP4", ignoreCase = true) ||
             preferredContainer.equals("mp4", ignoreCase = true)
-        val needsMoreVideo = if (targetHeightPx > 0) {
+        val needsMoreVideo = if (audioOnly) {
+            false
+        } else if (targetHeightPx > 0) {
             verifiedVideo.none { opt -> opt.heightPx == targetHeightPx && (!wantMp4Fallback || isAvcOrProgressiveMp4(opt)) }
         } else {
             verifiedVideo.filter { isAvcOrProgressiveMp4(it) }.maxOfOrNull { it.heightPx }.let { (it ?: 0) < 720 }
@@ -857,7 +877,9 @@ class InnerTubeClient(
         }
 
         // Fallback to Piped/Invidious if still missing verified audio or high-res/target MP4 video
-        val stillNeedsMoreVideo = if (targetHeightPx > 0) {
+        val stillNeedsMoreVideo = if (audioOnly) {
+            false
+        } else if (targetHeightPx > 0) {
             verifiedVideo.none { opt -> opt.heightPx == targetHeightPx && (!wantMp4Fallback || isAvcOrProgressiveMp4(opt)) }
         } else {
             verifiedVideo.filter { isAvcOrProgressiveMp4(it) }.maxOfOrNull { it.heightPx }.let { (it ?: 0) < 720 }
@@ -873,7 +895,7 @@ class InnerTubeClient(
 
         // Final cross-client pairing pass: if we have verified audio + raw video-only streams that
         // weren't paired within their own client, try pairing them now with verified audio.
-        if (verifiedAudio.isNotEmpty() && rawVideo.isNotEmpty()) {
+        if (!audioOnly && verifiedAudio.isNotEmpty() && rawVideo.isNotEmpty()) {
             val alreadyKeys = verifiedVideo.mapTo(HashSet()) { "${it.heightPx}_${it.ext}_${it.streamUrl}" }
             val extraPaired = buildCrossClientVideoPairs(verifiedAudio, rawVideo, excludedUrls)
                 .filter { "${it.heightPx}_${it.ext}_${it.streamUrl}" !in alreadyKeys }
@@ -892,8 +914,35 @@ class InnerTubeClient(
         if (combined.isNotEmpty()) {
             Result.success(combined)
         } else {
-            Result.failure(IllegalStateException(formatFriendlyStreamError(lastError, preferVideo = true)))
+            Result.failure(IllegalStateException(formatFriendlyStreamError(lastError, preferVideo = !audioOnly)))
         }
+    }
+
+    suspend fun fetchDownloadAudioRetryCandidates(
+        videoId: String,
+        preferredContainer: String? = null,
+        preferredBitrateKbps: Int = 0,
+        trackDurationMs: Long = 0L,
+        excludedClients: Set<String> = emptySet(),
+        excludedUrls: Set<String> = emptySet()
+    ): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
+        val formats = fetchDownloadFormats(
+            videoId = videoId,
+            trackDurationMs = trackDurationMs,
+            excludedClients = excludedClients,
+            excludedUrls = excludedUrls,
+            preferredContainer = preferredContainer,
+            audioOnly = true
+        ).getOrElse { return@withContext emptyList() }
+
+        val audioOnly = formats.filter { !it.isVideo && it.streamUrl !in excludedUrls }
+        if (audioOnly.isEmpty()) return@withContext emptyList()
+
+        rankAudioRetryCandidates(
+            candidates = audioOnly,
+            preferredContainer = preferredContainer,
+            preferredBitrateKbps = preferredBitrateKbps
+        )
     }
 
     suspend fun fetchDownloadVideoRetryCandidates(
@@ -1756,6 +1805,99 @@ class InnerTubeClient(
         return selected.take(56)
     }
 
+    private data class StreamProbeResult(
+        val accessible: Boolean,
+        val contentLengthBytes: Long = -1L,
+        val contentType: String? = null,
+        val magicBytes: ByteArray = ByteArray(0)
+    )
+
+    private fun refineAudioOptionWithProbe(
+        opt: DownloadFormatOption,
+        probe: StreamProbeResult
+    ): DownloadFormatOption {
+        val exactBytes = probe.contentLengthBytes.takeIf { it > 0L } ?: opt.estimatedSizeBytes
+        val b = probe.magicBytes
+        val serverMime = probe.contentType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        val magicSpec: AudioFormatSpec? = when {
+            b.size >= 4 && b[0] == 0x66.toByte() && b[1] == 0x4C.toByte() && b[2] == 0x61.toByte() && b[3] == 0x43.toByte() ->
+                AudioFormatSpec("flac", "FLAC", AudioCodec.FLAC, "audio/flac", "FLAC")
+            b.size >= 4 && b[0] == 0x4F.toByte() && b[1] == 0x67.toByte() && b[2] == 0x67.toByte() && b[3] == 0x53.toByte() ->
+                AudioFormatSpec("opus", "OPUS", AudioCodec.OPUS, "audio/ogg", "Opus")
+            b.size >= 3 && b[0] == 0x49.toByte() && b[1] == 0x44.toByte() && b[2] == 0x33.toByte() ->
+                AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
+            b.size >= 2 && (b[0].toInt() and 0xFF) == 0xFF && (b[1].toInt() and 0xE0) == 0xE0 ->
+                AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
+            b.size >= 12 && b[0] == 0x52.toByte() && b[1] == 0x49.toByte() && b[2] == 0x46.toByte() && b[3] == 0x46.toByte() &&
+                b[8] == 0x57.toByte() && b[9] == 0x41.toByte() && b[10] == 0x56.toByte() && b[11] == 0x45.toByte() ->
+                AudioFormatSpec("wav", "WAV", AudioCodec.WAV, "audio/wav", "WAV")
+            b.size >= 8 && b[4] == 0x66.toByte() && b[5] == 0x74.toByte() && b[6] == 0x79.toByte() && b[7] == 0x70.toByte() ->
+                AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
+            b.size >= 4 && b[0] == 0x1A.toByte() && b[1] == 0x45.toByte() && b[2] == 0xDF.toByte() && b[3] == 0xA3.toByte() ->
+                AudioFormatSpec("webm", "WEBM", if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM")
+            else -> null
+        }
+        val mimeSpec: AudioFormatSpec? = if (magicSpec == null && serverMime.isNotBlank() &&
+            serverMime != "application/octet-stream" && serverMime != "binary/octet-stream"
+        ) {
+            when {
+                serverMime.contains("flac") -> AudioFormatSpec("flac", "FLAC", AudioCodec.FLAC, "audio/flac", "FLAC")
+                serverMime.contains("webm") -> AudioFormatSpec("webm", "WEBM", if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM")
+                serverMime.contains("ogg") || serverMime.contains("opus") -> AudioFormatSpec("opus", "OPUS", AudioCodec.OPUS, "audio/ogg", "Opus")
+                serverMime.contains("mpeg") || serverMime.contains("mp3") -> AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
+                serverMime.contains("mp4") || serverMime.contains("m4a") || serverMime.contains("aac") -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
+                serverMime.contains("wav") -> AudioFormatSpec("wav", "WAV", AudioCodec.WAV, "audio/wav", "WAV")
+                else -> null
+            }
+        } else null
+        val chosenSpec = magicSpec ?: mimeSpec
+        return if (chosenSpec != null) {
+            opt.copy(
+                ext = chosenSpec.ext,
+                container = chosenSpec.container,
+                codec = chosenSpec.codec,
+                mimeType = chosenSpec.mimeType,
+                codecLabel = chosenSpec.codecLabel,
+                estimatedSizeBytes = exactBytes
+            )
+        } else {
+            opt.copy(estimatedSizeBytes = exactBytes)
+        }
+    }
+
+    private fun refineVideoOptionWithProbe(
+        opt: DownloadFormatOption,
+        videoProbe: StreamProbeResult,
+        audioProbe: StreamProbeResult?
+    ): DownloadFormatOption {
+        val videoBytes = videoProbe.contentLengthBytes
+        val audioBytes = audioProbe?.contentLengthBytes ?: -1L
+        val exactBytes = when {
+            opt.isAdaptiveVideo && videoBytes > 0L && audioBytes > 0L -> videoBytes + audioBytes
+            !opt.isAdaptiveVideo && videoBytes > 0L -> videoBytes
+            opt.isAdaptiveVideo && videoBytes > 0L && opt.estimatedSizeBytes <= 0L -> videoBytes
+            else -> opt.estimatedSizeBytes
+        }
+        val b = videoProbe.magicBytes
+        val detectedExtMime: Pair<String, String>? = when {
+            b.size >= 8 && b[4] == 0x66.toByte() && b[5] == 0x74.toByte() && b[6] == 0x79.toByte() && b[7] == 0x70.toByte() ->
+                "mp4" to "video/mp4"
+            b.size >= 4 && b[0] == 0x1A.toByte() && b[1] == 0x45.toByte() && b[2] == 0xDF.toByte() && b[3] == 0xA3.toByte() ->
+                "webm" to "video/webm"
+            else -> null
+        }
+        return if (detectedExtMime != null && !opt.isAdaptiveVideo) {
+            opt.copy(
+                ext = detectedExtMime.first,
+                container = if (detectedExtMime.first == "webm") "WebM" else "MP4",
+                mimeType = detectedExtMime.second,
+                estimatedSizeBytes = exactBytes
+            )
+        } else {
+            opt.copy(estimatedSizeBytes = exactBytes)
+        }
+    }
+
     private suspend fun verifyDownloadCandidatesParallel(
         audioCandidates: List<DownloadFormatOption>,
         videoCandidates: List<DownloadFormatOption>,
@@ -1763,15 +1905,15 @@ class InnerTubeClient(
         alreadyVerifiedVideo: List<DownloadFormatOption>
     ): Pair<List<DownloadFormatOption>, List<DownloadFormatOption>> = coroutineScope {
         val gate = Semaphore(6)
-        val urlProbeCache = ConcurrentHashMap<String, Boolean>()
+        val urlProbeCache = ConcurrentHashMap<String, StreamProbeResult>()
 
-        suspend fun probeOnce(url: String): Boolean {
+        suspend fun probeOnce(url: String): StreamProbeResult {
             urlProbeCache[url]?.let { return it }
             return gate.withPermit {
                 urlProbeCache[url]?.let { return@withPermit it }
-                val ok = verifyStreamAccessibleForDownload(url)
-                urlProbeCache[url] = ok
-                ok
+                val res = probeStreamForDownload(url)
+                urlProbeCache[url] = res
+                res
             }
         }
 
@@ -1779,7 +1921,8 @@ class InnerTubeClient(
             .distinctBy { it.streamUrl }
             .map { opt ->
                 async(Dispatchers.IO) {
-                    if (probeOnce(opt.streamUrl)) opt else null
+                    val res = probeOnce(opt.streamUrl)
+                    if (res.accessible) refineAudioOptionWithProbe(opt, res) else null
                 }
             }
         val audioOk = audioJobs.mapNotNull { it.await() }
@@ -1808,12 +1951,21 @@ class InnerTubeClient(
                 var foundAvcMp4 = false
                 for (opt in group) {
                     if (foundAvcMp4) break
+                    val compProbe: StreamProbeResult? = if (opt.isAdaptiveVideo && opt.companionAudioUrl.isNotBlank()) {
+                        urlProbeCache[opt.companionAudioUrl]?.takeIf { it.accessible }
+                            ?: if (opt.companionAudioUrl in knownGoodAudioUrls) {
+                                urlProbeCache[opt.companionAudioUrl]
+                            } else {
+                                probeOnce(opt.companionAudioUrl).takeIf { it.accessible }
+                            }
+                    } else null
                     val audioReady = !opt.isAdaptiveVideo || opt.companionAudioUrl.isBlank() ||
                         opt.companionAudioUrl in knownGoodAudioUrls ||
-                        probeOnce(opt.companionAudioUrl)
+                        compProbe != null
                     if (!audioReady) continue
-                    if (probeOnce(opt.streamUrl)) {
-                        hits.add(opt)
+                    val videoProbe = probeOnce(opt.streamUrl)
+                    if (videoProbe.accessible) {
+                        hits.add(refineVideoOptionWithProbe(opt, videoProbe, compProbe))
                         if (isAvcOrProgressiveMp4(opt)) {
                             foundAvcMp4 = true
                         }
@@ -1827,22 +1979,37 @@ class InnerTubeClient(
     }
 
     internal fun verifyStreamAccessibleForDownload(url: String): Boolean {
+        return probeStreamForDownload(url).accessible
+    }
+
+    private fun probeStreamForDownload(url: String): StreamProbeResult {
         val registered = StreamRequestHeadersRegistry.lookup(url)
         val ua = registered?.userAgent ?: userAgentForStreamUrl(url)
         val origin = if (registered != null) registered.originUrl else originForStreamUrl(url)
-        // First try standard Range header probe (matching DownloadManager & RangeChunkingDataSource)
-        if (probeUrlWithRange(url, ua, origin, useQueryRange = false)) return true
-        // For googlevideo.com/videoplayback, retry with &range=0-1023 query param and/or without Origin
-        if (isGoogleVideoPlaybackUrl(url)) {
-            if (origin != null && probeUrlWithRange(url, ua, originUrl = null, useQueryRange = false)) {
-                return true
-            }
-            if (probeUrlWithRange(url, ua, origin, useQueryRange = true)) return true
-            if (origin != null && probeUrlWithRange(url, ua, originUrl = null, useQueryRange = true)) {
-                return true
+        val attempts = buildList {
+            if (registered?.preferQueryRange == true) {
+                add(origin to true)
+                if (origin != null) add(null to true)
+                add(origin to false)
+                if (origin != null) add(null to false)
+            } else {
+                add(origin to false)
+                if (isGoogleVideoPlaybackUrl(url)) {
+                    if (origin != null) add(null to false)
+                    add(origin to true)
+                    if (origin != null) add(null to true)
+                }
             }
         }
-        return false
+        for ((attemptOrigin, useQueryRange) in attempts) {
+            val res = probeUrlWithRange(url, ua, attemptOrigin, useQueryRange = useQueryRange)
+            if (res.accessible) {
+                // Persist the exact working header/range mode so downloads avoid a 403 on the first request
+                StreamRequestHeadersRegistry.register(url, ua, attemptOrigin, preferQueryRange = useQueryRange)
+                return res
+            }
+        }
+        return StreamProbeResult(accessible = false)
     }
 
     private fun probeUrlWithRange(
@@ -1850,7 +2017,7 @@ class InnerTubeClient(
         userAgent: String,
         originUrl: String?,
         useQueryRange: Boolean
-    ): Boolean {
+    ): StreamProbeResult {
         return runCatching {
             val targetUrl = if (useQueryRange) {
                 YouTubeCipherSolver.replaceQueryParam(url, "range", "0-1023")
@@ -1871,18 +2038,56 @@ class InnerTubeClient(
                 reqBuilder.header("Range", "bytes=0-1023")
             }
             probeHttp.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code !in 200..299) return@use false
-                val contentType = resp.header("Content-Type").orEmpty().lowercase(java.util.Locale.US)
-                if (contentType.startsWith("text/html") ||
-                    contentType.startsWith("application/json") ||
-                    contentType.startsWith("text/plain")
+                if (resp.code !in 200..299) return@use StreamProbeResult(accessible = false)
+                val contentType = resp.header("Content-Type")
+                val lowerMime = contentType.orEmpty().lowercase(java.util.Locale.US)
+                if (lowerMime.startsWith("text/html") ||
+                    lowerMime.startsWith("application/json") ||
+                    lowerMime.startsWith("text/plain") ||
+                    lowerMime.contains("mpegurl") ||
+                    lowerMime.contains("dash+xml")
                 ) {
-                    return@use false
+                    return@use StreamProbeResult(accessible = false)
                 }
-                val firstByte = resp.body?.byteStream()?.read() ?: -1
-                firstByte != -1
+                val body = resp.body ?: return@use StreamProbeResult(accessible = false)
+                val stream = body.byteStream()
+                val header = ByteArray(64)
+                var totalRead = 0
+                while (totalRead < header.size) {
+                    val r = stream.read(header, totalRead, header.size - totalRead)
+                    if (r <= 0) break
+                    totalRead += r
+                }
+                if (totalRead <= 0) return@use StreamProbeResult(accessible = false)
+                val magic = header.copyOf(totalRead)
+                val asciiPrefix = magic.toString(Charsets.UTF_8).trimStart().lowercase(java.util.Locale.US)
+                if (asciiPrefix.startsWith("<!doctype") ||
+                    asciiPrefix.startsWith("<html") ||
+                    asciiPrefix.startsWith("<head") ||
+                    asciiPrefix.startsWith("#extm3u") ||
+                    asciiPrefix.startsWith("<mpd")
+                ) {
+                    return@use StreamProbeResult(accessible = false)
+                }
+                val contentRange = resp.header("Content-Range")
+                val rangeTotal = com.example.data.repository.DownloadManager.parseDocumentSizeFromContentRange(contentRange)
+                val isPartial = resp.code == 206 || contentRange != null
+                val bodyLen = body.contentLength()
+                val clenFromUrl = com.example.data.repository.DownloadManager.parseClenFromUrl(url)
+                val totalBytes = when {
+                    rangeTotal > 0L -> rangeTotal
+                    !isPartial && bodyLen > 0L -> bodyLen
+                    clenFromUrl > 0L -> clenFromUrl
+                    else -> -1L
+                }
+                StreamProbeResult(
+                    accessible = true,
+                    contentLengthBytes = totalBytes,
+                    contentType = contentType,
+                    magicBytes = magic
+                )
             }
-        }.getOrDefault(false)
+        }.getOrDefault(StreamProbeResult(accessible = false))
     }
 
     private suspend fun fetchPublicDownloadFormats(
@@ -3852,6 +4057,27 @@ class InnerTubeClient(
                 .take(16)
 
             return audioDeduped + videoDeduped
+        }
+
+        internal fun rankAudioRetryCandidates(
+            candidates: List<DownloadFormatOption>,
+            preferredContainer: String? = null,
+            preferredBitrateKbps: Int = 0
+        ): List<DownloadFormatOption> {
+            val wantExt = preferredContainer?.trim()?.trimStart('.')?.lowercase(java.util.Locale.US)
+            return candidates.sortedWith(
+                compareBy<DownloadFormatOption> { opt ->
+                    when {
+                        !wantExt.isNullOrBlank() && (opt.ext.equals(wantExt, ignoreCase = true) || opt.container.equals(wantExt, ignoreCase = true)) -> 0
+                        opt.ext.equals("m4a", ignoreCase = true) -> 1
+                        opt.ext.equals("webm", ignoreCase = true) -> 2
+                        opt.ext.equals("opus", ignoreCase = true) || opt.ext.equals("ogg", ignoreCase = true) -> 3
+                        else -> 4
+                    }
+                }.thenBy { opt ->
+                    if (preferredBitrateKbps > 0) kotlin.math.abs(opt.bitrateKbps - preferredBitrateKbps) else -opt.bitrateKbps
+                }.thenByDescending { it.estimatedSizeBytes > 0L }
+            )
         }
 
         internal fun rankVideoRetryCandidates(

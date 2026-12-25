@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class ClientStreamHeaders(
     val userAgent: String,
-    val originUrl: String?
+    val originUrl: String?,
+    val preferQueryRange: Boolean = false
 )
 
 /**
@@ -25,7 +26,12 @@ object StreamRequestHeadersRegistry {
     private const val MAX_ENTRIES = 600
     private val byUrl = ConcurrentHashMap<String, ClientStreamHeaders>()
 
-    fun register(url: String?, userAgent: String, originUrl: String?) {
+    fun register(
+        url: String?,
+        userAgent: String,
+        originUrl: String?,
+        preferQueryRange: Boolean = false
+    ) {
         if (url.isNullOrBlank() || !url.startsWith("http")) return
         if (byUrl.size > MAX_ENTRIES) {
             val iter = byUrl.keys.iterator()
@@ -38,7 +44,8 @@ object StreamRequestHeadersRegistry {
         }
         byUrl[url] = ClientStreamHeaders(
             userAgent = userAgent,
-            originUrl = originUrl?.takeIf { it.isNotBlank() }
+            originUrl = originUrl?.takeIf { it.isNotBlank() },
+            preferQueryRange = preferQueryRange
         )
     }
 

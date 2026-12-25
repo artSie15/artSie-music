@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import com.example.data.local.ExcludedTracksStore
 import com.example.data.local.FolderDao
 import com.example.data.local.TrackDao
 import com.example.data.model.AudioCodec
@@ -32,7 +33,8 @@ class LocalLibraryScanner(
     private val context: Context,
     private val trackDao: TrackDao,
     private val folderDao: FolderDao,
-    private val logger: DiagnosticLogger
+    private val logger: DiagnosticLogger,
+    private val excludedTracksStore: ExcludedTracksStore? = null
 ) {
     private val supportedExtensions = setOf(
         "flac", "alac", "wav", "aiff", "aif", "opus", "mp3", "m4a", "webm", "ogg", "aac",
@@ -59,12 +61,18 @@ class LocalLibraryScanner(
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
-    suspend fun scanMediaStore(options: LocalScanOptions = LocalScanOptions()): Int = withContext(Dispatchers.IO) {
+    suspend fun scanMediaStore(
+        options: LocalScanOptions = LocalScanOptions(),
+        respectExclusions: Boolean = true
+    ): Int = withContext(Dispatchers.IO) {
         val canReadAudio = hasAudioPermission()
         val canReadVideo = hasVideoPermission()
         if (!canReadAudio && !canReadVideo) {
             logger.log("Scanner", "MediaStore scan skipped: neither audio nor video permission granted")
             return@withContext 0
+        }
+        if (!respectExclusions) {
+            excludedTracksStore?.clearAll()
         }
 
         val discovered = mutableListOf<Track>()
@@ -149,6 +157,11 @@ class LocalLibraryScanner(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
+                    if (respectExclusions &&
+                        excludedTracksStore?.isExcluded(trackId, contentUri.toString(), folderPath, fileName) == true
+                    ) {
+                        continue
+                    }
                     val ext = fileName.substringAfterLast('.', "")
                     val mime = cursor.getString(mimeCol) ?: ""
                     val codec = AudioCodec.fromExtensionOrMime(if (ext.isNotBlank()) ext else mime)
@@ -228,7 +241,7 @@ class LocalLibraryScanner(
         )
 
         val videoCount = if (canReadVideo) {
-            scanMediaStoreVideos(existingById, nomediaDirCache, artworkCacheDir, options)
+            scanMediaStoreVideos(existingById, nomediaDirCache, artworkCacheDir, options, respectExclusions)
         } else {
             0
         }
@@ -239,7 +252,8 @@ class LocalLibraryScanner(
         existingById: Map<String, Track>,
         nomediaDirCache: HashMap<String, Boolean>,
         artworkCacheDir: java.io.File,
-        options: LocalScanOptions
+        options: LocalScanOptions,
+        respectExclusions: Boolean
     ): Int {
         val discoveredVideos = mutableListOf<Track>()
         val projection = arrayOf(
@@ -315,6 +329,11 @@ class LocalLibraryScanner(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
+                    if (respectExclusions &&
+                        excludedTracksStore?.isExcluded(trackId, contentUri.toString(), folderPath, fileName) == true
+                    ) {
+                        continue
+                    }
                     val spec = probeAudioSpec(
                         uri = contentUri,
                         embeddedCacheTarget = java.io.File(artworkCacheDir, "emb_$trackId.jpg"),
@@ -386,7 +405,8 @@ class LocalLibraryScanner(
     suspend fun scanSafFolder(
         treeUri: Uri,
         storageLabel: String = "SAF / External",
-        options: LocalScanOptions = LocalScanOptions()
+        options: LocalScanOptions = LocalScanOptions(),
+        respectExclusions: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
         if (rootDoc == null || !rootDoc.exists() || !rootDoc.canRead()) {
@@ -399,9 +419,12 @@ class LocalLibraryScanner(
         val artworkCacheDir = java.io.File(context.filesDir, "artwork_cache").apply { mkdirs() }
         val discovered = mutableListOf<Track>()
         val folderName = rootDoc.name ?: "Custom Music Folder"
-        traverseDocumentTree(rootDoc, folderName, discovered, existingById, artworkCacheDir, options)
+        traverseDocumentTree(rootDoc, folderName, discovered, existingById, artworkCacheDir, options, respectExclusions)
 
         if (discovered.isNotEmpty()) {
+            if (!respectExclusions) {
+                excludedTracksStore?.unexcludeTracks(discovered)
+            }
             trackDao.upsertTracks(discovered)
         }
         folderDao.upsertFolder(
@@ -425,6 +448,7 @@ class LocalLibraryScanner(
         existingById: Map<String, Track>,
         artworkCacheDir: java.io.File,
         options: LocalScanOptions,
+        respectExclusions: Boolean,
         depth: Int = 0
     ) {
         if (depth > 6) return
@@ -434,7 +458,7 @@ class LocalLibraryScanner(
         }
         for (child in children) {
             if (child.isDirectory) {
-                traverseDocumentTree(child, "$folderPath/${child.name ?: "dir"}", out, existingById, artworkCacheDir, options, depth + 1)
+                traverseDocumentTree(child, "$folderPath/${child.name ?: "dir"}", out, existingById, artworkCacheDir, options, respectExclusions, depth + 1)
             } else if (child.isFile) {
                 val name = child.name ?: continue
                 val ext = name.substringAfterLast('.', "").lowercase()
@@ -443,6 +467,11 @@ class LocalLibraryScanner(
                         continue
                     }
                     val trackId = "saf_${child.uri.toString().hashCode()}"
+                    if (respectExclusions &&
+                        excludedTracksStore?.isExcluded(trackId, child.uri.toString(), folderPath, name) == true
+                    ) {
+                        continue
+                    }
                     val existing = existingById[trackId]
                     val spec = probeAudioSpec(
                         uri = child.uri,

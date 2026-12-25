@@ -57,7 +57,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -286,6 +292,10 @@ fun LibraryScreen(
     showCachedSongsFolder: Boolean = false,
     cachedOnlineSongs: List<CachedSongEntry> = emptyList(),
     onRemoveCachedSong: (CachedSongEntry) -> Unit = {},
+    onPauseDownload: (DownloadTask) -> Unit = {},
+    onResumeDownload: (DownloadTask) -> Unit = {},
+    onStopDownload: (DownloadTask) -> Unit = {},
+    onRemoveDownload: (DownloadTask) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -327,8 +337,14 @@ fun LibraryScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val displayedTracks = remember(tracks, hiResOnly) {
-        val base = if (hiResOnly) tracks.filter { it.isHiRes } else tracks
+    val audioTracks = remember(tracks) {
+        tracks.filter { !it.hasDirectVideoContainer }
+    }
+    val videoTracks = remember(tracks) {
+        tracks.filter { it.hasDirectVideoContainer }.sortedBy { it.title.lowercase() }
+    }
+    val displayedTracks = remember(audioTracks, hiResOnly) {
+        val base = if (hiResOnly) audioTracks.filter { it.isHiRes } else audioTracks
         base.sortedBy { it.title.lowercase() }
     }
 
@@ -568,8 +584,156 @@ fun LibraryScreen(
                 }
             }
 
+            LibraryTab.VIDEOS -> {
+                val videoListState = rememberLazyListState()
+                val videoSectionMap = remember(videoTracks) {
+                    buildAlphabetIndexMap(videoTracks) { it.title }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        state = videoListState,
+                        contentPadding = PaddingValues(
+                            start = 4.dp,
+                            end = if (videoSectionMap.size > 1 && videoTracks.size > 6) 38.dp else 4.dp,
+                            top = 6.dp,
+                            bottom = 140.dp
+                        ),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("offline_videos_list")
+                    ) {
+                        if (videoTracks.isNotEmpty()) {
+                            item(key = "videos_shuffle_all") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Videocam,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (videoTracks.size == 1) {
+                                                stringResource(R.string.offline_videos_count_single)
+                                            } else {
+                                                stringResource(R.string.offline_videos_count_plural, videoTracks.size)
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onShuffleTracks(videoTracks) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("videos_shuffle_all_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.offline_videos_shuffle_all))
+                                    }
+                                }
+                            }
+                        } else {
+                            item(key = "videos_empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Videocam,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.offline_videos_empty),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        items(videoTracks, key = { it.id }, contentType = { "video_track_row" }) { track ->
+                            val key = "lib_video_${track.id}"
+                            TrackRowItem(
+                                track = track,
+                                isCurrent = track.id == currentTrackId,
+                                sharedKey = key,
+                                isSelectionMode = selectionMode,
+                                isSelected = track.id in selectedTrackIds,
+                                onSelectToggle = { onToggleSelection(track.id) },
+                                onPlay = { onPlayTrack(track, videoTracks, key) },
+                                onToggleLike = { onToggleLike(track) },
+                                onPlayNext = { onPlayNext(track) },
+                                onAddToQueue = { onAddToQueue(track) },
+                                onDownload = { onDownload(track) },
+                                onEditTags = { editingTrack = track },
+                                onHide = { onHideTrack(track) },
+                                onAddToPlaylist = { playlistPickerTrack = track },
+                                onStartRadio = { onStartRadio(track) },
+                                onChangeArtwork = {
+                                    artworkPickerTrack = track
+                                    artworkPhotoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                onOpenAlbum = { openAlbumForTrack(track) },
+                                onOpenArtist = { openArtistForTrack(track) },
+                                onOpenFolder = { openFolderForTrack(track) }
+                            )
+                        }
+                    }
+
+                    if (videoTracks.size > 6) {
+                        if (fastScrollMode == LibraryFastScrollMode.SCROLL_BAR) {
+                            LibraryFastScrollBar(
+                                listState = videoListState,
+                                totalCount = videoTracks.size,
+                                labelForIndex = { idx ->
+                                    videoTracks.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString()
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(top = 6.dp, bottom = 112.dp, end = 4.dp)
+                                    .testTag("library_videos_fast_scroll_bar")
+                            )
+                        } else if (videoSectionMap.size > 1) {
+                            AlphabetJumpRail(
+                                letters = videoSectionMap.keys.toList(),
+                                onJumpToLetter = { letter, animate ->
+                                    val idx = videoSectionMap[letter] ?: return@AlphabetJumpRail
+                                    scope.launch {
+                                        if (animate) videoListState.animateScrollToItem(idx)
+                                        else videoListState.scrollToItem(idx)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(top = 6.dp, bottom = 112.dp, end = 2.dp)
+                                    .testTag("library_videos_alphabet_rail")
+                            )
+                        }
+                    }
+                }
+            }
+
             LibraryTab.ALBUM_ARTISTS -> {
-                val grouped = remember(tracks) { tracks.groupBy { it.albumArtist.ifBlank { it.artist } }.toSortedMap(compareBy(String.CASE_INSENSITIVE_ORDER) { it }) }
+                val grouped = remember(audioTracks) { audioTracks.groupBy { it.albumArtist.ifBlank { it.artist } }.toSortedMap(compareBy(String.CASE_INSENSITIVE_ORDER) { it }) }
                 val groupedEntries = remember(grouped) { grouped.entries.toList() }
                 val artistSectionMap = remember(groupedEntries) {
                     buildAlphabetIndexMap(groupedEntries, indexOffset = 1) { it.key }
@@ -1308,12 +1472,23 @@ fun LibraryScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(Modifier.width(8.dp))
+                                    val statusLabel = when (dl.status) {
+                                        DownloadStatus.DOWNLOADING ->
+                                            if (dl.progressPercent > 0) "DOWNLOADING • ${dl.progressPercent}%" else "DOWNLOADING"
+                                        DownloadStatus.PAUSED -> "PAUSED • ${dl.progressPercent}%"
+                                        DownloadStatus.PAUSED_UNMOUNTED -> "PAUSED"
+                                        DownloadStatus.QUEUED -> "QUEUED"
+                                        DownloadStatus.STOPPED -> "STOPPED"
+                                        DownloadStatus.COMPLETED -> "COMPLETED"
+                                        DownloadStatus.FAILED -> "FAILED"
+                                    }
                                     Text(
-                                        dl.status.name,
+                                        statusLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = when (dl.status) {
                                             DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.secondary
                                             DownloadStatus.FAILED, DownloadStatus.PAUSED_UNMOUNTED -> MaterialTheme.colorScheme.error
+                                            DownloadStatus.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
                                             else -> MaterialTheme.colorScheme.primary
                                         }
                                     )
@@ -1326,17 +1501,133 @@ fun LibraryScreen(
                                 Text(
                                     dl.destinationPath,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (dl.status == DownloadStatus.DOWNLOADING) {
+                                if (dl.status == DownloadStatus.QUEUED ||
+                                    dl.status == DownloadStatus.DOWNLOADING ||
+                                    dl.status == DownloadStatus.PAUSED
+                                ) {
                                     Spacer(Modifier.height(6.dp))
-                                    LinearProgressIndicator(
-                                        progress = { dl.progressPercent / 100f },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    if (dl.status == DownloadStatus.QUEUED ||
+                                        (dl.status == DownloadStatus.DOWNLOADING && dl.progressPercent <= 0)
+                                    ) {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    } else {
+                                        LinearProgressIndicator(
+                                            progress = { (dl.progressPercent / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                                 dl.errorMessage?.let { err ->
+                                    Spacer(Modifier.height(4.dp))
                                     Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    when (dl.status) {
+                                        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                                            TextButton(
+                                                onClick = { onPauseDownload(dl) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_pause_${dl.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Pause,
+                                                    contentDescription = stringResource(R.string.cd_download_pause, dl.title),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.download_action_pause))
+                                            }
+                                            TextButton(
+                                                onClick = { onStopDownload(dl) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_stop_${dl.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Stop,
+                                                    contentDescription = stringResource(R.string.cd_download_stop, dl.title),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.download_action_stop))
+                                            }
+                                        }
+                                        DownloadStatus.PAUSED, DownloadStatus.PAUSED_UNMOUNTED -> {
+                                            TextButton(
+                                                onClick = { onResumeDownload(dl) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_resume_${dl.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = stringResource(R.string.cd_download_resume, dl.title),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.download_action_resume))
+                                            }
+                                            TextButton(
+                                                onClick = { onStopDownload(dl) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_stop_${dl.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Stop,
+                                                    contentDescription = stringResource(R.string.cd_download_stop, dl.title),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.download_action_stop))
+                                            }
+                                        }
+                                        DownloadStatus.STOPPED, DownloadStatus.FAILED -> {
+                                            TextButton(
+                                                onClick = { onResumeDownload(dl) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_resume_${dl.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Refresh,
+                                                    contentDescription = stringResource(R.string.cd_download_resume, dl.title),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(stringResource(R.string.download_action_resume))
+                                            }
+                                        }
+                                        DownloadStatus.COMPLETED -> Unit
+                                    }
+                                    TextButton(
+                                        onClick = { onRemoveDownload(dl) },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("download_remove_${dl.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = stringResource(R.string.cd_download_remove, dl.title),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.download_action_remove))
+                                    }
                                 }
                             }
                         }

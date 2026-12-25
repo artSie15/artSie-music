@@ -321,4 +321,24 @@
     <string name="settings_local_music_subtitle">Fast scroll, audio filters &amp; folder rules</string>
     <string name="settings_storage_subtitle">Song cache limit and cached artwork</string>
     <string name="settings_search_results_header">MATCHING SETTINGS</string>
+    <string name="download_action_pause">Pause</string>
+    <string name="download_action_resume">Resume</string>
+    <string name="download_action_stop">Stop</string>
+    <string name="download_action_remove">Remove</string>
+    <string name="cd_download_pause">Pause download %1$s</string>
+    <string name="cd_download_resume">Resume download %1$s</string>
+    <string name="cd_download_stop">Stop download %1$s</string>
+    <string name="cd_download_remove">Remove download %1$s</string>
+    <string name="download_status_queued">Queued for download</string>
+    <string name="download_status_starting">Starting download…</string>
+    <string name="download_status_progress">Downloading… %1$d%%</string>
+    <string name="download_status_paused">Paused • %1$d%%</string>
+    <string name="download_status_paused_unmounted">Paused • Storage unavailable</string>
+    <string name="download_status_stopped">Download stopped</string>
+    <string name="download_status_complete">Download complete</string>
+    <string name="download_status_failed">Download failed</string>
+    <string name="offline_videos_empty">No offline videos yet. Scan your device or download a video track to see it here.</string>
+    <string name="offline_videos_shuffle_all">Shuffle All Videos</string>
+    <string name="offline_videos_count_single">1 video</string>
+    <string name="offline_videos_count_plural">%1$d videos</string>
 </resources>

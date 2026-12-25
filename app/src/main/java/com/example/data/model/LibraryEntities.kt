@@ -55,6 +55,8 @@ data class DacProfile(
 enum class DownloadStatus {
     QUEUED,
     DOWNLOADING,
+    PAUSED,
+    STOPPED,
     COMPLETED,
     FAILED,
     PAUSED_UNMOUNTED

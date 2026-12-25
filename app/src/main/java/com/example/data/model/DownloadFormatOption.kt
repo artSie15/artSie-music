@@ -150,6 +150,7 @@ data class DownloadFormatOption(
     }
 }
 
+@kotlinx.serialization.Serializable
 data class DownloadRequestOptions(
     val customFileName: String? = null,
     val isVideo: Boolean = false,
@@ -162,6 +163,7 @@ data class DownloadRequestOptions(
     val isAdaptiveVideo: Boolean = false,
     val targetHeightPx: Int = 0,
     val preferredContainer: String? = null,
+    val preferredBitrateKbps: Int = 0,
     val clientUsed: String? = null
 )
 

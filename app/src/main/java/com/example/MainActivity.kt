@@ -373,7 +373,7 @@ fun ArtSongRootApp(
             results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
         }
         if (mediaGranted) {
-            vm.scanLocalDevice()
+            vm.scanLocalDevice(isManual = false)
         }
     }
 
@@ -1031,7 +1031,7 @@ fun ArtSongRootApp(
                                                     } else {
                                                         permissionLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
                                                     }
-                                                    vm.scanLocalDevice()
+                                                    vm.scanLocalDevice(isManual = true)
                                                 },
                                                 onPickSafFolder = { librarySafLauncher.launch(null) },
                                                 onRemoveFolder = vm::removeFolder,
@@ -1046,7 +1046,11 @@ fun ArtSongRootApp(
                                                 fastScrollMode = prefs.libraryFastScrollMode,
                                                 showCachedSongsFolder = prefs.showCachedSongsFolder,
                                                 cachedOnlineSongs = cachedOnlineSongs,
-                                                onRemoveCachedSong = vm::removeCachedSong
+                                                onRemoveCachedSong = vm::removeCachedSong,
+                                                onPauseDownload = { dl -> vm.pauseDownload(dl.id) },
+                                                onResumeDownload = { dl -> vm.resumeDownload(dl.id) },
+                                                onStopDownload = { dl -> vm.stopDownload(dl.id) },
+                                                onRemoveDownload = { dl -> vm.removeDownload(dl.id) }
                                             )
 
                                             TopTab.SEARCH -> SearchScreen(

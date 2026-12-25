@@ -67,6 +67,7 @@ import java.io.File
 
 enum class LibraryTab(val label: String) {
     TRACKS("Tracks"),
+    VIDEOS("Videos"),
     ALBUM_ARTISTS("Album Artists"),
     FOLDERS("Folders"),
     PLAYLISTS("Playlists"),
@@ -442,7 +443,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 _statusBanner.value = message
                 if (success && isPublic && container.scanner.hasAudioPermission()) {
-                    container.scanner.scanMediaStore(currentScanOptions())
+                    container.scanner.scanMediaStore(currentScanOptions(), respectExclusions = true)
                 }
             }
         }
@@ -1228,6 +1229,22 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun pauseDownload(taskId: String) {
+        container.downloadManager.pauseDownload(taskId)
+    }
+
+    fun resumeDownload(taskId: String) {
+        container.downloadManager.resumeDownload(taskId, preferences.value)
+    }
+
+    fun stopDownload(taskId: String) {
+        container.downloadManager.stopDownload(taskId)
+    }
+
+    fun removeDownload(taskId: String) {
+        container.downloadManager.removeDownload(taskId)
+    }
+
     private fun enqueueAutoDownloadIfMissing(track: Track, playlistName: String? = null) {
         if (track.sourceType == SourceType.LOCAL && (track.uri.startsWith("file://") || track.uri.startsWith("content://"))) {
             return
@@ -1758,6 +1775,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteTrack(track: Track) {
         viewModelScope.launch {
+            container.excludedTracksStore.excludeTrack(track)
             trackDao.deleteTrackById(track.id)
             playlistDao.removeTrackFromAllPlaylists(track.id)
             container.recentPlaysStore.removeTrack(track.id)
@@ -1768,6 +1786,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeTrackFromLibrary(track: Track) {
         viewModelScope.launch {
+            container.excludedTracksStore.excludeTrack(track)
             trackDao.deleteTrackById(track.id)
             playlistDao.removeTrackFromAllPlaylists(track.id)
             container.recentPlaysStore.removeTrack(track.id)
@@ -1778,6 +1797,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun finalizeDeleteFromMobile(track: Track) {
         viewModelScope.launch {
+            container.excludedTracksStore.excludeTrack(track)
             trackDao.deleteTrackById(track.id)
             playlistDao.removeTrackFromAllPlaylists(track.id)
             container.recentPlaysStore.removeTrack(track.id)
@@ -1916,10 +1936,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun observePlaylistTracks(playlistId: String) = playlistDao.observeTracksForPlaylist(playlistId)
 
-    fun scanLocalDevice() {
+    fun scanLocalDevice(isManual: Boolean = true) {
         viewModelScope.launch {
             _isScanning.value = true
-            val count = container.scanner.scanMediaStore(currentScanOptions())
+            val count = container.scanner.scanMediaStore(
+                options = currentScanOptions(),
+                respectExclusions = !isManual
+            )
             container.onlineArtworkResolver.scheduleBackfillForTracks(trackDao.getAllTracksSnapshot())
             _isScanning.value = false
             _statusBanner.value = if (count > 0) "Indexed $count local audio tracks" else "Scan complete (add SAF folders for SD/USB drives)"
@@ -1929,7 +1952,12 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun addSafFolder(uri: Uri) {
         viewModelScope.launch {
             _isScanning.value = true
-            val count = container.scanner.scanSafFolder(uri, "SAF / SD / USB", currentScanOptions())
+            val count = container.scanner.scanSafFolder(
+                treeUri = uri,
+                storageLabel = "SAF / SD / USB",
+                options = currentScanOptions(),
+                respectExclusions = false
+            )
             container.onlineArtworkResolver.scheduleBackfillForTracks(trackDao.getAllTracksSnapshot())
             _isScanning.value = false
             _statusBanner.value = "Indexed $count tracks from selected folder"
@@ -1966,6 +1994,14 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
+            }
+
+            val allById = allSnapshotTracks.associateBy { it.id }
+            val tracksToExclude = idsToRemove.mapNotNull { id ->
+                allById[id] ?: tracksInFolder.firstOrNull { it.id == id }
+            }
+            if (tracksToExclude.isNotEmpty()) {
+                container.excludedTracksStore.excludeTracks(tracksToExclude)
             }
 
             idsToRemove.forEach { trackId ->
@@ -2351,6 +2387,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             isAdaptiveVideo = format.isAdaptiveVideo,
             targetHeightPx = format.heightPx,
             preferredContainer = format.container,
+            preferredBitrateKbps = format.bitrateKbps,
             clientUsed = format.clientUsed.takeIf { it.isNotBlank() }
         )
         if (isVideo) {

@@ -592,6 +592,25 @@ class YouTubeMusicRepository(
         res
     }
 
+    suspend fun resolveDownloadAudioCandidatesForRetry(
+        track: Track,
+        preferredContainer: String?,
+        preferredBitrateKbps: Int,
+        excludedUrls: Set<String>,
+        excludedClients: Set<String>
+    ): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
+        val vid = extractVideoId(track) ?: return@withContext emptyList()
+        downloadFormatsCache.remove(vid)
+        innerTubeClient.fetchDownloadAudioRetryCandidates(
+            videoId = vid,
+            preferredContainer = preferredContainer,
+            preferredBitrateKbps = preferredBitrateKbps,
+            trackDurationMs = track.durationMs,
+            excludedClients = excludedClients,
+            excludedUrls = excludedUrls
+        )
+    }
+
     suspend fun resolveDownloadVideoCandidatesForRetry(
         track: Track,
         targetHeightPx: Int,

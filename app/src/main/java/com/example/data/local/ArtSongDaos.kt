@@ -150,6 +150,9 @@ interface DownloadDao {
     @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
     fun observeDownloads(): Flow<List<DownloadTask>>
 
+    @Query("SELECT * FROM download_tasks WHERE id = :id LIMIT 1")
+    suspend fun getTaskById(id: String): DownloadTask?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(task: DownloadTask)
 

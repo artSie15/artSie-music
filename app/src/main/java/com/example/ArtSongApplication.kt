@@ -7,6 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.local.ArtSongDatabase
 import com.example.data.local.AuthCookieStore
+import com.example.data.local.ExcludedTracksStore
 import com.example.data.local.IntegrationsStore
 import com.example.data.local.MusicSourceConfigStore
 import com.example.data.local.RecentPlaysStore
@@ -48,6 +49,7 @@ class AppContainer(application: Application) {
     val musicSourceConfigStore = MusicSourceConfigStore(application)
     val integrationsStore = IntegrationsStore(application)
     val recentPlaysStore = RecentPlaysStore(application)
+    val excludedTracksStore = ExcludedTracksStore(application)
 
     val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(
@@ -205,7 +207,8 @@ class AppContainer(application: Application) {
         context = application,
         trackDao = database.trackDao(),
         folderDao = database.folderDao(),
-        logger = logger
+        logger = logger,
+        excludedTracksStore = excludedTracksStore
     )
 
     val streamingClient = StreamingAndImportClient(
@@ -248,6 +251,15 @@ class AppContainer(application: Application) {
                 preferredHeightPx = heightPx
             )
         },
+        audioFormatRefresher = { track, preferredContainer, preferredBitrateKbps, excludedUrls, excludedClients ->
+            youTubeMusicRepository.resolveDownloadAudioCandidatesForRetry(
+                track = track,
+                preferredContainer = preferredContainer,
+                preferredBitrateKbps = preferredBitrateKbps,
+                excludedUrls = excludedUrls,
+                excludedClients = excludedClients
+            )
+        },
         videoFormatRefresher = { track, targetHeightPx, preferredContainer, excludedUrls, excludedClients ->
             youTubeMusicRepository.resolveDownloadVideoCandidatesForRetry(
                 track = track,
@@ -264,7 +276,13 @@ class AppContainer(application: Application) {
                 youTubeMusicRepository.registerOfflineVideoUri(track, savedUri)
             }
         }
+        dm.onPublicFileSaved = { savedUri, fileName ->
+            excludedTracksStore.unexcludeByUriOrFileName(savedUri, fileName)
+        }
+        dm.prefsProvider = { latestPreferences }
     }
+
+    @Volatile var latestPreferences: com.example.data.model.UserPreferences = com.example.data.model.UserPreferences()
 
     val onlineArtworkResolver = OnlineArtworkResolver(
         context = application,
@@ -311,7 +329,13 @@ class ArtSongApplication : Application(), ImageLoaderFactory {
         container = AppContainer(this)
         appScope.launch {
             val initialPrefs = runCatching { container.prefsRepo.preferencesFlow.first() }.getOrNull()
+            if (initialPrefs != null) {
+                container.latestPreferences = initialPrefs
+            }
             container.streamCacheProvider.warmupCache(initialLimitMb = initialPrefs?.songCacheLimitMb)
+            container.prefsRepo.preferencesFlow.collect { latest ->
+                container.latestPreferences = latest
+            }
         }
         appScope.launch { container.innerTubeClient.warmupForInstantPlayback() }
         appScope.launch { container.openMusicRepository.warmupForInstantPlayback() }
@@ -329,7 +353,7 @@ class ArtSongApplication : Application(), ImageLoaderFactory {
                 } else {
                     LocalScanOptions()
                 }
-                container.scanner.scanMediaStore(options)
+                container.scanner.scanMediaStore(options, respectExclusions = true)
             }
             val tracks = container.database.trackDao().getAllTracksSnapshot()
             container.onlineArtworkResolver.scheduleBackfillForTracks(tracks)
