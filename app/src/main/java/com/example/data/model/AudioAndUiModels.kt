@@ -14,6 +14,12 @@ enum class ThemeMode(val label: String, val isLight: Boolean) {
 }
 
 @Serializable
+enum class AppMode(val label: String) {
+    ONLINE_AND_LOCAL("Online & Local"),
+    LOCAL_ONLY("Local only")
+}
+
+@Serializable
 enum class LibraryFastScrollMode(val label: String) {
     ALPHABET("Alphabet (A-Z)"),
     SCROLL_BAR("Scroll bar")
@@ -99,6 +105,33 @@ enum class DownloadLocationMode(val label: String) {
 }
 
 @Serializable
+enum class DownloadQuality(
+    val title: String,
+    val detail: String,
+    val summary: String,
+    val maxAudioBitrateKbps: Int?
+) {
+    LOSSLESS(
+        title = "Lossless",
+        detail = "Bit-exact if a source has it, best Opus if not · ~35 MB per track",
+        summary = "~35 MB per track, whatever the connection",
+        maxAudioBitrateKbps = null
+    ),
+    HIGH(
+        title = "High",
+        detail = "Best audio on offer; source quality first · ~8 MB per track",
+        summary = "~8 MB per track, source quality first",
+        maxAudioBitrateKbps = 256
+    ),
+    STANDARD(
+        title = "Standard",
+        detail = "~128 kbps Opus · fits more on the device · ~4 MB per track",
+        summary = "~128 kbps Opus · ~4 MB per track",
+        maxAudioBitrateKbps = 140
+    )
+}
+
+@Serializable
 enum class ReplayGainMode(val label: String) {
     OFF("Off"),
     TRACK("Track"),
@@ -153,6 +186,11 @@ data class UserPreferences(
     val customTextColorArgb: Long = 0xFFF1F5FBL,
     val customAccentColorArgb: Long = 0xFF8B93FFL,
     val customTealColorArgb: Long = 0xFF3FDCA8L,
+    val appMode: AppMode = AppMode.ONLINE_AND_LOCAL,
+    val directSourceStreamEnabled: Boolean = true,
+    val wifiStreamQuality: DownloadQuality = DownloadQuality.LOSSLESS,
+    val mobileStreamQuality: DownloadQuality = DownloadQuality.LOSSLESS,
+    val dolbyAtmosEnabled: Boolean = false,
     val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.VINYL,
     val vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
     val speakerDesign: SpeakerDesign = SpeakerDesign.STUDIO_WOOFER,
@@ -205,11 +243,19 @@ data class UserPreferences(
     val sleepTimerFadeOutEnabled: Boolean = true,
     val autoRomanizeLyrics: Boolean = true,
     val lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
+    val downloadQuality: DownloadQuality = DownloadQuality.LOSSLESS,
+    val downloadWifiOnly: Boolean = false,
     val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.PUBLIC_MUSIC_ARTSONG,
     val downloadCustomSafUri: String? = null,
+    val downloadPathTemplate: String = "{albumartist}/{album}/{artist} - {title}",
+    val downloadPlaylistTemplate: String = "Playlists/{playlist}/{tracknumber} - {artist} - {title}",
     val downloadFolderTemplate: String = "{album_artist}/{album}",
     val downloadFilenameTemplate: String = "{track_num} - {title}",
     val downloadPerPlaylistFolder: Boolean = true,
+    val keepPlaylistsUpdated: Boolean = false,
+    val downloadLikedSongs: Boolean = false,
+    val downloadedPlaylistIds: Set<String> = emptySet(),
+    val lastPlaylistDownloadSyncMs: Long = 0L,
     val tagAlbumArtistOnDownload: Boolean = true,
     val libraryFastScrollMode: LibraryFastScrollMode = LibraryFastScrollMode.ALPHABET,
     val filterNonMusicAudio: Boolean = true,

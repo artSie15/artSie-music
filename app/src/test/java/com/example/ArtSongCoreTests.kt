@@ -2410,5 +2410,162 @@ class ArtSongCoreTests {
         )
         assertEquals(com.example.ui.screens.SpeakerArcTouchZone.THUMB, thumbTouch)
     }
+
+    @Test
+    fun downloadFileTypeResolutionAndSubtitleFormattingWork() {
+        val engine = com.example.data.repository.DownloadTemplateEngine
+
+        // WebM/Opus must resolve to .webm / audio/webm rather than mislabeling as .opus / audio/ogg
+        assertEquals(
+            "webm" to "audio/webm",
+            engine.resolveExtensionAndMime(
+                codec = com.example.data.model.AudioCodec.OPUS,
+                contentType = "audio/webm; codecs=\"opus\"",
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+                fallbackFileName = "track.m4a",
+                isVideo = false
+            )
+        )
+        assertEquals(
+            "ogg" to "audio/ogg",
+            engine.resolveExtensionAndMime(
+                codec = com.example.data.model.AudioCodec.OPUS,
+                contentType = "audio/ogg",
+                url = "https://example.com/audio.ogg",
+                fallbackFileName = "track.m4a",
+                isVideo = false
+            )
+        )
+        assertEquals(
+            "m4a" to "audio/mp4",
+            engine.resolveExtensionAndMime(
+                codec = com.example.data.model.AudioCodec.M4A,
+                contentType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                fallbackFileName = "track.mp3",
+                isVideo = false
+            )
+        )
+
+        // EBML DocType sniffing differentiates Matroska (.mkv) vs WebM (.webm)
+        val mkvHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) +
+            "matroska".toByteArray(Charsets.ISO_8859_1)
+        val webmHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) +
+            "webm".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "mkv" to "video/x-matroska",
+            com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(mkvHeader)
+        )
+        assertEquals(
+            "webm" to "video/webm",
+            com.example.data.repository.DownloadManager.detectVideoContainerFromMagic(webmHeader)
+        )
+
+        // FormatOption subtitle surfaces pixel resolution, codec, and formatted size
+        val videoOpt = com.example.data.model.DownloadFormatOption(
+            id = "v_1080",
+            isVideo = true,
+            label = "1080P FHD",
+            container = "MP4",
+            bitrateKbps = 4500,
+            heightPx = 1080,
+            widthPx = 1920,
+            codecLabel = "H.264",
+            estimatedSizeBytes = 42L * 1024L * 1024L,
+            mimeType = "video/mp4",
+            ext = "mp4"
+        )
+        assertEquals("1920×1080", videoOpt.formattedResolution)
+        assertTrue(videoOpt.formattedSubtitle.contains("1920×1080"))
+        assertTrue(videoOpt.formattedSubtitle.contains("H.264"))
+        assertTrue(videoOpt.formattedSubtitle.contains("MB"))
+
+        val audioOpt = com.example.data.model.DownloadFormatOption(
+            id = "a_251",
+            isVideo = false,
+            label = "160K",
+            container = "WEBM",
+            bitrateKbps = 160,
+            codecLabel = "Opus",
+            estimatedSizeBytes = 4L * 1024L * 1024L,
+            mimeType = "audio/webm",
+            ext = "webm"
+        )
+        assertEquals("", audioOpt.formattedResolution)
+        assertTrue(audioOpt.formattedSubtitle.startsWith("Opus • "))
+    }
+
+    @Test
+    fun downloadSettingsTemplatesAndPreferencesRoundTripWork() {
+        val engine = com.example.data.repository.DownloadTemplateEngine
+        val albumTrack = com.example.data.model.Track(
+            id = "t1",
+            title = "Blinding Lights",
+            artist = "The Weeknd",
+            albumArtist = "The Weeknd",
+            album = "After Hours",
+            trackNumber = 1,
+            uri = "",
+            codec = com.example.data.model.AudioCodec.M4A,
+            year = 2020
+        )
+        val noAlbumSingle = albumTrack.copy(album = "", trackNumber = 0)
+
+        assertEquals(
+            "The Weeknd/After Hours" to "The Weeknd - Blinding Lights.m4a",
+            engine.renderPathTemplate(
+                pathTemplate = "{albumartist}/{album}/{artist} - {title}",
+                track = albumTrack,
+                extensionOverride = "m4a"
+            )
+        )
+        assertEquals(
+            "The Weeknd" to "The Weeknd - Blinding Lights.m4a",
+            engine.renderPathTemplate(
+                pathTemplate = "{albumartist}/{album}/{artist} - {title}",
+                track = noAlbumSingle,
+                extensionOverride = "m4a"
+            )
+        )
+        assertEquals(
+            "Playlists/Gym Mix" to "01 - The Weeknd - Blinding Lights.m4a",
+            engine.renderPathTemplate(
+                pathTemplate = "Playlists/{playlist}/{tracknumber} - {artist} - {title}",
+                track = albumTrack,
+                playlistName = "Gym Mix",
+                extensionOverride = "m4a"
+            )
+        )
+        // Single song collapses empty {tracknumber} without leading hyphen
+        assertEquals(
+            "" to "The Weeknd - Blinding Lights.m4a",
+            engine.renderPathTemplate(
+                pathTemplate = "{tracknumber} - {artist} - {title}",
+                track = noAlbumSingle,
+                extensionOverride = "m4a",
+                isSingleSong = true
+            )
+        )
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val prefs = com.example.data.model.UserPreferences(
+            downloadQuality = com.example.data.model.DownloadQuality.STANDARD,
+            downloadWifiOnly = true,
+            downloadPathTemplate = "{artist} - {title}",
+            downloadPlaylistTemplate = "Playlists/{playlist}/{artist} - {title}",
+            keepPlaylistsUpdated = true,
+            downloadLikedSongs = true
+        )
+        val encoded = json.encodeToString(com.example.data.model.UserPreferences.serializer(), prefs)
+        val decoded = json.decodeFromString(com.example.data.model.UserPreferences.serializer(), encoded)
+        assertEquals(com.example.data.model.DownloadQuality.STANDARD, decoded.downloadQuality)
+        assertTrue(decoded.downloadWifiOnly)
+        assertEquals("{artist} - {title}", decoded.downloadPathTemplate)
+        assertEquals("Playlists/{playlist}/{artist} - {title}", decoded.downloadPlaylistTemplate)
+        assertTrue(decoded.keepPlaylistsUpdated)
+        assertTrue(decoded.downloadLikedSongs)
+    }
 }
+
+
 

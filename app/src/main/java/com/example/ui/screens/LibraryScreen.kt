@@ -279,6 +279,9 @@ fun LibraryScreen(
     onScanDevice: () -> Unit,
     onPickSafFolder: () -> Unit,
     onRemoveFolder: (LibraryFolder) -> Unit,
+    onRemoveFolderAndTracks: (LocalAudioFolderEntry) -> Unit = { entry ->
+        entry.removableSafFolder?.let(onRemoveFolder)
+    },
     fastScrollMode: LibraryFastScrollMode = LibraryFastScrollMode.ALPHABET,
     showCachedSongsFolder: Boolean = false,
     cachedOnlineSongs: List<CachedSongEntry> = emptyList(),
@@ -299,6 +302,7 @@ fun LibraryScreen(
     var deleteDeviceConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var pendingSystemDeleteTrack by remember { mutableStateOf<Track?>(null) }
     var openedGroupDialog by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
+    var removeFolderConfirmEntry by remember { mutableStateOf<LocalAudioFolderEntry?>(null) }
 
     val artworkPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -862,6 +866,18 @@ fun LibraryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    IconButton(
+                                        onClick = { removeFolderConfirmEntry = openedFolder },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("opened_folder_remove_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = stringResource(R.string.cd_remove_folder, openedFolder.displayName),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                                 if (openedFolder.tracks.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1069,10 +1085,17 @@ fun LibraryScreen(
                                         }
                                         Spacer(Modifier.width(4.dp))
                                     }
-                                    if (entry.removableSafFolder != null) {
-                                        IconButton(onClick = { onRemoveFolder(entry.removableSafFolder) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Remove folder")
-                                        }
+                                    IconButton(
+                                        onClick = { removeFolderConfirmEntry = entry },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("remove_folder_${entry.displayName}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = stringResource(R.string.cd_remove_folder, entry.displayName),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                     Icon(
                                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1631,6 +1654,56 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewPlaylistDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    removeFolderConfirmEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { removeFolderConfirmEntry = null },
+            modifier = Modifier.testTag("confirm_remove_folder_dialog"),
+            title = { Text(stringResource(R.string.remove_folder_dialog_title)) },
+            text = {
+                val message = if (entry.tracks.isEmpty()) {
+                    stringResource(R.string.remove_folder_dialog_message_empty, entry.displayName)
+                } else {
+                    stringResource(
+                        R.string.remove_folder_dialog_message_with_tracks,
+                        entry.displayName,
+                        entry.tracks.size
+                    )
+                }
+                Text(message)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (openedFolderPath == entry.path) {
+                            openedFolderPath = null
+                        }
+                        onRemoveFolderAndTracks(entry)
+                        removeFolderConfirmEntry = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_remove_folder_btn")
+                ) {
+                    Text(stringResource(R.string.remove_folder_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { removeFolderConfirmEntry = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_remove_folder_btn")
+                ) {
+                    Text(stringResource(R.string.remove_folder_cancel))
+                }
             }
         )
     }

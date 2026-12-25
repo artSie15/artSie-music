@@ -737,12 +737,30 @@ class InnerTubeClient(
                 excludedUrls = excludedUrls
             )
             // Verify representative candidates from this client (and cross-client pairs)
-            val newAudio = clientAudio.filter { it.streamUrl !in verifiedAudio.mapTo(HashSet()) { v -> v.streamUrl } }
+            val verifiedAudioUrls = verifiedAudio.mapTo(HashSet()) { it.streamUrl }
+            val prioritizedAudio = clientAudio
+                .filter { it.streamUrl !in verifiedAudioUrls }
+                .sortedWith(
+                    compareBy<DownloadFormatOption> {
+                        when (it.ext.lowercase(java.util.Locale.US)) {
+                            "m4a" -> 0
+                            "webm" -> 1
+                            "ogg", "opus" -> 2
+                            else -> 3
+                        }
+                    }.thenByDescending { it.bitrateKbps }
+                )
+                .let { list ->
+                    val distinctContainers = list.groupBy { it.ext.lowercase(java.util.Locale.US) }
+                        .values
+                        .flatMap { group -> group.take(3) }
+                    distinctContainers.sortedByDescending { it.bitrateKbps }.take(8)
+                }
             val newVideo = clientVideo.filter { opt ->
                 verifiedVideo.none { it.streamUrl == opt.streamUrl && it.companionAudioUrl == opt.companionAudioUrl }
             }
             val verifiedFromBatch = verifyDownloadCandidatesParallel(
-                audioCandidates = newAudio.take(6),
+                audioCandidates = prioritizedAudio,
                 videoCandidates = prioritizeCandidatesForProbe(newVideo, targetHeightPx, preferredContainer),
                 alreadyVerifiedAudio = verifiedAudio,
                 alreadyVerifiedVideo = verifiedVideo
@@ -785,7 +803,9 @@ class InnerTubeClient(
                     clientTag = profile.clientName,
                     cookieHeader = cookieHeader,
                     fallbackDurationMs = trackDurationMs,
-                    excludedUrls = excludedUrls
+                    excludedUrls = excludedUrls,
+                    requestUserAgent = profile.userAgent,
+                    requestOriginUrl = profile.originUrl
                 )
             }
             res.onSuccess { list ->
@@ -1343,7 +1363,9 @@ class InnerTubeClient(
         clientTag: String,
         cookieHeader: String?,
         fallbackDurationMs: Long,
-        excludedUrls: Set<String> = emptySet()
+        excludedUrls: Set<String> = emptySet(),
+        requestUserAgent: String? = null,
+        requestOriginUrl: String? = null
     ): List<DownloadFormatOption> {
         val playability = root["playabilityStatus"] as? JsonObject
         val status = playability?.get("status")?.jsonPrimitive?.contentOrNull
@@ -1355,8 +1377,13 @@ class InnerTubeClient(
         val streamingData = root["streamingData"] as? JsonObject ?: error("Missing streamingData")
         val adaptive = (streamingData["adaptiveFormats"] as? JsonArray)?.toList().orEmpty()
         val progressive = (streamingData["formats"] as? JsonArray)?.toList().orEmpty()
-        val isNativeDirectClient = clientTag == "ANDROID_VR" || clientTag == "IOS" || clientTag == "ANDROID"
         val results = mutableListOf<DownloadFormatOption>()
+
+        fun registerHeaders(url: String) {
+            val ua = requestUserAgent?.takeIf { it.isNotBlank() } ?: userAgentForStreamUrl(url)
+            val origin = if (requestUserAgent != null) requestOriginUrl else originForStreamUrl(url)
+            StreamRequestHeadersRegistry.register(url, ua, origin)
+        }
 
         suspend fun resolveUrl(fmt: JsonObject): String? {
             val rawUrl = fmt["url"]?.jsonPrimitive?.contentOrNull
@@ -1371,6 +1398,7 @@ class InnerTubeClient(
                 allowSlowBootstrap = true
             ) ?: return null
             return deciphered.takeIf { it.startsWith("https://") && !isHlsStreamUrl(it) && it !in excludedUrls }
+                ?.also { registerHeaders(it) }
         }
 
         fun estimateBytes(fmt: JsonObject, bitrateBps: Long): Long {
@@ -1386,6 +1414,21 @@ class InnerTubeClient(
             }
         }
 
+        fun resolveVideoDimensions(fmt: JsonObject, qualityLabel: String): Pair<Int, Int> {
+            val rawW = fmt["width"]?.jsonPrimitive?.intOrNull ?: 0
+            val rawH = fmt["height"]?.jsonPrimitive?.intOrNull ?: 0
+            val labelH = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+                .find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val canonicalH = when {
+                rawW > 0 && rawH > 0 ->
+                    com.example.data.repository.DownloadManager.canonicalVideoTierHeight(rawW, rawH)
+                labelH > 0 -> labelH
+                rawH > 0 -> rawH
+                else -> 0
+            }
+            return rawW to canonicalH
+        }
+
         // 1. Audio-only adaptive & progressive formats
         for (raw in (adaptive + progressive).mapNotNull { it as? JsonObject }) {
             val fullMime = raw["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1399,11 +1442,25 @@ class InnerTubeClient(
             val bitrateKbps = (effectiveBrBps / 1000L).toInt().coerceAtLeast(32)
             val isOpus = fullMime.contains("opus", ignoreCase = true) || itag in setOf(249, 250, 251)
             val isWebm = baseMime.contains("webm")
-            val (ext, container, codec) = when {
-                isOpus -> Triple("opus", "OPUS", AudioCodec.OPUS)
-                isWebm -> Triple("webm", "WebM", AudioCodec.WEBM)
-                baseMime.contains("mp3") || baseMime.contains("mpeg") -> Triple("mp3", "MP3", AudioCodec.MP3)
-                else -> Triple("m4a", "M4A", AudioCodec.M4A)
+            val isOgg = baseMime.contains("ogg")
+            val (ext, container, codec, mimeOut, codecLabel) = when {
+                isWebm -> AudioFormatSpec(
+                    ext = "webm",
+                    container = "WEBM",
+                    codec = if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM,
+                    mimeType = "audio/webm",
+                    codecLabel = if (isOpus) "Opus" else "WebM"
+                )
+                isOgg -> AudioFormatSpec(
+                    ext = if (isOpus) "opus" else "ogg",
+                    container = if (isOpus) "OPUS" else "OGG",
+                    codec = AudioCodec.OPUS,
+                    mimeType = "audio/ogg",
+                    codecLabel = if (isOpus) "Opus" else "Vorbis"
+                )
+                baseMime.contains("flac") -> AudioFormatSpec("flac", "FLAC", AudioCodec.FLAC, "audio/flac", "FLAC")
+                baseMime.contains("mp3") || baseMime.contains("mpeg") -> AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
+                else -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
             }
             val sizeBytes = estimateBytes(raw, effectiveBrBps)
             val label = "${bitrateKbps}K"
@@ -1415,12 +1472,13 @@ class InnerTubeClient(
                     container = container,
                     bitrateKbps = bitrateKbps,
                     heightPx = 0,
-                    mimeType = if (isOpus) "audio/ogg" else baseMime.ifBlank { "audio/mp4" },
+                    mimeType = mimeOut,
                     ext = ext,
                     estimatedSizeBytes = sizeBytes,
                     streamUrl = url,
                     codec = codec,
-                    clientUsed = clientTag
+                    clientUsed = clientTag,
+                    codecLabel = codecLabel
                 )
             )
         }
@@ -1432,8 +1490,8 @@ class InnerTubeClient(
             val itag = raw["itag"]?.jsonPrimitive?.intOrNull
             if (!isMuxedVideoFormat(itag, fullMime)) continue
             val url = resolveUrl(raw) ?: continue
-            val height = raw["height"]?.jsonPrimitive?.intOrNull ?: 0
             val qualityLabel = raw["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val (width, height) = resolveVideoDimensions(raw, qualityLabel)
             val avgBr = raw["averageBitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val maxBr = raw["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val effectiveBrBps = if (avgBr > 0L) avgBr else maxBr
@@ -1444,6 +1502,13 @@ class InnerTubeClient(
             val mimeOut = if (isWebm) "video/webm" else "video/mp4"
             val sizeBytes = estimateBytes(raw, effectiveBrBps)
             val label = DownloadFormatOption.videoQualityLabel(height, qualityLabel)
+            val codecLabel = when {
+                fullMime.contains("avc", ignoreCase = true) -> "H.264"
+                fullMime.contains("vp9", ignoreCase = true) || fullMime.contains("vp09", ignoreCase = true) -> "VP9"
+                fullMime.contains("vp8", ignoreCase = true) -> "VP8"
+                isWebm -> "VP9"
+                else -> "H.264"
+            }
             results.add(
                 DownloadFormatOption(
                     id = "video_${ext}_${height.takeIf { it > 0 } ?: bitrateKbps}_${itag ?: 0}",
@@ -1457,42 +1522,47 @@ class InnerTubeClient(
                     estimatedSizeBytes = sizeBytes,
                     streamUrl = url,
                     codec = if (isWebm) AudioCodec.WEBM else AudioCodec.M4A,
-                    clientUsed = clientTag
+                    clientUsed = clientTag,
+                    widthPx = width,
+                    codecLabel = codecLabel
                 )
             )
         }
 
-        // 3. Adaptive high-resolution video-only formats (480p, 720p, 1080p, 2K/1440p, 4K/2160p)
-        // paired with the best matching companion audio stream for native MediaMuxer muxing.
+        // 3. Adaptive high-resolution video-only formats (144p through 2K/4K)
+        // paired with the best matching container-compatible companion audio stream for native MediaMuxer muxing.
         val audioCandidates = results.filter { !it.isVideo && it.streamUrl.startsWith("https://") }
         val bestM4aAudio = audioCandidates
-            .filter { it.container == "M4A" }
+            .filter { it.ext.equals("m4a", ignoreCase = true) }
             .maxByOrNull { it.bitrateKbps }
-        val bestOpusAudio = audioCandidates
-            .filter { it.container == "OPUS" || it.container == "WebM" }
+        val bestWebmAudio = audioCandidates
+            .filter { it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true) }
             .maxByOrNull { it.bitrateKbps }
 
         for (raw in adaptive.mapNotNull { it as? JsonObject }) {
             val fullMime = raw["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val baseMime = fullMime.substringBefore(';').trim().lowercase(java.util.Locale.US)
             if (!baseMime.startsWith("video/")) continue
-            val height = raw["height"]?.jsonPrimitive?.intOrNull ?: 0
+            val qualityLabel = raw["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val (width, height) = resolveVideoDimensions(raw, qualityLabel)
             if (height < 144) continue
             val itag = raw["itag"]?.jsonPrimitive?.intOrNull ?: 0
             val lowerMime = fullMime.lowercase(java.util.Locale.US)
             val isAvc = lowerMime.contains("avc1") || lowerMime.contains("avc")
+            val isHevc = lowerMime.contains("hev1") || lowerMime.contains("hvc1") || lowerMime.contains("hevc")
             val isVp9 = lowerMime.contains("vp9") || lowerMime.contains("vp09") || lowerMime.contains("vp8")
             val isAv1 = lowerMime.contains("av01")
             val isWebm = baseMime.contains("webm")
-            // Skip AV1-only adaptive streams since MediaMuxer often lacks native AV1 muxing on older Android versions
-            if (isAv1 && !isAvc && !isVp9) continue
+            // Skip AV1 streams and VP9-in-MP4 streams because Android MediaMuxer cannot reliably mux them into MP4.
+            if (isAv1 && !isAvc && !isHevc && !isVp9) continue
+            if (!isWebm && !isAvc && !isHevc) continue
+            if (isWebm && !isVp9) continue
 
             val companionAudio = when {
-                isWebm -> bestOpusAudio ?: continue
+                isWebm -> bestWebmAudio ?: continue
                 else -> bestM4aAudio ?: continue
             }
             val url = resolveUrl(raw) ?: continue
-            val qualityLabel = raw["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val avgBr = raw["averageBitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val maxBr = raw["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val effectiveBrBps = if (avgBr > 0L) avgBr else maxBr
@@ -1508,8 +1578,16 @@ class InnerTubeClient(
             val mimeOut = if (isWebm) "video/webm" else "video/mp4"
             val codecTag = when {
                 isAvc -> "avc"
+                isHevc -> "hevc"
                 isVp9 -> "vp9"
                 else -> "vid"
+            }
+            val codecLabel = when {
+                isAvc -> "H.264"
+                isHevc -> "HEVC"
+                lowerMime.contains("vp8") -> "VP8"
+                isVp9 -> "VP9"
+                else -> ""
             }
             val label = DownloadFormatOption.videoQualityLabel(height, qualityLabel)
             results.add(
@@ -1529,13 +1607,23 @@ class InnerTubeClient(
                     companionAudioUrl = companionAudio.streamUrl,
                     companionAudioMimeType = companionAudio.mimeType,
                     companionAudioBitrateKbps = companionAudio.bitrateKbps,
-                    isAdaptiveVideo = true
+                    isAdaptiveVideo = true,
+                    widthPx = width,
+                    codecLabel = codecLabel
                 )
             )
         }
 
         return results
     }
+
+    private data class AudioFormatSpec(
+        val ext: String,
+        val container: String,
+        val codec: AudioCodec,
+        val mimeType: String,
+        val codecLabel: String
+    )
 
     private suspend fun fetchWatchHtmlDownloadFormats(
         videoId: String,
@@ -1551,7 +1639,7 @@ class InnerTubeClient(
             Triple("https://m.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1", USER_AGENT_MWEB, "https://m.youtube.com")
         )
         val out = mutableListOf<DownloadFormatOption>()
-        for ((url, ua, _) in watchTargets) {
+        for ((url, ua, originUrl) in watchTargets) {
             val clientTag = when {
                 url.contains("/embed/") -> "EMBED-HTML"
                 url.contains("m.youtube.com") -> "MWEB-HTML"
@@ -1579,7 +1667,9 @@ class InnerTubeClient(
                     clientTag = clientTag,
                     cookieHeader = cookieHeader,
                     fallbackDurationMs = fallbackDurationMs,
-                    excludedUrls = excludedUrls
+                    excludedUrls = excludedUrls,
+                    requestUserAgent = ua,
+                    requestOriginUrl = originUrl
                 )
             }.getOrDefault(emptyList())
             if (batch.isNotEmpty()) {
@@ -1610,13 +1700,13 @@ class InnerTubeClient(
         rawVideo: List<DownloadFormatOption>,
         excludedUrls: Set<String>
     ): List<DownloadFormatOption> {
-        val bestM4a = verifiedAudio.filter { it.container == "M4A" }.maxByOrNull { it.bitrateKbps }
-        val bestOpus = verifiedAudio.filter { it.container == "OPUS" || it.container == "WebM" }.maxByOrNull { it.bitrateKbps }
+        val bestM4a = verifiedAudio.filter { it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
+        val bestWebm = verifiedAudio.filter { it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
         return rawVideo.mapNotNull { opt ->
             if (opt.streamUrl in excludedUrls) return@mapNotNull null
             if (!opt.isAdaptiveVideo) return@mapNotNull opt
             val isWebm = opt.ext.equals("webm", ignoreCase = true) || opt.container.equals("WebM", ignoreCase = true)
-            val comp = if (isWebm) bestOpus else bestM4a
+            val comp = if (isWebm) bestWebm else bestM4a
             if (comp == null || comp.streamUrl in excludedUrls) return@mapNotNull null
             if (opt.companionAudioUrl == comp.streamUrl) return@mapNotNull null
             opt.copy(
@@ -1661,9 +1751,9 @@ class InnerTubeClient(
             )
             // Keep top distinct client/container/adaptive candidates per resolution so MP4/H.264 is always probed even if WebM appears first
             val distinctClient = ranked.distinctBy { "${it.clientUsed}_${it.ext}_${isAvcOrProgressiveMp4(it)}_${it.isAdaptiveVideo}" }
-            selected.addAll(distinctClient.take(4))
+            selected.addAll(distinctClient.take(5))
         }
-        return selected.take(40)
+        return selected.take(56)
     }
 
     private suspend fun verifyDownloadCandidatesParallel(
@@ -1848,15 +1938,17 @@ class InnerTubeClient(
                     if (!url.startsWith("https://") || isHlsStreamUrl(url)) continue
                     val br = s.optLong("bitrate", 0L)
                     val brKbps = (br / 1000L).toInt().coerceAtLeast(32)
-                    val mime = s.optString("mimeType", "audio/mp4").substringBefore(';').trim()
+                    val mime = s.optString("mimeType", "audio/mp4").substringBefore(';').trim().lowercase(java.util.Locale.US)
                     val isOpus = s.optString("codec").contains("opus", ignoreCase = true) || mime.contains("opus", ignoreCase = true)
                     val isWebm = mime.contains("webm", ignoreCase = true)
-                    val (ext, container, codec) = when {
-                        isOpus -> Triple("opus", "OPUS", AudioCodec.OPUS)
-                        isWebm -> Triple("webm", "WebM", AudioCodec.WEBM)
-                        mime.contains("mp3") || mime.contains("mpeg") -> Triple("mp3", "MP3", AudioCodec.MP3)
-                        else -> Triple("m4a", "M4A", AudioCodec.M4A)
+                    val isOgg = mime.contains("ogg", ignoreCase = true)
+                    val (ext, container, codec, mimeOut, codecLabel) = when {
+                        isWebm -> AudioFormatSpec("webm", "WEBM", if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (isOpus) "Opus" else "WebM")
+                        isOgg -> AudioFormatSpec(if (isOpus) "opus" else "ogg", if (isOpus) "OPUS" else "OGG", AudioCodec.OPUS, "audio/ogg", if (isOpus) "Opus" else "Vorbis")
+                        mime.contains("mp3") || mime.contains("mpeg") -> AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
+                        else -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
                     }
+                    StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
                     val size = s.optLong("contentLength", -1L).takeIf { it > 0L }
                         ?: if (durMs > 0L && br > 0L) (br * durMs) / 8_000L else -1L
                     out.add(
@@ -1866,18 +1958,19 @@ class InnerTubeClient(
                             label = "${brKbps}K",
                             container = container,
                             bitrateKbps = brKbps,
-                            mimeType = if (isOpus) "audio/ogg" else mime.ifBlank { "audio/mp4" },
+                            mimeType = mimeOut,
                             ext = ext,
                             estimatedSizeBytes = size,
                             streamUrl = url,
                             codec = codec,
-                            clientUsed = "Piped"
+                            clientUsed = "Piped",
+                            codecLabel = codecLabel
                         )
                     )
                 }
 
-                val bestPipedM4a = out.filter { !it.isVideo && it.container == "M4A" }.maxByOrNull { it.bitrateKbps }
-                val bestPipedOpus = out.filter { !it.isVideo && (it.container == "OPUS" || it.container == "WebM") }.maxByOrNull { it.bitrateKbps }
+                val bestPipedM4a = out.filter { !it.isVideo && it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
+                val bestPipedWebm = out.filter { !it.isVideo && it.ext.equals("webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
 
                 val videoStreams = obj.optJSONArray("videoStreams") ?: JSONArray()
                 for (i in 0 until videoStreams.length()) {
@@ -1889,22 +1982,45 @@ class InnerTubeClient(
                     val mime = fullMime.substringBefore(';').trim()
                     val isWebm = mime.contains("webm", ignoreCase = true)
                     val codecStr = s.optString("codec", "").lowercase(java.util.Locale.US)
-                    if (codecStr.contains("av01")) continue
-                    val height = s.optInt("height", 0)
+                    val isAvc = codecStr.contains("avc") || fullMime.contains("avc", ignoreCase = true)
+                    val isHevc = codecStr.contains("hev") || codecStr.contains("hvc") || fullMime.contains("hevc", ignoreCase = true)
+                    val isVp9 = codecStr.contains("vp9") || codecStr.contains("vp09") || codecStr.contains("vp8") || fullMime.contains("vp9", ignoreCase = true)
+                    val isAv1 = codecStr.contains("av01") || fullMime.contains("av01", ignoreCase = true)
+                    if (isAv1) continue
+                    val rawW = s.optInt("width", 0)
+                    val rawH = s.optInt("height", 0)
                     val qualityLabel = s.optString("quality")
+                    val labelH = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+                        .find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val height = when {
+                        rawW > 0 && rawH > 0 -> com.example.data.repository.DownloadManager.canonicalVideoTierHeight(rawW, rawH)
+                        labelH > 0 -> labelH
+                        else -> rawH
+                    }
                     val br = s.optLong("bitrate", 0L)
                     val brKbps = (br / 1000L).toInt().coerceAtLeast(128)
                     val size = s.optLong("contentLength", -1L).takeIf { it > 0L }
                         ?: if (durMs > 0L && br > 0L) (br * durMs) / 8_000L else -1L
                     val ext = if (isWebm) "webm" else "mp4"
                     val codecTag = when {
-                        codecStr.contains("avc") || fullMime.contains("avc", ignoreCase = true) -> "avc"
-                        codecStr.contains("vp9") || codecStr.contains("vp09") || fullMime.contains("vp9", ignoreCase = true) -> "vp9"
+                        isAvc -> "avc"
+                        isHevc -> "hevc"
+                        isVp9 -> "vp9"
                         else -> "vid"
                     }
+                    val codecLabel = when {
+                        isAvc -> "H.264"
+                        isHevc -> "HEVC"
+                        isVp9 -> "VP9"
+                        isWebm -> "VP9"
+                        else -> "H.264"
+                    }
+                    StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
 
                     if (videoOnly) {
-                        val comp = if (isWebm) bestPipedOpus else bestPipedM4a
+                        if (!isWebm && !isAvc && !isHevc) continue
+                        if (isWebm && !isVp9) continue
+                        val comp = if (isWebm) bestPipedWebm else bestPipedM4a
                         if (comp == null || height < 144) continue
                         val combinedSize = if (size > 0L && comp.estimatedSizeBytes > 0L) size + comp.estimatedSizeBytes else size
                         out.add(
@@ -1924,7 +2040,9 @@ class InnerTubeClient(
                                 companionAudioUrl = comp.streamUrl,
                                 companionAudioMimeType = comp.mimeType,
                                 companionAudioBitrateKbps = comp.bitrateKbps,
-                                isAdaptiveVideo = true
+                                isAdaptiveVideo = true,
+                                widthPx = rawW,
+                                codecLabel = codecLabel
                             )
                         )
                     } else {
@@ -1941,7 +2059,9 @@ class InnerTubeClient(
                                 estimatedSizeBytes = size,
                                 streamUrl = url,
                                 codec = if (isWebm) AudioCodec.WEBM else AudioCodec.M4A,
-                                clientUsed = "Piped"
+                                clientUsed = "Piped",
+                                widthPx = rawW,
+                                codecLabel = codecLabel
                             )
                         )
                     }
@@ -1980,11 +2100,13 @@ class InnerTubeClient(
                     val brKbps = (br / 1000L).toInt().coerceAtLeast(32)
                     val isOpus = fullType.contains("opus", ignoreCase = true)
                     val isWebm = baseType.contains("webm", ignoreCase = true)
-                    val (ext, container, codec) = when {
-                        isOpus -> Triple("opus", "OPUS", AudioCodec.OPUS)
-                        isWebm -> Triple("webm", "WebM", AudioCodec.WEBM)
-                        else -> Triple("m4a", "M4A", AudioCodec.M4A)
+                    val isOgg = baseType.contains("ogg", ignoreCase = true)
+                    val (ext, container, codec, mimeOut, codecLabel) = when {
+                        isWebm -> AudioFormatSpec("webm", "WEBM", if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (isOpus) "Opus" else "WebM")
+                        isOgg -> AudioFormatSpec(if (isOpus) "opus" else "ogg", if (isOpus) "OPUS" else "OGG", AudioCodec.OPUS, "audio/ogg", if (isOpus) "Opus" else "Vorbis")
+                        else -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
                     }
+                    StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
                     val size = f.optString("clen").toLongOrNull()?.takeIf { it > 0L }
                         ?: if (durMs > 0L && br > 0L) (br * durMs) / 8_000L else -1L
                     out.add(
@@ -1994,12 +2116,13 @@ class InnerTubeClient(
                             label = "${brKbps}K",
                             container = container,
                             bitrateKbps = brKbps,
-                            mimeType = if (isOpus) "audio/ogg" else baseType,
+                            mimeType = mimeOut,
                             ext = ext,
                             estimatedSizeBytes = size,
                             streamUrl = url,
                             codec = codec,
-                            clientUsed = "Invidious"
+                            clientUsed = "Invidious",
+                            codecLabel = codecLabel
                         )
                     )
                 }
@@ -2013,10 +2136,19 @@ class InnerTubeClient(
                     val url = f.optString("url")
                     if (!url.startsWith("https://") || isHlsStreamUrl(url)) continue
                     val qualityLabel = f.optString("qualityLabel")
-                    val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val sizeParts = f.optString("size").split('x')
+                    val rawW = sizeParts.getOrNull(0)?.toIntOrNull() ?: 0
+                    val rawH = sizeParts.getOrNull(1)?.toIntOrNull() ?: 0
+                    val labelH = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE).find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val height = when {
+                        rawW > 0 && rawH > 0 -> com.example.data.repository.DownloadManager.canonicalVideoTierHeight(rawW, rawH)
+                        labelH > 0 -> labelH
+                        else -> rawH
+                    }
                     val isWebm = baseType.contains("webm", ignoreCase = true)
                     val ext = if (isWebm) "webm" else "mp4"
                     val size = f.optString("clen").toLongOrNull()?.takeIf { it > 0L } ?: -1L
+                    StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
                     out.add(
                         DownloadFormatOption(
                             id = "video_inv_${ext}_$height",
@@ -2030,12 +2162,14 @@ class InnerTubeClient(
                             estimatedSizeBytes = size,
                             streamUrl = url,
                             codec = if (isWebm) AudioCodec.WEBM else AudioCodec.M4A,
-                            clientUsed = "Invidious"
+                            clientUsed = "Invidious",
+                            widthPx = rawW,
+                            codecLabel = if (isWebm) "VP9" else "H.264"
                         )
                     )
                 }
-                val bestInvM4a = out.filter { !it.isVideo && it.container == "M4A" }.maxByOrNull { it.bitrateKbps }
-                val bestInvOpus = out.filter { !it.isVideo && (it.container == "OPUS" || it.container == "WebM") }.maxByOrNull { it.bitrateKbps }
+                val bestInvM4a = out.filter { !it.isVideo && it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
+                val bestInvWebm = out.filter { !it.isVideo && it.ext.equals("webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
 
                 for (i in 0 until adaptive.length()) {
                     val f = adaptive.optJSONObject(i) ?: continue
@@ -2045,17 +2179,38 @@ class InnerTubeClient(
                     if (fullType.contains("av01", ignoreCase = true)) continue
                     val url = f.optString("url")
                     if (!url.startsWith("https://") || isHlsStreamUrl(url)) continue
-                    val qualityLabel = f.optString("qualityLabel")
-                    val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                    if (height < 144) continue
+                    val isAvc = fullType.contains("avc", ignoreCase = true)
+                    val isHevc = fullType.contains("hev", ignoreCase = true) || fullType.contains("hvc", ignoreCase = true) || fullType.contains("hevc", ignoreCase = true)
+                    val isVp9 = fullType.contains("vp9", ignoreCase = true) || fullType.contains("vp09", ignoreCase = true) || fullType.contains("vp8", ignoreCase = true)
                     val isWebm = baseType.contains("webm", ignoreCase = true)
-                    val comp = if (isWebm) bestInvOpus else bestInvM4a
+                    if (!isWebm && !isAvc && !isHevc) continue
+                    if (isWebm && !isVp9) continue
+                    val qualityLabel = f.optString("qualityLabel")
+                    val sizeParts = f.optString("size").split('x')
+                    val rawW = sizeParts.getOrNull(0)?.toIntOrNull() ?: 0
+                    val rawH = sizeParts.getOrNull(1)?.toIntOrNull() ?: 0
+                    val labelH = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE).find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val height = when {
+                        rawW > 0 && rawH > 0 -> com.example.data.repository.DownloadManager.canonicalVideoTierHeight(rawW, rawH)
+                        labelH > 0 -> labelH
+                        else -> rawH
+                    }
+                    if (height < 144) continue
+                    val comp = if (isWebm) bestInvWebm else bestInvM4a
                     if (comp == null) continue
+                    StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
                     val ext = if (isWebm) "webm" else "mp4"
                     val codecTag = when {
-                        fullType.contains("avc", ignoreCase = true) -> "avc"
-                        fullType.contains("vp9", ignoreCase = true) || fullType.contains("vp09", ignoreCase = true) -> "vp9"
+                        isAvc -> "avc"
+                        isHevc -> "hevc"
+                        isVp9 -> "vp9"
                         else -> "vid"
+                    }
+                    val codecLabel = when {
+                        isAvc -> "H.264"
+                        isHevc -> "HEVC"
+                        isVp9 -> "VP9"
+                        else -> ""
                     }
                     val br = f.optString("bitrate").toLongOrNull() ?: 0L
                     val brKbps = (br / 1000L).toInt().coerceAtLeast(180)
@@ -2079,7 +2234,9 @@ class InnerTubeClient(
                             companionAudioUrl = comp.streamUrl,
                             companionAudioMimeType = comp.mimeType,
                             companionAudioBitrateKbps = comp.bitrateKbps,
-                            isAdaptiveVideo = true
+                            isAdaptiveVideo = true,
+                            widthPx = rawW,
+                            codecLabel = codecLabel
                         )
                     )
                 }
@@ -3662,17 +3819,24 @@ class InnerTubeClient(
             val audioDeduped = raw.filter { !it.isVideo }
                 .groupBy { opt ->
                     val tier = ((opt.bitrateKbps + 8) / 16) * 16
-                    "${opt.container}_$tier"
+                    "${opt.container.uppercase(java.util.Locale.US)}_$tier"
                 }
                 .values
                 .map { group ->
                     group.maxByOrNull { (if (it.estimatedSizeBytes > 0L) 1_000_000 else 0) + it.bitrateKbps }!!
                 }
                 .sortedWith(
-                    compareBy<DownloadFormatOption> { if (it.container == "M4A") 0 else if (it.container == "OPUS") 1 else 2 }
-                        .thenByDescending { it.bitrateKbps }
+                    compareBy<DownloadFormatOption> {
+                        when {
+                            it.ext.equals("m4a", ignoreCase = true) -> 0
+                            it.ext.equals("webm", ignoreCase = true) -> 1
+                            it.ext.equals("opus", ignoreCase = true) || it.ext.equals("ogg", ignoreCase = true) -> 2
+                            it.ext.equals("flac", ignoreCase = true) -> -1
+                            else -> 3
+                        }
+                    }.thenByDescending { it.bitrateKbps }
                 )
-                .take(4)
+                .take(6)
 
             val videoDeduped = raw.filter { it.isVideo }
                 .groupBy { opt -> opt.heightPx.takeIf { it > 0 }?.let { h -> "h_$h" } ?: opt.label }
@@ -3685,7 +3849,7 @@ class InnerTubeClient(
                     compareByDescending<DownloadFormatOption> { it.heightPx }
                         .thenBy { if (isMp4VideoOption(it)) 0 else 1 }
                 )
-                .take(10)
+                .take(16)
 
             return audioDeduped + videoDeduped
         }

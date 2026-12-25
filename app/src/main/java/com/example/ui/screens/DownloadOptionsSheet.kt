@@ -411,6 +411,35 @@ fun DownloadOptionsSheet(
                                     secondaryTextColor = secondaryTextColor,
                                     onSelect = onSelectFormat
                                 )
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = state.errorMessage
+                                            ?: stringResource(R.string.download_sheet_no_audio),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryTextColor,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (state.track.isYouTubeMusicTrack && !state.errorMessage.isNullOrBlank()) {
+                                        TextButton(
+                                            onClick = onRetryFormats,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("download_sheet_audio_retry_btn")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.download_sheet_retry),
+                                                color = accent
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Spacer(Modifier.height(18.dp))
@@ -530,8 +559,13 @@ fun DownloadOptionsSheet(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
+                        val ctaText = if (selected != null && selected.container.isNotBlank()) {
+                            stringResource(R.string.download_sheet_cta_format, selected.container.uppercase())
+                        } else {
+                            stringResource(R.string.download_sheet_cta)
+                        }
                         Text(
-                            text = stringResource(R.string.download_sheet_cta),
+                            text = ctaText,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp
@@ -708,10 +742,11 @@ private fun FormatOptionCell(
             )
             Spacer(Modifier.height(1.dp))
             Text(
-                text = option.formattedSize,
+                text = option.formattedSubtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = sizeColor,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -1035,6 +1035,14 @@ fun ArtSongRootApp(
                                                 },
                                                 onPickSafFolder = { librarySafLauncher.launch(null) },
                                                 onRemoveFolder = vm::removeFolder,
+                                                onRemoveFolderAndTracks = { entry ->
+                                                    vm.removeFolderAndTracks(
+                                                        folderPath = entry.path,
+                                                        displayName = entry.displayName,
+                                                        tracksInFolder = entry.tracks,
+                                                        safFolder = entry.removableSafFolder
+                                                    )
+                                                },
                                                 fastScrollMode = prefs.libraryFastScrollMode,
                                                 showCachedSongsFolder = prefs.showCachedSongsFolder,
                                                 cachedOnlineSongs = cachedOnlineSongs,
@@ -1142,7 +1150,20 @@ fun ArtSongRootApp(
                                                 onUpdateDiscordPrefs = vm::updateDiscordPrefs,
                                                 onToggleListenBrainz = vm::setListenBrainzEnabled,
                                                 onSaveListenBrainzToken = vm::saveListenBrainzToken,
-                                                onDisconnectListenBrainz = vm::disconnectListenBrainz
+                                                onDisconnectListenBrainz = vm::disconnectListenBrainz,
+                                                onBack = {
+                                                    currentTab = if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY) {
+                                                        TopTab.LIBRARY
+                                                    } else {
+                                                        TopTab.HOME
+                                                    }
+                                                },
+                                                onOpenListenTogether = { currentTab = TopTab.PARTY },
+                                                onOpenMusicSources = {
+                                                    vm.clearLastSourceTestResult()
+                                                    showMusicSources = true
+                                                },
+                                                musicSourcesActiveCount = musicSourcesState.activeCount
                                             )
                                         }
 

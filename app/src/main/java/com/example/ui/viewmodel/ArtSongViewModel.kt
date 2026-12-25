@@ -18,7 +18,9 @@ import com.example.data.model.BrowseDetailUiState
 import com.example.data.model.DacProfile
 import com.example.data.model.DownloadFormatOption
 import com.example.data.model.DownloadOptionsSheetState
+import com.example.data.model.DownloadQuality
 import com.example.data.model.DownloadRequestOptions
+import com.example.data.model.DownloadStatus
 import com.example.data.model.DownloadTask
 import com.example.data.model.HomeFeedUiState
 import com.example.data.model.HomeMusicSource
@@ -449,6 +451,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             delay(250L)
             loadOpenMusicFeed(forceRefresh = false)
+            syncDownloadedPlaylistsIfDue(force = false)
         }
     }
 
@@ -901,6 +904,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val saved = container.youTubeMusicRepository.likeOrSaveSong(song)
+            if (saved.isLiked && preferences.value.downloadLikedSongs) {
+                enqueueAutoDownloadIfMissing(saved)
+            }
             _statusBanner.value = if (saved.isLiked) "Liked '${song.title}'" else "Removed '${song.title}' from Liked"
         }
     }
@@ -1198,16 +1204,112 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
         viewModelScope.launch {
-            val prevLimit = preferences.value.songCacheLimitMb
+            val prev = preferences.value
             container.prefsRepo.update(transform)
             val latest = container.prefsRepo.preferencesFlow.first()
-            if (latest.songCacheLimitMb != prevLimit) {
+            if (latest.songCacheLimitMb != prev.songCacheLimitMb) {
                 withContext(Dispatchers.IO) {
                     container.streamCacheProvider.setCacheLimitMb(latest.songCacheLimitMb)
                 }
                 refreshStorageStats()
             }
+            if (!prev.downloadLikedSongs && latest.downloadLikedSongs) {
+                syncLikedSongsDownloads()
+            }
+            if (!prev.keepPlaylistsUpdated && latest.keepPlaylistsUpdated) {
+                syncDownloadedPlaylistsIfDue(force = true)
+            }
         }
+    }
+
+    private fun isTrackAlreadyDownloaded(trackId: String): Boolean {
+        return downloads.value.any {
+            it.trackId == trackId && (it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.DOWNLOADING)
+        }
+    }
+
+    private fun enqueueAutoDownloadIfMissing(track: Track, playlistName: String? = null) {
+        if (track.sourceType == SourceType.LOCAL && (track.uri.startsWith("file://") || track.uri.startsWith("content://"))) {
+            return
+        }
+        if (isTrackAlreadyDownloaded(track.id)) return
+        val prefs = preferences.value
+        val reqOpts = DownloadRequestOptions(isVideo = false)
+        container.downloadManager.enqueueDownload(track, prefs, playlistName, reqOpts)
+    }
+
+    fun syncLikedSongsDownloads() {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            if (!prefs.downloadLikedSongs) return@launch
+            if (prefs.downloadWifiOnly && !container.downloadManager.isWifiConnected()) {
+                _statusBanner.value = "Liked songs download waiting for Wi-Fi"
+                return@launch
+            }
+            val missing = likedTracks.value.filter { track ->
+                track.sourceType != SourceType.LOCAL && !isTrackAlreadyDownloaded(track.id)
+            }
+            if (missing.isEmpty()) {
+                _statusBanner.value = "All liked songs are already downloaded"
+                return@launch
+            }
+            missing.forEach { track ->
+                enqueueAutoDownloadIfMissing(track)
+            }
+            _statusBanner.value = "Queued ${missing.size} liked song${if (missing.size == 1) "" else "s"} for download"
+        }
+    }
+
+    fun syncDownloadedPlaylistsIfDue(force: Boolean = false) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            if (!prefs.keepPlaylistsUpdated) return@launch
+            val twelveHoursMs = 12L * 60L * 60L * 1000L
+            val now = System.currentTimeMillis()
+            if (!force && now - prefs.lastPlaylistDownloadSyncMs < twelveHoursMs) return@launch
+            if (prefs.downloadWifiOnly && !container.downloadManager.isWifiConnected()) {
+                if (force) _statusBanner.value = "Playlist download sync waiting for Wi-Fi"
+                return@launch
+            }
+            val trackedIds = prefs.downloadedPlaylistIds
+            val allPlaylists = playlists.value.filter { it.syncEnabled || it.id in trackedIds }
+            var queued = 0
+            allPlaylists.forEach { pl ->
+                val tracksInPl = playlistDao.observeTracksForPlaylist(pl.id).first()
+                tracksInPl.forEach { track ->
+                    if (track.sourceType != SourceType.LOCAL && !isTrackAlreadyDownloaded(track.id)) {
+                        enqueueAutoDownloadIfMissing(track, playlistName = pl.name)
+                        queued++
+                    }
+                }
+            }
+            container.prefsRepo.update { it.copy(lastPlaylistDownloadSyncMs = now) }
+            if (force && queued > 0) {
+                _statusBanner.value = "Queued $queued new playlist track${if (queued == 1) "" else "s"} for download"
+            } else if (force && allPlaylists.isEmpty()) {
+                _statusBanner.value = "Playlist auto-sync enabled (checks twice daily)"
+            }
+        }
+    }
+
+    private fun pickDefaultAudioFormat(
+        formats: List<DownloadFormatOption>,
+        quality: DownloadQuality
+    ): String? {
+        val audioOnly = formats.filter { !it.isVideo }
+        if (audioOnly.isEmpty()) return formats.firstOrNull()?.id
+        val preferred = when (quality) {
+            DownloadQuality.LOSSLESS -> audioOnly.maxByOrNull { it.bitrateKbps }
+            DownloadQuality.HIGH -> audioOnly
+                .filter { it.bitrateKbps in 1..(quality.maxAudioBitrateKbps ?: Int.MAX_VALUE) }
+                .maxByOrNull { it.bitrateKbps }
+                ?: audioOnly.maxByOrNull { it.bitrateKbps }
+            DownloadQuality.STANDARD -> audioOnly
+                .filter { it.bitrateKbps in 1..(quality.maxAudioBitrateKbps ?: Int.MAX_VALUE) }
+                .maxByOrNull { it.bitrateKbps }
+                ?: audioOnly.minByOrNull { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+        }
+        return preferred?.id ?: audioOnly.first().id
     }
 
     private fun currentScanOptions(): LocalScanOptions {
@@ -1610,9 +1712,16 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     track.canonicalStableUri
                 }
                 val safeArt = OpenMusicFeedHelper.scrubTokenizedUrl(track.artworkUri)
-                trackDao.upsertTrack(track.copy(uri = stableUri, artworkUri = safeArt, isLiked = true, likeOrder = order))
+                val upserted = track.copy(uri = stableUri, artworkUri = safeArt, isLiked = true, likeOrder = order)
+                trackDao.upsertTrack(upserted)
+                if (preferences.value.downloadLikedSongs) {
+                    enqueueAutoDownloadIfMissing(upserted)
+                }
             } else {
                 trackDao.setLiked(track.id, nextLiked, order)
+                if (nextLiked && preferences.value.downloadLikedSongs) {
+                    enqueueAutoDownloadIfMissing(existing ?: track.copy(isLiked = true))
+                }
             }
         }
     }
@@ -1829,6 +1938,54 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeFolder(folder: LibraryFolder) {
         viewModelScope.launch { folderDao.deleteFolder(folder.uri) }
+    }
+
+    fun removeFolderAndTracks(
+        folderPath: String,
+        displayName: String,
+        tracksInFolder: List<Track>,
+        safFolder: LibraryFolder? = null
+    ) {
+        viewModelScope.launch {
+            val normalizedTarget = folderPath.trim().trimEnd('/')
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val idsToRemove = buildSet {
+                tracksInFolder.forEach { add(it.id) }
+                if (normalizedTarget.isNotBlank()) {
+                    allSnapshotTracks.forEach { track ->
+                        val rawPath = track.folderPath.trim().trimEnd('/')
+                        val resolvedPath = when {
+                            rawPath.isNotBlank() -> rawPath
+                            track.uri.startsWith("file://") -> {
+                                track.uri.removePrefix("file://").substringBeforeLast('/', "").trimEnd('/')
+                            }
+                            else -> ""
+                        }
+                        if (resolvedPath.equals(normalizedTarget, ignoreCase = true)) {
+                            add(track.id)
+                        }
+                    }
+                }
+            }
+
+            idsToRemove.forEach { trackId ->
+                trackDao.deleteTrackById(trackId)
+                playlistDao.removeTrackFromAllPlaylists(trackId)
+                container.recentPlaysStore.removeTrack(trackId)
+                container.playbackManager.removeTrackCompletely(trackId)
+            }
+
+            if (safFolder != null) {
+                folderDao.deleteFolder(safFolder.uri)
+            }
+
+            _statusBanner.value = if (idsToRemove.isEmpty()) {
+                "Removed folder '$displayName'"
+            } else {
+                val noun = if (idsToRemove.size == 1) "track" else "tracks"
+                "Removed '$displayName' and ${idsToRemove.size} $noun from library"
+            }
+        }
     }
 
     fun setHomeSearchQuery(query: String) {
@@ -2111,7 +2268,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     }
                     val keepSelected = current.selectedFormatId?.takeIf { id -> merged.any { it.id == id } }
                     val defaultSelected = keepSelected
-                        ?: merged.firstOrNull { !it.isVideo }?.id
+                        ?: pickDefaultAudioFormat(merged, preferences.value.downloadQuality)
                         ?: merged.firstOrNull()?.id
                     _downloadSheetState.value = current.copy(
                         isLoadingFormats = false,
@@ -2174,6 +2331,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         if (container.downloadManager.isDownloading(track.id, isVideo)) {
             _statusBanner.value = "Already downloading '${track.title}'"
             return
+        }
+        if (!playlistName.isNullOrBlank()) {
+            playlists.value.firstOrNull { it.name.equals(playlistName, ignoreCase = true) }?.let { pl ->
+                if (pl.id !in preferences.value.downloadedPlaylistIds) {
+                    updatePreferences { it.copy(downloadedPlaylistIds = it.downloadedPlaylistIds + pl.id) }
+                }
+            }
         }
         val reqOptions = DownloadRequestOptions(
             customFileName = customFileName,

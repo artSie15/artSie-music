@@ -18,10 +18,22 @@ data class DownloadFormatOption(
     val companionAudioUrl: String = "",
     val companionAudioMimeType: String = "",
     val companionAudioBitrateKbps: Int = 0,
-    val isAdaptiveVideo: Boolean = false
+    val isAdaptiveVideo: Boolean = false,
+    val widthPx: Int = 0,
+    val codecLabel: String = ""
 ) {
     val formattedSize: String
         get() = formatDownloadSize(estimatedSizeBytes)
+
+    val formattedResolution: String
+        get() = if (isVideo && widthPx > 0 && heightPx > 0) "${widthPx}×${heightPx}" else ""
+
+    val formattedSubtitle: String
+        get() = buildList {
+            if (formattedResolution.isNotBlank()) add(formattedResolution)
+            if (codecLabel.isNotBlank()) add(codecLabel)
+            add(formattedSize)
+        }.joinToString(" • ")
 
     companion object {
         fun formatDownloadSize(bytes: Long): String {
@@ -121,7 +133,18 @@ data class DownloadFormatOption(
                 estimatedSizeBytes = estBytes,
                 streamUrl = track.uri,
                 codec = track.codec,
-                clientUsed = "Default"
+                clientUsed = "Default",
+                codecLabel = when (track.codec) {
+                    AudioCodec.M4A -> "AAC"
+                    AudioCodec.OPUS -> "Opus"
+                    AudioCodec.FLAC -> "FLAC"
+                    AudioCodec.MP3 -> "MP3"
+                    AudioCodec.WAV -> "WAV"
+                    AudioCodec.AIFF -> "AIFF"
+                    AudioCodec.ALAC -> "ALAC"
+                    AudioCodec.WEBM -> "WebM"
+                    else -> ""
+                }
             )
         }
     }
