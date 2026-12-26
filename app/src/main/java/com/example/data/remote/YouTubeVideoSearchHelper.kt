@@ -152,6 +152,12 @@ object YouTubeVideoSearchHelper {
             combined.contains("codecs=av1")
     }
 
+    fun isLikelySquareArtTrackVideo(widthPx: Int, heightPx: Int): Boolean {
+        if (widthPx <= 0 || heightPx <= 0) return false
+        val ratio = widthPx.toFloat() / heightPx.toFloat()
+        return ratio in 0.90f..1.12f
+    }
+
     /**
      * Ranks video codec compatibility for Android ExoPlayer hardware decoders:
      * 0: H.264/AVC in MP4 (universal hardware decode)

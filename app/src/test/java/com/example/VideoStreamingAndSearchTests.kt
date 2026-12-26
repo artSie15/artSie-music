@@ -497,4 +497,127 @@ class VideoStreamingAndSearchTests {
         assertEquals("WebM", videos[1].container)
         assertFalse(videos.any { it.id == "video_adapt_mp4_avc_2160_unpaired" })
     }
+
+    @Test
+    fun squareArtTrackDetectionIdentifiesOneByOneVideosAndIgnoresWidescreen() {
+        assertTrue(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(1080, 1080))
+        assertTrue(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(720, 720))
+        assertTrue(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(360, 360))
+        assertTrue(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(480, 460))
+
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(1920, 1080))
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(1280, 720))
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(640, 360))
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(1080, 1920))
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(0, 720))
+        assertFalse(YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(0, 0))
+    }
+
+    @Test
+    fun selectCompanionAudioForHeightMatchesAudioBitrateToVideoTier() {
+        val audioPool = listOf(
+            com.example.data.model.DownloadFormatOption(
+                id = "m4a_48",
+                isVideo = false,
+                label = "48K",
+                container = "M4A",
+                bitrateKbps = 48,
+                mimeType = "audio/mp4",
+                ext = "m4a",
+                estimatedSizeBytes = 1_200_000L,
+                streamUrl = "https://example.com/a48.m4a",
+                codec = com.example.data.model.AudioCodec.M4A
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "m4a_128",
+                isVideo = false,
+                label = "128K",
+                container = "M4A",
+                bitrateKbps = 128,
+                mimeType = "audio/mp4",
+                ext = "m4a",
+                estimatedSizeBytes = 3_200_000L,
+                streamUrl = "https://example.com/a128.m4a",
+                codec = com.example.data.model.AudioCodec.M4A
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "webm_50",
+                isVideo = false,
+                label = "50K",
+                container = "WEBM",
+                bitrateKbps = 50,
+                mimeType = "audio/webm",
+                ext = "webm",
+                estimatedSizeBytes = 1_100_000L,
+                streamUrl = "https://example.com/a50.webm",
+                codec = com.example.data.model.AudioCodec.OPUS
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "webm_70",
+                isVideo = false,
+                label = "70K",
+                container = "WEBM",
+                bitrateKbps = 70,
+                mimeType = "audio/webm",
+                ext = "webm",
+                estimatedSizeBytes = 1_700_000L,
+                streamUrl = "https://example.com/a70.webm",
+                codec = com.example.data.model.AudioCodec.OPUS
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "webm_160",
+                isVideo = false,
+                label = "160K",
+                container = "WEBM",
+                bitrateKbps = 160,
+                mimeType = "audio/webm",
+                ext = "webm",
+                estimatedSizeBytes = 4_000_000L,
+                streamUrl = "https://example.com/a160.webm",
+                codec = com.example.data.model.AudioCodec.OPUS
+            )
+        )
+
+        assertEquals(
+            "m4a_48",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "mp4", 144)?.id
+        )
+        assertEquals(
+            "m4a_48",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "mp4", 240)?.id
+        )
+        assertEquals(
+            "m4a_48",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "mp4", 480)?.id
+        )
+        assertEquals(
+            "m4a_128",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "mp4", 720)?.id
+        )
+        assertEquals(
+            "m4a_128",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "mp4", 1080)?.id
+        )
+
+        assertEquals(
+            "webm_50",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "webm", 144)?.id
+        )
+        assertEquals(
+            "webm_50",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "webm", 240)?.id
+        )
+        assertEquals(
+            "webm_70",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "webm", 360)?.id
+        )
+        assertEquals(
+            "webm_70",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "webm", 480)?.id
+        )
+        assertEquals(
+            "webm_160",
+            com.example.data.remote.InnerTubeClient.selectCompanionAudioForHeight(audioPool, "webm", 1080)?.id
+        )
+    }
 }

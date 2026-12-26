@@ -20,7 +20,9 @@ data class DownloadFormatOption(
     val companionAudioBitrateKbps: Int = 0,
     val isAdaptiveVideo: Boolean = false,
     val widthPx: Int = 0,
-    val codecLabel: String = ""
+    val codecLabel: String = "",
+    val videoOnlyBytes: Long = -1L,
+    val companionAudioBytes: Long = -1L
 ) {
     val formattedSize: String
         get() = formatDownloadSize(estimatedSizeBytes)

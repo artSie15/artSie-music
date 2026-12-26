@@ -55,6 +55,7 @@ data class ResolvedAudioStream(
     val mimeType: String? = null,
     val companionAudioUrl: String? = null,
     val heightPx: Int = 0,
+    val widthPx: Int = 0,
     val qualityLabel: String? = null,
     val resolvedVideoId: String? = null
 )
@@ -1091,175 +1092,222 @@ class InnerTubeClient(
             logger.log("InnerTube", "${profile.clientName} failed for $videoId: $msg")
         }
 
-        val healthyTop2 = clientProfiles.take(2).filter {
-            (cooldownMap[it.clientName] ?: 0L) <= nowMs
-        }
-        val remainingProfiles = if (healthyTop2.size >= 2) {
-            val firstProfile = clientProfiles[0]
-            val secondProfile = clientProfiles[1]
-            val hedgedWinner = coroutineScope {
-                val winner = CompletableDeferred<ResolvedAudioStream?>()
-                val firstFailed = CompletableDeferred<Unit>()
-                val job1 = launch {
-                    val res = attemptProfile(firstProfile)
-                    val resolved = res.getOrNull()
-                    if (resolved != null) {
-                        if (winner.complete(resolved)) {
-                            onProfileSuccess(firstProfile, resolved)
-                        }
-                    } else {
-                        res.exceptionOrNull()?.let { onProfileFailure(firstProfile, it) }
-                        firstFailed.complete(Unit)
-                    }
-                }
-                val job2 = launch {
-                    withTimeoutOrNull(HEDGED_REQUEST_DELAY_MS) { firstFailed.await() }
-                    if (!winner.isCompleted) {
-                        val res = attemptProfile(secondProfile)
+        suspend fun resolveDirectStream(): ResolvedAudioStream? {
+            val healthyTop2 = clientProfiles.take(2).filter {
+                (cooldownMap[it.clientName] ?: 0L) <= nowMs
+            }
+            val remainingProfiles = if (healthyTop2.size >= 2) {
+                val firstProfile = clientProfiles[0]
+                val secondProfile = clientProfiles[1]
+                val hedgedWinner = coroutineScope {
+                    val winner = CompletableDeferred<ResolvedAudioStream?>()
+                    val firstFailed = CompletableDeferred<Unit>()
+                    val job1 = launch {
+                        val res = attemptProfile(firstProfile)
                         val resolved = res.getOrNull()
                         if (resolved != null) {
                             if (winner.complete(resolved)) {
-                                onProfileSuccess(secondProfile, resolved)
+                                onProfileSuccess(firstProfile, resolved)
                             }
                         } else {
-                            res.exceptionOrNull()?.let { onProfileFailure(secondProfile, it) }
+                            res.exceptionOrNull()?.let { onProfileFailure(firstProfile, it) }
+                            firstFailed.complete(Unit)
                         }
                     }
-                }
-                val completionGuard = launch {
-                    job1.join()
-                    job2.join()
-                    winner.complete(null)
-                }
-                val hit = winner.await()
-                completionGuard.cancel()
-                job1.cancel()
-                job2.cancel()
-                hit
-            }
-            if (hedgedWinner != null) {
-                return@withContext Result.success(hedgedWinner)
-            }
-            clientProfiles.drop(2)
-        } else {
-            clientProfiles
-        }
-
-        if (remainingProfiles.isNotEmpty()) {
-            val waveWinner = coroutineScope {
-                val winner = CompletableDeferred<ResolvedAudioStream?>()
-                val gate = Semaphore(2)
-                val jobs = remainingProfiles.mapIndexed { idx, profile ->
-                    launch {
-                        if (idx > 0) delay(idx * REMAINING_PROFILE_STAGGER_MS)
-                        if (winner.isCompleted) return@launch
-                        gate.withPermit {
-                            if (winner.isCompleted) return@withPermit
-                            val res = attemptProfile(profile)
+                    val job2 = launch {
+                        withTimeoutOrNull(HEDGED_REQUEST_DELAY_MS) { firstFailed.await() }
+                        if (!winner.isCompleted) {
+                            val res = attemptProfile(secondProfile)
                             val resolved = res.getOrNull()
                             if (resolved != null) {
                                 if (winner.complete(resolved)) {
-                                    onProfileSuccess(profile, resolved)
+                                    onProfileSuccess(secondProfile, resolved)
                                 }
                             } else {
-                                res.exceptionOrNull()?.let { onProfileFailure(profile, it) }
+                                res.exceptionOrNull()?.let { onProfileFailure(secondProfile, it) }
                             }
                         }
                     }
+                    val completionGuard = launch {
+                        job1.join()
+                        job2.join()
+                        winner.complete(null)
+                    }
+                    val hit = winner.await()
+                    completionGuard.cancel()
+                    job1.cancel()
+                    job2.cancel()
+                    hit
                 }
-                val guard = launch {
-                    jobs.forEach { it.join() }
-                    winner.complete(null)
+                if (hedgedWinner != null) {
+                    return hedgedWinner
                 }
-                val hit = winner.await()
-                guard.cancel()
-                jobs.forEach { it.cancel() }
-                hit
-            }
-            if (waveWinner != null) {
-                return@withContext Result.success(waveWinner)
-            }
-        }
-
-        // Cross-client adaptive video+audio pairing: if Client A returned video-only and Client B returned
-        // audio-only, pair them so playback succeeds instead of discarding both.
-        if (preferVideo && crossClientVideoPool != null &&
-            crossClientVideoPool.videoCandidates.isNotEmpty() &&
-            crossClientVideoPool.audioCandidates.isNotEmpty()
-        ) {
-            val crossPaired = tryPairCrossClientVideoStream(
-                pool = crossClientVideoPool,
-                preferredHeightPx = preferredHeightPx,
-                excludedUrls = excludedUrls
-            )
-            if (crossPaired != null) {
-                logger.log("InnerTube", "Resolved video $videoId via cross-client ${crossPaired.clientUsed} (${crossPaired.qualityLabel})")
-                return@withContext Result.success(crossPaired)
-            }
-        }
-
-        // Log and refresh stale player JS config once per cooldown window if Rhino cipher deciphering errored
-        cipherSolver.lastRuntimeError?.let { runtimeErr ->
-            logger.log("CipherSolver", "Runtime issue on $videoId: $runtimeErr")
-            val now = System.currentTimeMillis()
-            if (now - lastCipherInvalidateAtMs > CIPHER_INVALIDATE_COOLDOWN_MS) {
-                lastCipherInvalidateAtMs = now
-                cipherSolver.invalidatePlayerConfig(clearDiskCache = true)
-            }
-        }
-
-        // Pure-HTTP Watch HTML fallback (avoids headless WebView / Chromium renderer processes)
-        val watchPageResult = runCatching {
-            resolveViaWatchHtmlFallback(
-                videoId = videoId,
-                includeAuth = isSignedIn,
-                cookieHeader = cookieHeader,
-                excludedClients = excludedClients,
-                excludedUrls = excludedUrls,
-                preferVideo = preferVideo,
-                preferredHeightPx = preferredHeightPx
-            )
-        }.getOrNull()
-        if (watchPageResult != null) {
-            logger.log("InnerTube", "Resolved $videoId via Watch-HTML (${if (preferVideo) "video" else watchPageResult.codec.label})")
-            return@withContext Result.success(watchPageResult)
-        }
-
-        // Parallel Piped/Invidious (+ Open-Catalog audio-only fallback when not requesting video)
-        val fallbackStream = coroutineScope {
-            val publicDeferred = async {
-                runCatching {
-                    resolveViaPublicFallbacks(
-                        videoId = videoId,
-                        timeoutMs = if (preferVideo) 6_500L else 2_500L,
-                        excludedClients = excludedClients,
-                        excludedUrls = excludedUrls,
-                        preferVideo = preferVideo,
-                        preferredHeightPx = preferredHeightPx
-                    )
-                }.getOrNull()
-            }
-            if (preferVideo) {
-                publicDeferred.await()
+                clientProfiles.drop(2)
             } else {
-                val openDeferred = async {
+                clientProfiles
+            }
+
+            if (remainingProfiles.isNotEmpty()) {
+                val waveWinner = coroutineScope {
+                    val winner = CompletableDeferred<ResolvedAudioStream?>()
+                    val gate = Semaphore(2)
+                    val jobs = remainingProfiles.mapIndexed { idx, profile ->
+                        launch {
+                            if (idx > 0) delay(idx * REMAINING_PROFILE_STAGGER_MS)
+                            if (winner.isCompleted) return@launch
+                            gate.withPermit {
+                                if (winner.isCompleted) return@withPermit
+                                val res = attemptProfile(profile)
+                                val resolved = res.getOrNull()
+                                if (resolved != null) {
+                                    if (winner.complete(resolved)) {
+                                        onProfileSuccess(profile, resolved)
+                                    }
+                                } else {
+                                    res.exceptionOrNull()?.let { onProfileFailure(profile, it) }
+                                }
+                            }
+                        }
+                    }
+                    val guard = launch {
+                        jobs.forEach { it.join() }
+                        winner.complete(null)
+                    }
+                    val hit = winner.await()
+                    guard.cancel()
+                    jobs.forEach { it.cancel() }
+                    hit
+                }
+                if (waveWinner != null) {
+                    return waveWinner
+                }
+            }
+
+            // Cross-client adaptive video+audio pairing: if Client A returned video-only and Client B returned
+            // audio-only, pair them so playback succeeds instead of discarding both.
+            if (preferVideo && crossClientVideoPool != null &&
+                crossClientVideoPool.videoCandidates.isNotEmpty() &&
+                crossClientVideoPool.audioCandidates.isNotEmpty()
+            ) {
+                val crossPaired = tryPairCrossClientVideoStream(
+                    pool = crossClientVideoPool,
+                    preferredHeightPx = preferredHeightPx,
+                    excludedUrls = excludedUrls
+                )
+                if (crossPaired != null) {
+                    logger.log("InnerTube", "Resolved video $videoId via cross-client ${crossPaired.clientUsed} (${crossPaired.qualityLabel})")
+                    return crossPaired
+                }
+            }
+
+            // Log and refresh stale player JS config once per cooldown window if Rhino cipher deciphering errored
+            cipherSolver.lastRuntimeError?.let { runtimeErr ->
+                logger.log("CipherSolver", "Runtime issue on $videoId: $runtimeErr")
+                val now = System.currentTimeMillis()
+                if (now - lastCipherInvalidateAtMs > CIPHER_INVALIDATE_COOLDOWN_MS) {
+                    lastCipherInvalidateAtMs = now
+                    cipherSolver.invalidatePlayerConfig(clearDiskCache = true)
+                }
+            }
+
+            // Pure-HTTP Watch HTML fallback (avoids headless WebView / Chromium renderer processes)
+            val watchPageResult = runCatching {
+                resolveViaWatchHtmlFallback(
+                    videoId = videoId,
+                    includeAuth = isSignedIn,
+                    cookieHeader = cookieHeader,
+                    excludedClients = excludedClients,
+                    excludedUrls = excludedUrls,
+                    preferVideo = preferVideo,
+                    preferredHeightPx = preferredHeightPx
+                )
+            }.getOrNull()
+            if (watchPageResult != null) {
+                logger.log("InnerTube", "Resolved $videoId via Watch-HTML (${if (preferVideo) "video" else watchPageResult.codec.label})")
+                return watchPageResult
+            }
+
+            // Parallel Piped/Invidious (+ Open-Catalog audio-only fallback when not requesting video)
+            val fallbackStream = coroutineScope {
+                val publicDeferred = async {
                     runCatching {
-                        openAudioFallbackResolver.resolve(
+                        resolveViaPublicFallbacks(
                             videoId = videoId,
-                            trackTitle = trackTitle,
-                            trackArtist = trackArtist,
-                            trackDurationMs = trackDurationMs,
-                            excludedUrls = excludedUrls
+                            timeoutMs = if (preferVideo) 6_500L else 2_500L,
+                            excludedClients = excludedClients,
+                            excludedUrls = excludedUrls,
+                            preferVideo = preferVideo,
+                            preferredHeightPx = preferredHeightPx
                         )
                     }.getOrNull()
                 }
-                publicDeferred.await()?.also {
-                    openDeferred.cancel()
-                } ?: openDeferred.await()
+                if (preferVideo) {
+                    publicDeferred.await()
+                } else {
+                    val openDeferred = async {
+                        runCatching {
+                            openAudioFallbackResolver.resolve(
+                                videoId = videoId,
+                                trackTitle = trackTitle,
+                                trackArtist = trackArtist,
+                                trackDurationMs = trackDurationMs,
+                                excludedUrls = excludedUrls
+                            )
+                        }.getOrNull()
+                    }
+                    publicDeferred.await()?.also {
+                        openDeferred.cancel()
+                    } ?: openDeferred.await()
+                }
             }
+            if (fallbackStream != null) {
+                return fallbackStream
+            }
+            return null
         }
-        if (fallbackStream != null) {
-            return@withContext Result.success(fallbackStream)
+
+        val primary = resolveDirectStream()
+        if (primary != null) {
+            // YouTube Music "Art Tracks" return valid 1:1 square videos that are actually a static
+            // album cover. When switching to Video Mode, look for the real widescreen official video.
+            if (preferVideo && allowAlternateVideoSearch && !trackTitle.isNullOrBlank() &&
+                YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(primary.widthPx, primary.heightPx)
+            ) {
+                logger.log(
+                    "InnerTube",
+                    "Detected square Art Track video (${primary.widthPx}x${primary.heightPx}) for $videoId; searching for widescreen music video"
+                )
+                val alternates = findAlternateVideoCandidates(
+                    title = trackTitle,
+                    artist = trackArtist.orEmpty(),
+                    originalVideoId = videoId,
+                    durationMs = trackDurationMs,
+                    maxResults = 4
+                )
+                for (alt in alternates) {
+                    val altId = alt.videoId ?: continue
+                    val altRes = resolveAudioStreamInternal(
+                        videoId = altId,
+                        trackTitle = null,
+                        trackArtist = null,
+                        trackDurationMs = trackDurationMs,
+                        excludedClients = emptySet(),
+                        excludedUrls = excludedUrls,
+                        preferVideo = true,
+                        preferredHeightPx = preferredHeightPx,
+                        allowAlternateVideoSearch = false
+                    ).getOrNull() ?: continue
+                    if (!YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(altRes.widthPx, altRes.heightPx)) {
+                        val tagged = altRes.copy(resolvedVideoId = altId)
+                        logger.log(
+                            "InnerTube",
+                            "Switched Art Track $videoId -> official video $altId (${tagged.widthPx}x${tagged.heightPx}) via ${tagged.clientUsed}"
+                        )
+                        return@withContext Result.success(tagged)
+                    }
+                }
+            }
+            return@withContext Result.success(primary)
         }
 
         // Alternate Music Video search fallback: if the original videoId (often an audio-only Topic track
@@ -1582,14 +1630,8 @@ class InnerTubeClient(
         }
 
         // 3. Adaptive high-resolution video-only formats (144p through 2K/4K)
-        // paired with the best matching container-compatible companion audio stream for native MediaMuxer muxing.
+        // paired with a resolution-appropriate container-compatible companion audio stream for native MediaMuxer muxing.
         val audioCandidates = results.filter { !it.isVideo && it.streamUrl.startsWith("https://") }
-        val bestM4aAudio = audioCandidates
-            .filter { it.ext.equals("m4a", ignoreCase = true) }
-            .maxByOrNull { it.bitrateKbps }
-        val bestWebmAudio = audioCandidates
-            .filter { it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true) }
-            .maxByOrNull { it.bitrateKbps }
 
         for (raw in adaptive.mapNotNull { it as? JsonObject }) {
             val fullMime = raw["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1610,22 +1652,20 @@ class InnerTubeClient(
             if (!isWebm && !isAvc && !isHevc) continue
             if (isWebm && !isVp9) continue
 
-            val companionAudio = when {
-                isWebm -> bestWebmAudio
-                else -> bestM4aAudio
-            }
+            val ext = if (isWebm) "webm" else "mp4"
+            val companionAudio = selectCompanionAudioForHeight(audioCandidates, ext, height)
             val url = resolveUrl(raw) ?: continue
             val avgBr = raw["averageBitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val maxBr = raw["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L
             val effectiveBrBps = if (avgBr > 0L) avgBr else maxBr
             val videoBitrateKbps = (effectiveBrBps / 1000L).toInt().coerceAtLeast(180)
             val videoBytes = estimateBytes(raw, effectiveBrBps)
-            val combinedBytes = if (companionAudio != null && videoBytes > 0L && companionAudio.estimatedSizeBytes > 0L) {
-                videoBytes + companionAudio.estimatedSizeBytes
+            val compAudioBytes = companionAudio?.estimatedSizeBytes ?: -1L
+            val combinedBytes = if (companionAudio != null && videoBytes > 0L && compAudioBytes > 0L) {
+                videoBytes + compAudioBytes
             } else {
                 videoBytes
             }
-            val ext = if (isWebm) "webm" else "mp4"
             val container = if (isWebm) "WebM" else "MP4"
             val mimeOut = if (isWebm) "video/webm" else "video/mp4"
             val codecTag = when {
@@ -1661,7 +1701,9 @@ class InnerTubeClient(
                     companionAudioBitrateKbps = companionAudio?.bitrateKbps ?: 0,
                     isAdaptiveVideo = true,
                     widthPx = width,
-                    codecLabel = codecLabel
+                    codecLabel = codecLabel,
+                    videoOnlyBytes = videoBytes,
+                    companionAudioBytes = compAudioBytes
                 )
             )
         }
@@ -1752,31 +1794,33 @@ class InnerTubeClient(
         rawVideo: List<DownloadFormatOption>,
         excludedUrls: Set<String>
     ): List<DownloadFormatOption> {
-        val bestM4a = verifiedAudio.filter { it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
-        val bestWebm = verifiedAudio.filter { it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
         return rawVideo.mapNotNull { opt ->
             if (opt.streamUrl in excludedUrls) return@mapNotNull null
             if (!opt.isAdaptiveVideo) return@mapNotNull opt
             val isWebm = opt.ext.equals("webm", ignoreCase = true) || opt.container.equals("WebM", ignoreCase = true)
-            val comp = if (isWebm) bestWebm else bestM4a
+            val comp = selectCompanionAudioForHeight(verifiedAudio, if (isWebm) "webm" else "m4a", opt.heightPx)
             if (comp == null || comp.streamUrl in excludedUrls) return@mapNotNull null
             if (opt.companionAudioUrl == comp.streamUrl) return@mapNotNull null
             val totalBitrate = if (opt.companionAudioBitrateKbps == 0) {
                 opt.bitrateKbps + comp.bitrateKbps
             } else {
-                (opt.bitrateKbps - opt.companionAudioBitrateKbps + comp.bitrateKbps).coerceAtLeast(opt.bitrateKbps)
+                (opt.bitrateKbps - opt.companionAudioBitrateKbps + comp.bitrateKbps).coerceAtLeast(comp.bitrateKbps)
             }
-            val totalSize = if (opt.companionAudioUrl.isBlank() && opt.estimatedSizeBytes > 0L && comp.estimatedSizeBytes > 0L) {
-                opt.estimatedSizeBytes + comp.estimatedSizeBytes
-            } else {
-                opt.estimatedSizeBytes
+            val totalSize = when {
+                opt.videoOnlyBytes > 0L && comp.estimatedSizeBytes > 0L -> opt.videoOnlyBytes + comp.estimatedSizeBytes
+                opt.companionAudioUrl.isBlank() && opt.estimatedSizeBytes > 0L && comp.estimatedSizeBytes > 0L ->
+                    opt.estimatedSizeBytes + comp.estimatedSizeBytes
+                opt.estimatedSizeBytes > 0L && opt.companionAudioBytes > 0L && comp.estimatedSizeBytes > 0L ->
+                    (opt.estimatedSizeBytes - opt.companionAudioBytes).coerceAtLeast(0L) + comp.estimatedSizeBytes
+                else -> opt.estimatedSizeBytes
             }
             opt.copy(
                 bitrateKbps = totalBitrate,
                 estimatedSizeBytes = totalSize,
                 companionAudioUrl = comp.streamUrl,
                 companionAudioMimeType = comp.mimeType,
-                companionAudioBitrateKbps = comp.bitrateKbps
+                companionAudioBitrateKbps = comp.bitrateKbps,
+                companionAudioBytes = comp.estimatedSizeBytes
             )
         }
     }
@@ -1885,14 +1929,16 @@ class InnerTubeClient(
         videoProbe: StreamProbeResult,
         audioProbe: StreamProbeResult?
     ): DownloadFormatOption {
-        val videoBytes = videoProbe.contentLengthBytes
-        val audioBytes = audioProbe?.contentLengthBytes ?: -1L
+        val videoBytes = videoProbe.contentLengthBytes.takeIf { it > 0L } ?: opt.videoOnlyBytes
+        val audioBytes = audioProbe?.contentLengthBytes?.takeIf { it > 0L } ?: opt.companionAudioBytes
         val exactBytes = when {
             opt.isAdaptiveVideo && videoBytes > 0L && audioBytes > 0L -> videoBytes + audioBytes
-            !opt.isAdaptiveVideo && videoBytes > 0L -> videoBytes
+            !opt.isAdaptiveVideo && videoProbe.contentLengthBytes > 0L -> videoProbe.contentLengthBytes
             opt.isAdaptiveVideo && videoBytes > 0L && opt.estimatedSizeBytes <= 0L -> videoBytes
             else -> opt.estimatedSizeBytes
         }
+        val nextVideoOnlyBytes = if (opt.isAdaptiveVideo && videoBytes > 0L) videoBytes else opt.videoOnlyBytes
+        val nextAudioBytes = if (opt.isAdaptiveVideo && audioBytes > 0L) audioBytes else opt.companionAudioBytes
         val b = videoProbe.magicBytes
         val detectedExtMime: Pair<String, String>? = when {
             b.size >= 8 && b[4] == 0x66.toByte() && b[5] == 0x74.toByte() && b[6] == 0x79.toByte() && b[7] == 0x70.toByte() ->
@@ -1909,7 +1955,11 @@ class InnerTubeClient(
                 estimatedSizeBytes = exactBytes
             )
         } else {
-            opt.copy(estimatedSizeBytes = exactBytes)
+            opt.copy(
+                estimatedSizeBytes = exactBytes,
+                videoOnlyBytes = nextVideoOnlyBytes,
+                companionAudioBytes = nextAudioBytes
+            )
         }
     }
 
@@ -2192,8 +2242,7 @@ class InnerTubeClient(
                     )
                 }
 
-                val bestPipedM4a = out.filter { !it.isVideo && it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
-                val bestPipedWebm = out.filter { !it.isVideo && it.ext.equals("webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
+                val pipedAudioCandidates = out.filter { !it.isVideo }
 
                 val videoStreams = obj.optJSONArray("videoStreams") ?: JSONArray()
                 for (i in 0 until videoStreams.length()) {
@@ -2243,7 +2292,7 @@ class InnerTubeClient(
                     if (videoOnly) {
                         if (!isWebm && !isAvc && !isHevc) continue
                         if (isWebm && !isVp9) continue
-                        val comp = if (isWebm) bestPipedWebm else bestPipedM4a
+                        val comp = selectCompanionAudioForHeight(pipedAudioCandidates, ext, height)
                         if (comp == null || height < 144) continue
                         val combinedSize = if (size > 0L && comp.estimatedSizeBytes > 0L) size + comp.estimatedSizeBytes else size
                         out.add(
@@ -2265,7 +2314,9 @@ class InnerTubeClient(
                                 companionAudioBitrateKbps = comp.bitrateKbps,
                                 isAdaptiveVideo = true,
                                 widthPx = rawW,
-                                codecLabel = codecLabel
+                                codecLabel = codecLabel,
+                                videoOnlyBytes = size,
+                                companionAudioBytes = comp.estimatedSizeBytes
                             )
                         )
                     } else {
@@ -2391,8 +2442,7 @@ class InnerTubeClient(
                         )
                     )
                 }
-                val bestInvM4a = out.filter { !it.isVideo && it.ext.equals("m4a", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
-                val bestInvWebm = out.filter { !it.isVideo && it.ext.equals("webm", ignoreCase = true) }.maxByOrNull { it.bitrateKbps }
+                val invAudioCandidates = out.filter { !it.isVideo }
 
                 for (i in 0 until adaptive.length()) {
                     val f = adaptive.optJSONObject(i) ?: continue
@@ -2419,10 +2469,10 @@ class InnerTubeClient(
                         else -> rawH
                     }
                     if (height < 144) continue
-                    val comp = if (isWebm) bestInvWebm else bestInvM4a
+                    val ext = if (isWebm) "webm" else "mp4"
+                    val comp = selectCompanionAudioForHeight(invAudioCandidates, ext, height)
                     if (comp == null) continue
                     StreamRequestHeadersRegistry.register(url, USER_AGENT_WEB, null)
-                    val ext = if (isWebm) "webm" else "mp4"
                     val codecTag = when {
                         isAvc -> "avc"
                         isHevc -> "hevc"
@@ -2459,7 +2509,9 @@ class InnerTubeClient(
                             companionAudioBitrateKbps = comp.bitrateKbps,
                             isAdaptiveVideo = true,
                             widthPx = rawW,
-                            codecLabel = codecLabel
+                            codecLabel = codecLabel,
+                            videoOnlyBytes = size,
+                            companionAudioBytes = comp.estimatedSizeBytes
                         )
                     )
                 }
@@ -2554,6 +2606,7 @@ class InnerTubeClient(
                 val mime = v.json["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val baseMime = mime.substringBefore(';').trim().ifBlank { "video/mp4" }
                 val height = v.json["height"]?.jsonPrimitive?.intOrNull ?: 0
+                val width = v.json["width"]?.jsonPrimitive?.intOrNull ?: 0
                 val qualityLabel = DownloadFormatOption.videoQualityLabel(
                     height,
                     v.json["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2570,6 +2623,7 @@ class InnerTubeClient(
                     mimeType = baseMime,
                     companionAudioUrl = goodAudioUrl,
                     heightPx = height,
+                    widthPx = width,
                     qualityLabel = qualityLabel
                 )
             }
@@ -2715,6 +2769,7 @@ class InnerTubeClient(
                     val mime = fmt["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val baseMime = mime.substringBefore(';').trim().ifBlank { "video/mp4" }
                     val height = fmt["height"]?.jsonPrimitive?.intOrNull ?: 0
+                    val width = fmt["width"]?.jsonPrimitive?.intOrNull ?: 0
                     val qualityLabel = DownloadFormatOption.videoQualityLabel(
                         height,
                         fmt["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2730,6 +2785,7 @@ class InnerTubeClient(
                         isVideo = true,
                         mimeType = baseMime,
                         heightPx = height,
+                        widthPx = width,
                         qualityLabel = qualityLabel
                     )
                 }
@@ -2783,6 +2839,7 @@ class InnerTubeClient(
                     val mime = vFmt["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val baseMime = mime.substringBefore(';').trim().ifBlank { "video/mp4" }
                     val height = vFmt["height"]?.jsonPrimitive?.intOrNull ?: 0
+                    val width = vFmt["width"]?.jsonPrimitive?.intOrNull ?: 0
                     val qualityLabel = DownloadFormatOption.videoQualityLabel(
                         height,
                         vFmt["qualityLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2799,6 +2856,7 @@ class InnerTubeClient(
                         mimeType = baseMime,
                         companionAudioUrl = verifiedAudioUrl,
                         heightPx = height,
+                        widthPx = width,
                         qualityLabel = qualityLabel
                     )
                 }
@@ -3284,11 +3342,13 @@ class InnerTubeClient(
                 var bestRank = Int.MAX_VALUE
                 var bestBr = 0
                 var bestHeight = 0
+                var bestWidth = 0
                 var bestMime = "video/mp4"
                 var bestOnlyUrl: String? = null
                 var bestOnlyRank = Int.MAX_VALUE
                 var bestOnlyBr = 0
                 var bestOnlyHeight = 0
+                var bestOnlyWidth = 0
                 var bestOnlyMime = "video/mp4"
 
                 fun heightDistance(h: Int): Int = when {
@@ -3307,6 +3367,7 @@ class InnerTubeClient(
                     val codecStr = s.optString("codec", "")
                     if (YouTubeVideoSearchHelper.isAv1Codec(fullMime, codecStr)) continue
                     val height = s.optInt("height", 0)
+                    val width = s.optInt("width", 0)
                     val br = s.optInt("bitrate", 0)
                     val codecPenalty = YouTubeVideoSearchHelper.videoCodecCompatibilityRank(fullMime, codecStr) * 10
                     val rank = heightDistance(height) * 100 + codecPenalty
@@ -3316,6 +3377,7 @@ class InnerTubeClient(
                             bestUrl = url
                             bestBr = br
                             bestHeight = height
+                            bestWidth = width
                             bestMime = mime.ifBlank { "video/mp4" }
                         }
                     } else if (rank < bestOnlyRank || (rank == bestOnlyRank && br in 1 until bestOnlyBr)) {
@@ -3323,6 +3385,7 @@ class InnerTubeClient(
                         bestOnlyUrl = url
                         bestOnlyBr = br
                         bestOnlyHeight = height
+                        bestOnlyWidth = width
                         bestOnlyMime = mime.ifBlank { "video/mp4" }
                     }
                 }
@@ -3346,6 +3409,7 @@ class InnerTubeClient(
                         isVideo = true,
                         mimeType = bestMime,
                         heightPx = bestHeight,
+                        widthPx = bestWidth,
                         qualityLabel = DownloadFormatOption.videoQualityLabel(bestHeight)
                     )
                 }
@@ -3380,6 +3444,7 @@ class InnerTubeClient(
                         mimeType = bestOnlyMime,
                         companionAudioUrl = companionUrl,
                         heightPx = bestOnlyHeight,
+                        widthPx = bestOnlyWidth,
                         qualityLabel = DownloadFormatOption.videoQualityLabel(bestOnlyHeight)
                     )
                 }
@@ -3445,6 +3510,7 @@ class InnerTubeClient(
                 var bestUrl: String? = null
                 var bestRank = Int.MAX_VALUE
                 var bestHeight = 0
+                var bestWidth = 0
                 var bestType = "video/mp4"
                 for (i in 0 until formatStreams.length()) {
                     val f = formatStreams.optJSONObject(i) ?: continue
@@ -3452,13 +3518,17 @@ class InnerTubeClient(
                     val url = f.optString("url")
                     if (!type.startsWith("video/") || !url.startsWith("https://") || url in excludedUrls) continue
                     val qualityLabel = f.optString("qualityLabel")
-                    val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val sizeParts = f.optString("size").split('x')
+                    val rawW = sizeParts.getOrNull(0)?.toIntOrNull() ?: 0
+                    val rawH = sizeParts.getOrNull(1)?.toIntOrNull() ?: 0
+                    val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: rawH
                     val mp4Penalty = if (type.contains("mp4", ignoreCase = true)) 0 else 25
                     val rank = heightDistance(height) * 100 + mp4Penalty
                     if (rank < bestRank) {
                         bestRank = rank
                         bestUrl = url
                         bestHeight = height
+                        bestWidth = rawW
                         bestType = type
                     }
                 }
@@ -3467,6 +3537,7 @@ class InnerTubeClient(
                 var adpVideoUrl: String? = null
                 var adpVideoType = "video/mp4"
                 var adpVideoHeight = 0
+                var adpVideoWidth = 0
                 var adpVideoRank = Int.MAX_VALUE
                 var adpAudioUrl: String? = null
                 var adpAudioScore = Int.MIN_VALUE
@@ -3479,13 +3550,17 @@ class InnerTubeClient(
                     if (type.startsWith("video/") && url !in excludedUrls) {
                         if (YouTubeVideoSearchHelper.isAv1Codec(fullType)) continue
                         val qualityLabel = f.optString("qualityLabel")
-                        val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                        val sizeParts = f.optString("size").split('x')
+                        val rawW = sizeParts.getOrNull(0)?.toIntOrNull() ?: 0
+                        val rawH = sizeParts.getOrNull(1)?.toIntOrNull() ?: 0
+                        val height = Regex("""(\d{3,4})p""").find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: rawH
                         val codecPenalty = YouTubeVideoSearchHelper.videoCodecCompatibilityRank(fullType) * 10
                         val rank = heightDistance(height) * 100 + codecPenalty
                         if (rank < adpVideoRank) {
                             adpVideoRank = rank
                             adpVideoUrl = url
                             adpVideoHeight = height
+                            adpVideoWidth = rawW
                             adpVideoType = type
                         }
                     } else if (type.startsWith("audio/")) {
@@ -3515,6 +3590,7 @@ class InnerTubeClient(
                         isVideo = true,
                         mimeType = bestType,
                         heightPx = bestHeight,
+                        widthPx = bestWidth,
                         qualityLabel = DownloadFormatOption.videoQualityLabel(bestHeight)
                     )
                 }
@@ -3535,6 +3611,7 @@ class InnerTubeClient(
                         mimeType = adpVideoType,
                         companionAudioUrl = aUrl,
                         heightPx = adpVideoHeight,
+                        widthPx = adpVideoWidth,
                         qualityLabel = DownloadFormatOption.videoQualityLabel(adpVideoHeight)
                     )
                 }
@@ -4015,6 +4092,35 @@ class InnerTubeClient(
                 matchesClientTag(url, "MWEB") -> USER_AGENT_MWEB
                 isYouTubeHlsUrl(url) -> USER_AGENT_IOS
                 else -> USER_AGENT_WEB
+            }
+        }
+
+        internal fun selectCompanionAudioForHeight(
+            audioCandidates: List<DownloadFormatOption>,
+            targetExt: String,
+            heightPx: Int
+        ): DownloadFormatOption? {
+            val matching = if (targetExt.equals("webm", ignoreCase = true)) {
+                audioCandidates.filter {
+                    !it.isVideo && (it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true))
+                }
+            } else {
+                audioCandidates.filter {
+                    !it.isVideo && it.ext.equals("m4a", ignoreCase = true)
+                }
+            }
+            if (matching.isEmpty()) return null
+            return when {
+                heightPx in 1..240 -> matching.minByOrNull { it.bitrateKbps }
+                heightPx in 241..480 -> {
+                    val midTier = matching.filter { it.bitrateKbps <= 96 }
+                    if (midTier.isNotEmpty()) {
+                        midTier.minByOrNull { kotlin.math.abs(it.bitrateKbps - 72) }
+                    } else {
+                        matching.minByOrNull { it.bitrateKbps }
+                    }
+                }
+                else -> matching.maxByOrNull { it.bitrateKbps }
             }
         }
 

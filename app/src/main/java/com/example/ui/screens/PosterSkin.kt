@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -183,7 +184,17 @@ fun PosterArtworkHeader(
                         )
                     }
                 }
-                .clip(archShape)
+                .then(
+                    if (mediaContent != null) {
+                        Modifier.graphicsLayer {
+                            shape = archShape
+                            clip = true
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                    } else {
+                        Modifier.clip(archShape)
+                    }
+                )
                 .onCoverLongPressNonBlocking(onLongPress = onLongPressArtwork)
         ) {
             if (mediaContent != null) {
@@ -390,7 +401,17 @@ fun PosterLandscapeArtworkPanel(
                         )
                     }
                 }
-                .clip(sideArchShape)
+                .then(
+                    if (mediaContent != null) {
+                        Modifier.graphicsLayer {
+                            shape = sideArchShape
+                            clip = true
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                    } else {
+                        Modifier.clip(sideArchShape)
+                    }
+                )
                 .onCoverLongPressNonBlocking(onLongPress = onLongPressArtwork)
         ) {
             if (mediaContent != null) {

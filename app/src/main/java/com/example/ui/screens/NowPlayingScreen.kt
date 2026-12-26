@@ -4117,6 +4117,7 @@ private fun PosterVideoSurface(
                 (LayoutInflater.from(ctx).inflate(R.layout.poster_video_player_view, null, false) as PlayerView).apply {
                     player = mediaController
                     useController = false
+                    artworkDisplayMode = PlayerView.ARTWORK_DISPLAY_MODE_OFF
                     isClickable = false
                     isFocusable = false
                     keepScreenOn = true
@@ -4135,6 +4136,7 @@ private fun PosterVideoSurface(
                     refreshPlayerVideoView(view)
                 }
                 view.useController = false
+                view.artworkDisplayMode = PlayerView.ARTWORK_DISPLAY_MODE_OFF
                 view.keepScreenOn = true
                 view.setKeepContentOnPlayerReset(false)
             },
