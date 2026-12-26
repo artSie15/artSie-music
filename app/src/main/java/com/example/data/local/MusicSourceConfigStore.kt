@@ -230,7 +230,7 @@ class MusicSourceConfigStore(context: Context) {
         val jfConfigured = jfUrl.isNotBlank() && !prefs.getString(KEY_JF_USER_ID, null).isNullOrBlank() &&
             !prefs.getString(KEY_JF_ENC_TOKEN, null).isNullOrBlank()
         return MusicSourcesState(
-            internetArchiveEnabled = prefs.getBoolean(KEY_IA_ENABLED, false),
+            internetArchiveEnabled = prefs.getBoolean(KEY_IA_ENABLED, true),
             jamendoConfigured = jamConfigured,
             jamendoEnabled = jamEnabled,
             subsonicConfigured = subConfigured,

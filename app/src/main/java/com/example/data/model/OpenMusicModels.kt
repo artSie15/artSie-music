@@ -38,7 +38,7 @@ enum class OpenMusicProvider(
  * Never exposes passwords, access tokens, or API keys.
  */
 data class MusicSourcesState(
-    val internetArchiveEnabled: Boolean = false,
+    val internetArchiveEnabled: Boolean = true,
     val jamendoConfigured: Boolean = false,
     val jamendoEnabled: Boolean = false,
     val subsonicConfigured: Boolean = false,

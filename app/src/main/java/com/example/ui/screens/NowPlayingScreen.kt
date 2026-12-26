@@ -3958,6 +3958,17 @@ private fun PosterVideoSurface(
     fun playerHasVideoSize(): Boolean =
         mediaController.videoSize.width > 0 && mediaController.videoSize.height > 0
 
+    fun refreshPlayerVideoView(view: PlayerView?) {
+        view ?: return
+        view.videoSurfaceView?.let { surfaceView ->
+            surfaceView.visibility = android.view.View.VISIBLE
+            surfaceView.requestLayout()
+            surfaceView.invalidate()
+        }
+        view.requestLayout()
+        view.invalidate()
+    }
+
     var hasVideoTrack by remember(mediaController, track.id, activeVideoUri) {
         mutableStateOf(playerHasVideoTrack())
     }
@@ -3975,6 +3986,9 @@ private fun PosterVideoSurface(
     var timedOutWithoutVideo by remember(mediaController, track.id, activeVideoUri) {
         mutableStateOf(false)
     }
+    var didRebindForCurrentVideo by remember(mediaController, track.id, activeVideoUri) {
+        mutableStateOf(false)
+    }
 
     fun syncFromPlayer(view: PlayerView? = playerViewRef) {
         val videoSelected = mediaController.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
@@ -3987,7 +4001,7 @@ private fun PosterVideoSurface(
         }
         if ((videoSelected || sizeValid) && sizeValid && state != Player.STATE_IDLE) {
             hasRenderedFrame = true
-            view?.requestLayout()
+            refreshPlayerVideoView(view)
         }
     }
 
@@ -3998,9 +4012,9 @@ private fun PosterVideoSurface(
                 if (tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                     hasVideoTrack = true
                     timedOutWithoutVideo = false
+                    refreshPlayerVideoView(playerViewRef)
                     if (playerHasVideoSize() && mediaController.playbackState != Player.STATE_IDLE) {
                         hasRenderedFrame = true
-                        playerViewRef?.requestLayout()
                     }
                 }
             }
@@ -4012,7 +4026,7 @@ private fun PosterVideoSurface(
                     if (mediaController.playbackState != Player.STATE_IDLE) {
                         hasRenderedFrame = true
                     }
-                    playerViewRef?.requestLayout()
+                    refreshPlayerVideoView(playerViewRef)
                 }
             }
 
@@ -4020,7 +4034,7 @@ private fun PosterVideoSurface(
                 hasVideoTrack = true
                 hasRenderedFrame = true
                 timedOutWithoutVideo = false
-                playerViewRef?.requestLayout()
+                refreshPlayerVideoView(playerViewRef)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -4031,8 +4045,10 @@ private fun PosterVideoSurface(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val itemUri = mediaItem?.localConfiguration?.uri?.toString()
                 syncFromPlayer()
-                if (!playerHasVideoTrack() || !playerHasVideoSize()) {
+                val matchesActiveVideo = !activeVideoUri.isNullOrBlank() && itemUri == activeVideoUri
+                if (!matchesActiveVideo && (!playerHasVideoTrack() || !playerHasVideoSize())) {
                     hasRenderedFrame = false
                 }
             }
@@ -4046,32 +4062,42 @@ private fun PosterVideoSurface(
     val showVideoLayer = hasRenderedFrame && !isLoadingVideo
 
     // MediaController over binder IPC can occasionally deliver track/videoSize state slightly after
-    // surface attachment when switching skins into Video Mode. Poll briefly so video never stays hidden.
+    // surface attachment when switching skins into Video Mode. Poll briefly and rebind the TextureView
+    // once if needed so video never stays hidden behind artwork.
     LaunchedEffect(mediaController, track.id, activeVideoUri, isLoadingVideo, showVideoLayer) {
         if (isLoadingVideo || showVideoLayer) return@LaunchedEffect
         var elapsedMs = 0L
         while (!showVideoLayer && elapsedMs < 12_000L) {
             syncFromPlayer()
-            if (hasRenderedFrame) break
-            // If playback is actively ready/playing with a selected video track for >1.5s, reveal the
-            // video surface even if onRenderedFirstFrame was missed during skin transition.
-            if (hasVideoTrack &&
-                mediaController.playbackState == Player.STATE_READY &&
-                elapsedMs >= 1_500L
-            ) {
-                hasRenderedFrame = true
-                playerViewRef?.requestLayout()
+            if (hasRenderedFrame) {
+                refreshPlayerVideoView(playerViewRef)
                 break
             }
-            if (!hasVideoTrack &&
-                mediaController.playbackState == Player.STATE_READY &&
-                elapsedMs >= 8_000L
-            ) {
+            val currentUri = mediaController.currentMediaItem?.localConfiguration?.uri?.toString()
+            val isOnVideoItem = !activeVideoUri.isNullOrBlank() && currentUri == activeVideoUri
+            val isReady = mediaController.playbackState == Player.STATE_READY ||
+                mediaController.playbackState == Player.STATE_ENDED
+            if (!didRebindForCurrentVideo && (hasVideoTrack || isOnVideoItem) && isReady && elapsedMs >= 840L) {
+                didRebindForCurrentVideo = true
+                playerViewRef?.let { view ->
+                    view.player = null
+                    view.player = mediaController
+                    refreshPlayerVideoView(view)
+                }
+            }
+            // If playback is actively ready/playing with a selected video track for >1.2s, reveal the
+            // video surface even if onRenderedFirstFrame was missed during skin transition.
+            if (hasVideoTrack && isReady && elapsedMs >= 1_200L) {
+                hasRenderedFrame = true
+                refreshPlayerVideoView(playerViewRef)
+                break
+            }
+            if (!hasVideoTrack && isReady && elapsedMs >= 8_000L) {
                 timedOutWithoutVideo = true
                 break
             }
-            kotlinx.coroutines.delay(150L)
-            elapsedMs += 150L
+            kotlinx.coroutines.delay(120L)
+            elapsedMs += 120L
         }
     }
 
@@ -4094,19 +4120,23 @@ private fun PosterVideoSurface(
                     isClickable = false
                     isFocusable = false
                     keepScreenOn = true
-                    setKeepContentOnPlayerReset(true)
+                    setKeepContentOnPlayerReset(false)
                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                     playerViewRef = this
+                    refreshPlayerVideoView(this)
                 }
             },
             update = { view ->
                 playerViewRef = view
                 if (view.player !== mediaController) {
                     view.player = mediaController
+                    refreshPlayerVideoView(view)
+                } else if (hasVideoTrack || showVideoLayer) {
+                    refreshPlayerVideoView(view)
                 }
                 view.useController = false
                 view.keepScreenOn = true
-                view.setKeepContentOnPlayerReset(true)
+                view.setKeepContentOnPlayerReset(false)
             },
             onRelease = { view ->
                 if (playerViewRef === view) playerViewRef = null

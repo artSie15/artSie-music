@@ -1294,7 +1294,7 @@ class DownloadManager(
                                 )
                             }
                         }
-                        err is DownloadPausedException || err is CancellationException || control.paused.get() -> {
+                        err is DownloadPausedException || control.paused.get() -> {
                             val pct = control.lastProgress.coerceIn(0, 99)
                             metaStore.update(taskId) {
                                 it.copy(
@@ -1582,7 +1582,9 @@ class DownloadManager(
                     "Downloads",
                     "Audio HTTP ${e.httpCode} (${candidate.label} ${candidate.ext}) for ${track.title}; trying fallback"
                 )
-                if (e.httpCode !in RETRYABLE_HTTP_CODES && e.httpCode !in 500..599) {
+                if (e.httpCode !in RETRYABLE_HTTP_CODES && e.httpCode !in 500..599 &&
+                    initialQueue.isEmpty() && refreshAttempts >= maxRefreshAttempts
+                ) {
                     throw e
                 }
             } catch (t: Throwable) {
@@ -1866,7 +1868,7 @@ class DownloadManager(
                     }
                     if (videoInfo.durationMs > 0L) put(MediaStore.Video.Media.DURATION, videoInfo.durationMs)
                 }
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/artSie/$relFolder")
+                put(MediaStore.Video.Media.RELATIVE_PATH, buildPublicRelativePath(Environment.DIRECTORY_MOVIES, relFolder))
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -1894,7 +1896,8 @@ class DownloadManager(
             return uri.toString()
         } else {
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val dir = File(base, "artSie/$relFolder").apply { mkdirs() }
+            val relSub = relFolder.trim().trim('/')
+            val dir = File(base, if (relSub.isEmpty()) "artSie" else "artSie/$relSub").apply { mkdirs() }
             val outFile = File(dir, filename)
             try {
                 outFile.outputStream().use { out ->
@@ -1929,15 +1932,26 @@ class DownloadManager(
                 put(MediaStore.Audio.Media.TITLE, track.title)
                 put(MediaStore.Audio.Media.ARTIST, track.artist)
                 put(MediaStore.Audio.Media.ALBUM, track.album)
-                if (prefs.tagAlbumArtistOnDownload) {
-                    put("album_artist", track.albumArtist)
+                if (prefs.tagAlbumArtistOnDownload &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    track.albumArtist.isNotBlank()
+                ) {
+                    put(MediaStore.Audio.AudioColumns.ALBUM_ARTIST, track.albumArtist)
                 }
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/artSie/$relFolder")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, buildPublicRelativePath(Environment.DIRECTORY_MUSIC, relFolder))
                 put(MediaStore.Audio.Media.IS_MUSIC, 1)
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
-            val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore insert failed")
+            val uri = try {
+                context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            } catch (_: IllegalArgumentException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    values.remove(MediaStore.Audio.AudioColumns.ALBUM_ARTIST)
+                } else {
+                    values.remove("album_artist")
+                }
+                context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            } ?: error("MediaStore insert failed")
             try {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     copyWithProgress(input, out, contentLength, control, onProgress)
@@ -1953,7 +1967,8 @@ class DownloadManager(
             return uri.toString()
         } else {
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-            val dir = File(base, "artSie/$relFolder").apply { mkdirs() }
+            val relSub = relFolder.trim().trim('/')
+            val dir = File(base, if (relSub.isEmpty()) "artSie" else "artSie/$relSub").apply { mkdirs() }
             val outFile = File(dir, filename)
             try {
                 outFile.outputStream().use { out ->
@@ -2202,7 +2217,9 @@ class DownloadManager(
                     "Downloads",
                     "Video HTTP ${e.httpCode} (${if (e.isVideo) "video" else "audio"}, ${candidate.label} ${candidate.ext}) for ${track.title}; trying fallback"
                 )
-                if (e.httpCode !in RETRYABLE_HTTP_CODES && e.httpCode !in 500..599) {
+                if (e.httpCode !in RETRYABLE_HTTP_CODES && e.httpCode !in 500..599 &&
+                    initialQueue.isEmpty() && refreshAttempts >= maxRefreshAttempts
+                ) {
                     throw e
                 }
             } catch (e: VideoCandidateMismatchException) {
@@ -2684,7 +2701,10 @@ class DownloadManager(
             }
         }
 
-        var knownTotal = parseClenFromUrl(url).takeIf { it > 0L } ?: knownHintBytes.takeIf { it > 0L } ?: -1L
+        // Keep knownTotal strictly authoritative (from URL clen / Content-Range / 200 OK Content-Length).
+        // Never use estimated knownHintBytes as a truncation or completeness threshold.
+        var knownTotal = parseClenFromUrl(url).takeIf { it > 0L } ?: -1L
+        val estimatedTotal = knownHintBytes.takeIf { it > 0L } ?: -1L
         val resumeStart = if (allowResume && target.exists()) target.length().coerceAtLeast(0L) else 0L
         var position = if (knownTotal > 0L && resumeStart >= knownTotal) 0L else resumeStart
         var chunkIndex = if (position > 0L) 1 else 0
@@ -2796,8 +2816,9 @@ class DownloadManager(
                                         output.write(buf, 0, read)
                                         readInChunk += read
                                         position += read
-                                        if (knownTotal > 0L) {
-                                            onFraction((position.toFloat() / knownTotal.toFloat()).coerceIn(0f, 1f))
+                                        val progressTotal = if (knownTotal > 0L) knownTotal else estimatedTotal
+                                        if (progressTotal > 0L) {
+                                            onFraction((position.toFloat() / progressTotal.toFloat()).coerceIn(0f, 1f))
                                         }
                                     }
                                 }
@@ -2996,7 +3017,7 @@ class DownloadManager(
                     control?.checkActive()
                     lastError = ioe
                     shouldRetryAfterBackoff = true
-                    break
+                    continue
                 }
             }
             if (shouldRetryAfterBackoff && retry < maxRetries) {
@@ -3249,12 +3270,20 @@ class DownloadManager(
         relFolder: String,
         filename: String,
         isVideo: Boolean = false
-    ): String = when (mode) {
-        DownloadLocationMode.PUBLIC_MUSIC_ARTSONG ->
-            if (isVideo) "Movies/artSie/$relFolder/$filename" else "Music/artSie/$relFolder/$filename"
-        DownloadLocationMode.CUSTOM_SAF -> "SAF/$relFolder/$filename"
-        DownloadLocationMode.PRIVATE_HIDDEN ->
-            if (isVideo) "Offline Videos/$filename" else "Private Offline Package/$relFolder/$filename"
+    ): String {
+        val cleanRel = relFolder.trim().trim('/')
+        return when (mode) {
+            DownloadLocationMode.PUBLIC_MUSIC_ARTSONG -> {
+                val base = if (isVideo) "Movies/artSie" else "Music/artSie"
+                if (cleanRel.isEmpty()) "$base/$filename" else "$base/$cleanRel/$filename"
+            }
+            DownloadLocationMode.CUSTOM_SAF ->
+                if (cleanRel.isEmpty()) "SAF/$filename" else "SAF/$cleanRel/$filename"
+            DownloadLocationMode.PRIVATE_HIDDEN ->
+                if (isVideo) "Offline Videos/$filename"
+                else if (cleanRel.isEmpty()) "Private Offline Package/$filename"
+                else "Private Offline Package/$cleanRel/$filename"
+        }
     }
 
     private fun readFullyUpTo(input: InputStream, target: ByteArray): Int {
@@ -3296,6 +3325,12 @@ class DownloadManager(
             1 -> 800L
             2 -> 1600L
             else -> 3000L
+        }
+
+        internal fun buildPublicRelativePath(baseDir: String, relFolder: String): String {
+            val cleanBase = baseDir.trim().trim('/')
+            val cleanRel = relFolder.trim().trim('/')
+            return if (cleanRel.isEmpty()) "$cleanBase/artSie" else "$cleanBase/artSie/$cleanRel"
         }
 
         internal fun isPartialChunkResponse(

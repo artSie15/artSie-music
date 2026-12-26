@@ -1645,15 +1645,19 @@ class PlaybackManager(
                 it.isNotBlank() && !InnerTubeClient.isWatchPageUrl(it)
             }
             val ctrl = controller
-            val targetIdx = latestState.currentIndex
-            if (resolved != null && videoUrl != null && ctrl != null && targetIdx in 0 until ctrl.mediaItemCount) {
+            val liveIdx = latestState.queue.indexOfFirst { it.id == track.id }
+                .takeIf { it >= 0 } ?: latestState.currentIndex
+            if (resolved != null && videoUrl != null && ctrl != null &&
+                liveIdx in 0 until ctrl.mediaItemCount &&
+                ctrl.currentMediaItemIndex == liveIdx
+            ) {
                 resolvedVideoUrlById[track.id] = videoUrl
                 if (!track.hasDirectVideoContainer && !track.isUnresolvedRemoteUri) {
                     audioTrackBackupById.putIfAbsent(track.id, track)
                 }
                 val qualityInfo = streamingVideoQualityPeek?.invoke(track)
                 val merged = resolved.copy(videoStreamUrl = videoUrl)
-                updateQueueTrackAt(targetIdx, merged)
+                updateQueueTrackAt(liveIdx, merged)
                 _uiState.value = _uiState.value.copy(
                     isLoadingVideo = false,
                     activeVideoUri = videoUrl,
@@ -1661,7 +1665,12 @@ class PlaybackManager(
                     activeVideoQualityLabel = qualityInfo?.second,
                     playbackError = null
                 )
-                swapActiveMediaItemPreservingPosition(ctrl, targetIdx, merged, useVideo = true)
+                if (ctrl.currentMediaItem?.localConfiguration?.uri?.toString() != videoUrl) {
+                    swapActiveMediaItemPreservingPosition(ctrl, liveIdx, merged, useVideo = true)
+                } else if (ctrl.playbackState == Player.STATE_IDLE) {
+                    ctrl.prepare()
+                    ctrl.play()
+                }
                 loadAvailableVideoQualities(track, forceRefresh = forceRefresh)
             } else if (resolved != null && videoUrl != null) {
                 // Keep resolved URL so setQueueAndPlay picks it up if controller is still binding

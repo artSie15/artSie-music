@@ -488,15 +488,24 @@ class OpenMusicAndLayoutTests {
         )
 
         val sourcesDefault = MusicSourcesState()
-        assertFalse(sourcesDefault.internetArchiveEnabled)
-        assertEquals(emptyList<OpenMusicProvider>(), sourcesDefault.activeProviders)
-        assertEquals(0, sourcesDefault.activeCount)
-        assertFalse(sourcesDefault.hasAnyActive)
+        assertTrue(sourcesDefault.internetArchiveEnabled)
+        assertEquals(listOf(OpenMusicProvider.INTERNET_ARCHIVE), sourcesDefault.activeProviders)
+        assertEquals(1, sourcesDefault.activeCount)
+        assertTrue(sourcesDefault.hasAnyActive)
 
-        val sourcesIaEnabled = sourcesDefault.copy(internetArchiveEnabled = true)
-        assertEquals(listOf(OpenMusicProvider.INTERNET_ARCHIVE), sourcesIaEnabled.activeProviders)
-        assertEquals(1, sourcesIaEnabled.activeCount)
-        assertTrue(sourcesIaEnabled.hasAnyActive)
+        val sourcesIaDisabled = sourcesDefault.copy(internetArchiveEnabled = false)
+        assertEquals(emptyList<OpenMusicProvider>(), sourcesIaDisabled.activeProviders)
+        assertEquals(0, sourcesIaDisabled.activeCount)
+        assertFalse(sourcesIaDisabled.hasAnyActive)
+
+        assertEquals(
+            "Music/artSie",
+            com.example.data.repository.DownloadManager.buildPublicRelativePath("Music", "")
+        )
+        assertEquals(
+            "Movies/artSie/Artist/Album",
+            com.example.data.repository.DownloadManager.buildPublicRelativePath("Movies", "/Artist/Album/")
+        )
     }
 
     @Test
