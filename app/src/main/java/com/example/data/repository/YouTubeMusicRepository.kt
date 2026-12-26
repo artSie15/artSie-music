@@ -184,18 +184,36 @@ class YouTubeMusicRepository(
             uri.startsWith("content://")
     }
 
-    fun peekCachedTrack(track: Track): Track? {
-        if (isTrackPlayableDirectly(track)) return track
-        val needsResolution = track.uri.startsWith("ytm://") || track.uri.contains("/streams/")
-        if (!needsResolution) return track
-        val vid = extractVideoId(track) ?: return null
-        val cached = streamCache[vid] ?: return null
-        if (System.currentTimeMillis() >= cached.expiresAtMs - 60_000L) return null
+    private fun applyResolvedAudioToTrack(track: Track, resolved: ResolvedAudioStream): Track {
+        val ext = when (resolved.codec) {
+            com.example.data.model.AudioCodec.M4A -> "m4a"
+            com.example.data.model.AudioCodec.WEBM -> "webm"
+            com.example.data.model.AudioCodec.OPUS -> "opus"
+            com.example.data.model.AudioCodec.FLAC -> "flac"
+            com.example.data.model.AudioCodec.MP3 -> "mp3"
+            else -> track.fileName.substringAfterLast('.', "opus").ifBlank { "opus" }
+        }
+        val baseName = track.fileName.substringBeforeLast('.', track.title.take(40)).ifBlank { track.title.take(40) }
+        val resolvedSampleRate = when {
+            resolved.codec == com.example.data.model.AudioCodec.M4A && track.sampleRateHz == 48000 -> 44100
+            else -> track.sampleRateHz
+        }
         return track.copy(
-            uri = cached.url,
-            codec = cached.codec,
-            bitrateKbps = cached.bitrateKbps
+            uri = resolved.url,
+            codec = resolved.codec,
+            bitrateKbps = resolved.bitrateKbps.takeIf { it > 0 } ?: track.bitrateKbps,
+            sampleRateHz = resolvedSampleRate,
+            fileName = "$baseName.$ext"
         )
+    }
+
+    fun peekCachedTrack(track: Track): Track? {
+        val vid = extractVideoId(track) ?: return if (isTrackPlayableDirectly(track)) track else null
+        val cached = streamCache[vid]
+        if (cached != null && System.currentTimeMillis() < cached.expiresAtMs - 60_000L) {
+            return applyResolvedAudioToTrack(track, cached)
+        }
+        return if (isTrackPlayableDirectly(track)) track else null
     }
 
     fun isTrackPrewarmed(track: Track): Boolean {
@@ -415,11 +433,7 @@ class YouTubeMusicRepository(
             trackArtist = track.artist,
             trackDurationMs = track.durationMs
         ).map { resolved ->
-            track.copy(
-                uri = resolved.url,
-                codec = resolved.codec,
-                bitrateKbps = resolved.bitrateKbps
-            )
+            applyResolvedAudioToTrack(track, resolved)
         }
     }
 
@@ -584,12 +598,30 @@ class YouTubeMusicRepository(
             return@withContext Result.success(cached.second)
         }
         val res = innerTubeClient.fetchDownloadFormats(vid, track.durationMs)
-        res.onSuccess { list ->
+        val altVid = videoStreamCache[vid]?.resolvedVideoId?.takeIf { it.isNotBlank() && it != vid }
+        val finalRes = if (altVid != null) {
+            val baseList = res.getOrDefault(emptyList())
+            val hasVideo = baseList.any { it.isVideo }
+            if (!hasVideo) {
+                val altFormats = innerTubeClient.fetchDownloadFormats(altVid, track.durationMs).getOrDefault(emptyList())
+                val merged = if (baseList.any { !it.isVideo }) {
+                    baseList + altFormats.filter { it.isVideo }
+                } else {
+                    altFormats
+                }
+                if (merged.isNotEmpty()) Result.success(merged) else res
+            } else {
+                res
+            }
+        } else {
+            res
+        }
+        finalRes.onSuccess { list ->
             if (list.isNotEmpty()) {
                 downloadFormatsCache[vid] = System.currentTimeMillis() to list
             }
         }
-        res
+        finalRes
     }
 
     suspend fun resolveDownloadAudioCandidatesForRetry(
@@ -620,8 +652,19 @@ class YouTubeMusicRepository(
     ): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
         val vid = extractVideoId(track) ?: return@withContext emptyList()
         downloadFormatsCache.remove(vid)
-        innerTubeClient.fetchDownloadVideoRetryCandidates(
+        val primary = innerTubeClient.fetchDownloadVideoRetryCandidates(
             videoId = vid,
+            targetHeightPx = targetHeightPx,
+            preferredContainer = preferredContainer,
+            trackDurationMs = track.durationMs,
+            excludedClients = excludedClients,
+            excludedUrls = excludedUrls
+        )
+        if (primary.isNotEmpty()) return@withContext primary
+        val altVid = videoStreamCache[vid]?.resolvedVideoId?.takeIf { it.isNotBlank() && it != vid }
+            ?: return@withContext emptyList()
+        innerTubeClient.fetchDownloadVideoRetryCandidates(
+            videoId = altVid,
             targetHeightPx = targetHeightPx,
             preferredContainer = preferredContainer,
             trackDurationMs = track.durationMs,

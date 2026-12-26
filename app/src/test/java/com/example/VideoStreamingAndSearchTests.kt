@@ -313,4 +313,188 @@ class VideoStreamingAndSearchTests {
         assertFalse(onlineAudioOnly.hasDirectVideoContainer)
         assertTrue(onlineAudioOnly.canPlayVideoMode)
     }
+
+    @Test
+    fun downloadChunkClassificationHandlesGoogleVideo200QueryRangeCorrectly() {
+        val dm = com.example.data.repository.DownloadManager.Companion
+        // GoogleVideo &range=0-524287 often responds HTTP 200 without Content-Range
+        assertTrue(
+            dm.isPartialChunkResponse(
+                httpCode = 200,
+                contentRange = null,
+                useQueryRange = true,
+                hasRequestedEnd = true
+            )
+        )
+        // Normal HTTP 200 without query range is a full-body response
+        assertFalse(
+            dm.isPartialChunkResponse(
+                httpCode = 200,
+                contentRange = null,
+                useQueryRange = false,
+                hasRequestedEnd = true
+            )
+        )
+        // HTTP 206 or Content-Range is always partial
+        assertTrue(
+            dm.isPartialChunkResponse(
+                httpCode = 206,
+                contentRange = null,
+                useQueryRange = false,
+                hasRequestedEnd = true
+            )
+        )
+        assertTrue(
+            dm.isPartialChunkResponse(
+                httpCode = 200,
+                contentRange = "bytes 0-1023/5000",
+                useQueryRange = false,
+                hasRequestedEnd = true
+            )
+        )
+
+        // Must NOT stop after first full 512KB chunk of a 10MB file
+        assertFalse(
+            dm.shouldMarkServerEnd(
+                isPartialChunk = true,
+                useEnd = 524_287L,
+                startByte = 0L,
+                readInChunk = 524_288L,
+                position = 524_288L,
+                knownTotal = 10_000_000L
+            )
+        )
+        // Must stop when a short chunk is returned (EOF)
+        assertTrue(
+            dm.shouldMarkServerEnd(
+                isPartialChunk = true,
+                useEnd = 524_287L,
+                startByte = 0L,
+                readInChunk = 123_456L,
+                position = 123_456L,
+                knownTotal = -1L
+            )
+        )
+        // Must stop once position reaches knownTotal
+        assertTrue(
+            dm.shouldMarkServerEnd(
+                isPartialChunk = true,
+                useEnd = 10_000_000L,
+                startByte = 9_500_000L,
+                readInChunk = 500_000L,
+                position = 10_000_000L,
+                knownTotal = 10_000_000L
+            )
+        )
+        // Exponential backoff grows monotonically
+        assertTrue(dm.retryBackoffMs(0) < dm.retryBackoffMs(1))
+        assertTrue(dm.retryBackoffMs(1) < dm.retryBackoffMs(2))
+        assertTrue(dm.retryBackoffMs(2) < dm.retryBackoffMs(3))
+
+        // Adaptive video size subtracts estimated companion audio bytes
+        val estVid = dm.estimateAdaptiveVideoOnlyBytes(
+            totalEstimatedBytes = 20_000_000L,
+            companionBitrateKbps = 128,
+            durationMs = 200_000L // ~3.2 MB
+        )
+        assertEquals(16_800_000L, estVid)
+        assertEquals(-1L, dm.estimateAdaptiveVideoOnlyBytes(-1L, 128, 200_000L))
+    }
+
+    @Test
+    fun detectAudioCodecFromMagicBytesSupportsAiffAndAllStandardFormats() {
+        val dm = com.example.data.repository.DownloadManager.Companion
+        val aiff = "FORM\u0000\u0000\u0010\u0000AIFF".toByteArray(Charsets.ISO_8859_1)
+        val flac = byteArrayOf(0x66, 0x4C, 0x61, 0x43)
+        val ogg = byteArrayOf(0x4F, 0x67, 0x67, 0x53)
+        val mp3Id3 = byteArrayOf(0x49, 0x44, 0x33, 0x04)
+        val wav = "RIFF\u0000\u0000\u0000\u0000WAVE".toByteArray(Charsets.ISO_8859_1)
+        val m4a = byteArrayOf(0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70)
+        val webm = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
+
+        assertEquals(com.example.data.model.AudioCodec.AIFF, dm.detectAudioCodecFromMagicBytes(aiff))
+        assertEquals(com.example.data.model.AudioCodec.FLAC, dm.detectAudioCodecFromMagicBytes(flac))
+        assertEquals(com.example.data.model.AudioCodec.OPUS, dm.detectAudioCodecFromMagicBytes(ogg))
+        assertEquals(com.example.data.model.AudioCodec.MP3, dm.detectAudioCodecFromMagicBytes(mp3Id3))
+        assertEquals(com.example.data.model.AudioCodec.WAV, dm.detectAudioCodecFromMagicBytes(wav))
+        assertEquals(com.example.data.model.AudioCodec.M4A, dm.detectAudioCodecFromMagicBytes(m4a))
+        assertEquals(com.example.data.model.AudioCodec.WEBM, dm.detectAudioCodecFromMagicBytes(webm))
+    }
+
+    @Test
+    fun dedupeAndSortDownloadFormatsPreservesContainersAndExcludesUnpairedAdaptiveVideo() {
+        val raw = listOf(
+            com.example.data.model.DownloadFormatOption(
+                id = "video_adapt_mp4_avc_1080_137",
+                isVideo = true,
+                label = "1080P",
+                container = "MP4",
+                bitrateKbps = 2500,
+                heightPx = 1080,
+                mimeType = "video/mp4",
+                ext = "mp4",
+                streamUrl = "https://example.com/v1080.mp4",
+                codec = com.example.data.model.AudioCodec.M4A,
+                companionAudioUrl = "https://example.com/a128.m4a",
+                isAdaptiveVideo = true
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "video_adapt_webm_vp9_1080_248",
+                isVideo = true,
+                label = "1080P",
+                container = "WebM",
+                bitrateKbps = 1800,
+                heightPx = 1080,
+                mimeType = "video/webm",
+                ext = "webm",
+                streamUrl = "https://example.com/v1080.webm",
+                codec = com.example.data.model.AudioCodec.WEBM,
+                companionAudioUrl = "https://example.com/a160.webm",
+                isAdaptiveVideo = true
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "video_adapt_mp4_avc_2160_unpaired",
+                isVideo = true,
+                label = "4K",
+                container = "MP4",
+                bitrateKbps = 12000,
+                heightPx = 2160,
+                mimeType = "video/mp4",
+                ext = "mp4",
+                streamUrl = "https://example.com/v2160.mp4",
+                codec = com.example.data.model.AudioCodec.M4A,
+                companionAudioUrl = "",
+                isAdaptiveVideo = true
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "audio_m4a_128",
+                isVideo = false,
+                label = "128K",
+                container = "M4A",
+                bitrateKbps = 128,
+                mimeType = "audio/mp4",
+                ext = "m4a",
+                streamUrl = "https://example.com/a128.m4a",
+                codec = com.example.data.model.AudioCodec.M4A
+            ),
+            com.example.data.model.DownloadFormatOption(
+                id = "audio_webm_160",
+                isVideo = false,
+                label = "160K",
+                container = "WEBM",
+                bitrateKbps = 160,
+                mimeType = "audio/webm",
+                ext = "webm",
+                streamUrl = "https://example.com/a160.webm",
+                codec = com.example.data.model.AudioCodec.OPUS
+            )
+        )
+
+        val result = com.example.data.remote.InnerTubeClient.dedupeAndSortDownloadFormats(raw)
+        val videos = result.filter { it.isVideo }
+        assertEquals(2, videos.size)
+        assertEquals("MP4", videos[0].container)
+        assertEquals("WebM", videos[1].container)
+        assertFalse(videos.any { it.id == "video_adapt_mp4_avc_2160_unpaired" })
+    }
 }

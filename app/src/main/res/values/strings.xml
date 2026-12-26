@@ -281,6 +281,7 @@
     <string name="settings_in_use_badge">IN USE</string>
     <string name="settings_dolby_atmos_title">Dolby Atmos</string>
     <string name="settings_dolby_atmos_subtitle">Play the more immersive, surround version of a song when there is one.</string>
+    <string name="settings_dolby_atmos_active_subtitle">Active · Immersive surround spatial sound is enabled.</string>
     <string name="settings_category_downloads">Downloads</string>
     <string name="settings_category_playback">Playback</string>
     <string name="settings_category_content">Content Preferences</string>
@@ -337,6 +338,9 @@
     <string name="download_status_stopped">Download stopped</string>
     <string name="download_status_complete">Download complete</string>
     <string name="download_status_failed">Download failed</string>
+    <string name="download_service_title_single">Downloading media</string>
+    <string name="download_service_title_plural">Downloading %1$d items</string>
+    <string name="download_service_active_text">Keeping download active in background…</string>
     <string name="offline_videos_empty">No offline videos yet. Tap Import to add video files or folders, or download a video track to see it here.</string>
     <string name="offline_videos_shuffle_all">Shuffle All Videos</string>
     <string name="offline_videos_count_single">1 video</string>

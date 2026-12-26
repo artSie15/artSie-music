@@ -10,8 +10,10 @@ import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.DownloadDao
@@ -32,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -49,6 +52,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 object DownloadTemplateEngine {
     const val DEFAULT_FILE_PATH_TEMPLATE = "{albumartist}/{album}/{artist} - {title}"
@@ -499,8 +503,12 @@ class DownloadManager(
         .followSslRedirects(true)
         .build()
 
-    private val activeTrackDownloads = ConcurrentHashMap<String, String>()
+    private val activeTrackDownloads = ConcurrentHashMap<String, DownloadControlState>()
     private val activeControllers = ConcurrentHashMap<String, DownloadControlState>()
+    private val activeKeepAliveCount = AtomicInteger(0)
+    private val wakeLockGuard = Any()
+    private var downloadWakeLock: PowerManager.WakeLock? = null
+    private var downloadWifiLock: WifiManager.WifiLock? = null
     private val metaStore = DownloadTaskMetaStore(context)
     private val partialsDir by lazy {
         File(context.filesDir, "download_partials").apply { mkdirs() }
@@ -537,6 +545,76 @@ class DownloadManager(
     private fun partialFileFor(taskId: String, prefix: String, ext: String): File {
         val cleanExt = ext.trimStart('.').lowercase(Locale.US).ifBlank { "tmp" }
         return File(partialsDir, "${prefix}_${safeTaskFileToken(taskId)}.$cleanExt")
+    }
+
+    private fun acquireKeepAlive(title: String?, progress: Int) {
+        val count = activeKeepAliveCount.incrementAndGet()
+        synchronized(wakeLockGuard) {
+            runCatching {
+                val pm = context.getSystemService(PowerManager::class.java)
+                if (pm != null) {
+                    val wl = downloadWakeLock ?: pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "artSie:DownloadWakeLock"
+                    ).apply {
+                        setReferenceCounted(false)
+                        downloadWakeLock = this
+                    }
+                    wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            }
+            runCatching {
+                val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+                if (wm != null) {
+                    val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val wifi = downloadWifiLock ?: wm.createWifiLock(
+                        lockMode,
+                        "artSie:DownloadWifiLock"
+                    ).apply {
+                        setReferenceCounted(false)
+                        downloadWifiLock = this
+                    }
+                    if (!wifi.isHeld) wifi.acquire()
+                }
+            }
+        }
+        DownloadKeepAliveService.startOrUpdate(context, count, title, progress)
+    }
+
+    private fun updateKeepAlive(title: String?, progress: Int) {
+        val count = activeKeepAliveCount.get()
+        if (count > 0) {
+            DownloadKeepAliveService.startOrUpdate(context, count, title, progress)
+        }
+    }
+
+    private fun releaseKeepAlive() {
+        val remaining = activeKeepAliveCount.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0) {
+            activeKeepAliveCount.set(0)
+            synchronized(wakeLockGuard) {
+                runCatching {
+                    downloadWakeLock?.let { if (it.isHeld) it.release() }
+                }
+                runCatching {
+                    downloadWifiLock?.let { if (it.isHeld) it.release() }
+                }
+            }
+            DownloadKeepAliveService.stop(context)
+        } else {
+            val any = activeControllers.values.firstOrNull { !it.paused.get() && !it.stopped.get() }
+            DownloadKeepAliveService.startOrUpdate(
+                context,
+                remaining,
+                any?.currentTask?.title,
+                any?.lastProgress ?: -1
+            )
+        }
     }
 
     private fun cleanupPartialsForTask(taskId: String) {
@@ -666,7 +744,7 @@ class DownloadManager(
             controller.paused.set(false)
             controller.cancelActiveCalls()
             controller.job?.cancel()
-            activeTrackDownloads.remove(controller.dlKey, taskId)
+            activeTrackDownloads.remove(controller.dlKey, controller)
         }
         notificationController.cancel(taskId)
         scope.launch {
@@ -760,12 +838,12 @@ class DownloadManager(
         }
         val dlKey = activeKey(track.id, options.isVideo)
         val taskId = "dl_${track.id}_${System.currentTimeMillis()}"
-        if (activeTrackDownloads.putIfAbsent(dlKey, taskId) != null) {
+        val control = DownloadControlState(taskId, dlKey, initialProgress = 2)
+        if (activeTrackDownloads.putIfAbsent(dlKey, control) != null) {
             return false
         }
         val job = launchDownloadTaskInternal(
-            taskId = taskId,
-            dlKey = dlKey,
+            control = control,
             track = track,
             prefs = prefs,
             playlistName = playlistName,
@@ -776,7 +854,7 @@ class DownloadManager(
             resumePartialPath = null,
             resumeStreamUrl = null
         )
-        activeControllers[taskId]?.job = job
+        control.job = job
         return true
     }
 
@@ -794,13 +872,13 @@ class DownloadManager(
     ): Boolean {
         val dlKey = activeKey(track.id, options.isVideo)
         val existingOwner = activeTrackDownloads[dlKey]
-        if (existingOwner != null && existingOwner != taskId) {
+        if (existingOwner != null && existingOwner.taskId != taskId) {
             return false
         }
-        activeTrackDownloads[dlKey] = taskId
+        val control = DownloadControlState(taskId, dlKey, initialProgress)
+        activeTrackDownloads[dlKey] = control
         val job = launchDownloadTaskInternal(
-            taskId = taskId,
-            dlKey = dlKey,
+            control = control,
             track = track,
             prefs = prefs,
             playlistName = playlistName,
@@ -811,13 +889,12 @@ class DownloadManager(
             resumePartialPath = resumePartialPath,
             resumeStreamUrl = resumeStreamUrl
         )
-        activeControllers[taskId]?.job = job
+        control.job = job
         return true
     }
 
     private fun launchDownloadTaskInternal(
-        taskId: String,
-        dlKey: String,
+        control: DownloadControlState,
         track: Track,
         prefs: UserPreferences,
         playlistName: String?,
@@ -828,10 +905,12 @@ class DownloadManager(
         resumePartialPath: String?,
         resumeStreamUrl: String?
     ): Job {
-        val control = DownloadControlState(taskId, dlKey, initialProgress)
+        val taskId = control.taskId
+        val dlKey = control.dlKey
         activeControllers[taskId] = control
 
         return scope.launch {
+            acquireKeepAlive(track.title, initialProgress)
             val isPrivate = prefs.downloadLocationMode == DownloadLocationMode.PRIVATE_HIDDEN
             val isPublic = prefs.downloadLocationMode == DownloadLocationMode.PUBLIC_MUSIC_ARTSONG
             val (initialFolder, initialFilename) = DownloadTemplateEngine.renderPathForPrefs(
@@ -926,6 +1005,7 @@ class DownloadManager(
                                     statusOverride = DownloadStatus.DOWNLOADING,
                                     progressOverride = clamped
                                 )
+                                updateKeepAlive(currentTask.title, clamped)
                             }
                         }
                     }
@@ -1214,7 +1294,7 @@ class DownloadManager(
                                 )
                             }
                         }
-                        err is DownloadPausedException || control.paused.get() -> {
+                        err is DownloadPausedException || err is CancellationException || control.paused.get() -> {
                             val pct = control.lastProgress.coerceIn(0, 99)
                             metaStore.update(taskId) {
                                 it.copy(
@@ -1231,16 +1311,30 @@ class DownloadManager(
                             )
                         }
                         else -> {
-                            cleanupPartialsForTask(taskId)
-                            metaStore.update(taskId) {
-                                it.copy(partialFilePath = null, partialStreamUrl = null, progressPercent = 0)
-                            }
                             val msg = err.message?.take(140)?.ifBlank { null } ?: "Download failed"
-                            downloadDao.updateProgress(taskId, 0, DownloadStatus.FAILED, msg)
+                            val keepPartial = err is IOException &&
+                                !control.activePartialPath.isNullOrBlank() &&
+                                File(control.activePartialPath!!).let { it.exists() && it.length() > 0L }
+                            val preservedPct = if (keepPartial) control.lastProgress.coerceIn(0, 99) else 0
+                            if (keepPartial) {
+                                metaStore.update(taskId) {
+                                    it.copy(
+                                        partialFilePath = control.activePartialPath ?: it.partialFilePath,
+                                        partialStreamUrl = control.activeStreamUrl ?: it.partialStreamUrl,
+                                        progressPercent = preservedPct
+                                    )
+                                }
+                            } else {
+                                cleanupPartialsForTask(taskId)
+                                metaStore.update(taskId) {
+                                    it.copy(partialFilePath = null, partialStreamUrl = null, progressPercent = 0)
+                                }
+                            }
+                            downloadDao.updateProgress(taskId, preservedPct, DownloadStatus.FAILED, msg)
                             notificationController.showOrUpdate(
-                                task = currentTask.copy(progressPercent = 0, status = DownloadStatus.FAILED, errorMessage = msg),
+                                task = currentTask.copy(progressPercent = preservedPct, status = DownloadStatus.FAILED, errorMessage = msg),
                                 statusOverride = DownloadStatus.FAILED,
-                                progressOverride = 0,
+                                progressOverride = preservedPct,
                                 detailMessage = msg
                             )
                             logger.log("Downloads", "Failed download ${track.title}: $msg")
@@ -1250,7 +1344,8 @@ class DownloadManager(
                 }
             } finally {
                 activeControllers.remove(taskId, control)
-                activeTrackDownloads.remove(dlKey, taskId)
+                activeTrackDownloads.remove(dlKey, control)
+                releaseKeepAlive()
             }
         }
     }
@@ -1304,7 +1399,7 @@ class DownloadManager(
 
         var lastError: Throwable? = null
         var refreshAttempts = 0
-        val maxRefreshAttempts = 2
+        val maxRefreshAttempts = 3
 
         while (true) {
             if (initialQueue.isEmpty()) {
@@ -1926,7 +2021,7 @@ class DownloadManager(
 
         var lastError: Throwable? = null
         var refreshAttempts = 0
-        val maxRefreshAttempts = 2
+        val maxRefreshAttempts = 3
 
         while (true) {
             if (initialQueue.isEmpty()) {
@@ -2048,6 +2143,11 @@ class DownloadManager(
             try {
                 control?.checkActive()
                 return if (candidate.isAdaptiveVideo && candidate.companionAudioUrl.isNotBlank()) {
+                    val estVideoBytes = estimateAdaptiveVideoOnlyBytes(
+                        totalEstimatedBytes = candidate.estimatedSizeBytes,
+                        companionBitrateKbps = candidate.companionAudioBitrateKbps,
+                        durationMs = track.durationMs
+                    )
                     downloadAndMuxAdaptiveVideo(
                         track = track,
                         prefs = prefs,
@@ -2059,8 +2159,10 @@ class DownloadManager(
                         requireMp4 = strictMp4 && ext == "mp4",
                         videoUrl = candidate.streamUrl,
                         audioUrl = candidate.companionAudioUrl,
-                        estimatedVideoBytes = -1L,
+                        estimatedVideoBytes = estVideoBytes,
                         control = control,
+                        resumePartialPath = resumePartialPath,
+                        resumeStreamUrl = resumeStreamUrl,
                         onDisplayDestChanged = onDisplayDestChanged,
                         onProgress = onProgress
                     )
@@ -2269,42 +2371,143 @@ class DownloadManager(
         audioUrl: String,
         estimatedVideoBytes: Long = -1L,
         control: DownloadControlState? = null,
+        resumePartialPath: String? = null,
+        resumeStreamUrl: String? = null,
         onDisplayDestChanged: suspend (String) -> Unit,
         onProgress: suspend (Int) -> Unit
     ): VideoDownloadOutcome {
         val stamp = System.currentTimeMillis()
         val tmpDir = File(context.cacheDir, "video_mux_tmp").apply { mkdirs() }
         pruneStaleTempFiles(tmpDir, stamp)
-        val tmpVideo = File(tmpDir, "vid_$stamp.$expectedExt")
-        val tmpAudio = File(tmpDir, "aud_$stamp.${if (expectedExt == "webm") "webm" else "m4a"}")
+        val audioExt = if (expectedExt == "webm") "webm" else "m4a"
+        val existingVideoPartial = resumePartialPath?.let { File(it) }
+            ?.takeIf {
+                it.exists() && it.length() > 0L &&
+                    (resumeStreamUrl == null || resumeStreamUrl == videoUrl)
+            }
+        val tmpVideo = existingVideoPartial ?: if (control != null) {
+            partialFileFor(control.taskId, "vid", expectedExt)
+        } else {
+            File(tmpDir, "vid_$stamp.$expectedExt")
+        }
+        val tmpAudio = if (control != null) {
+            partialFileFor(control.taskId, "aud", audioExt)
+        } else {
+            File(tmpDir, "aud_$stamp.$audioExt")
+        }
         var tmpMuxed: File? = null
+        var deleteVideoPartial = false
+        var deleteAudioPartial = false
 
         try {
             control?.checkActive()
-            // Step 1: Download video stream with Range chunking (4% -> 60%)
-            downloadDirectToTempFile(videoUrl, tmpVideo, isVideo = true, knownHintBytes = estimatedVideoBytes, control = control) { frac ->
+            val previousStreamUrl = control?.activeStreamUrl
+            if (control != null) {
+                control.activePartialPath = tmpVideo.absolutePath
+                control.activeStreamUrl = videoUrl
+            }
+            val videoResumeAllowed = existingVideoPartial != null ||
+                (control != null && tmpVideo.exists() && tmpVideo.length() > 0L && previousStreamUrl == videoUrl)
+            // Step 1: Download video stream with Range chunking & resume support (4% -> 60%)
+            downloadDirectToTempFile(
+                url = videoUrl,
+                target = tmpVideo,
+                isVideo = true,
+                knownHintBytes = estimatedVideoBytes,
+                allowResume = videoResumeAllowed,
+                control = control
+            ) { frac ->
                 onProgress((4 + (frac * 56f)).toInt().coerceIn(4, 60))
             }
-            val vidMagic = peekFileMagicContainer(tmpVideo)
-                ?: throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream is not a valid MP4/WebM container")
+            val vidMagic = peekFileMagicContainer(tmpVideo) ?: run {
+                deleteVideoPartial = true
+                throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream is not a valid MP4/WebM container")
+            }
             if (requireMp4 && vidMagic.first != "mp4") {
+                deleteVideoPartial = true
                 throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream was ${vidMagic.first.uppercase(Locale.US)} instead of MP4")
             }
 
             control?.checkActive()
-            // Step 2: Download companion audio stream with Range chunking (60% -> 82%)
-            downloadDirectToTempFile(audioUrl, tmpAudio, isVideo = false, control = control) { frac ->
-                onProgress((60 + (frac * 22f)).toInt().coerceIn(60, 82))
+            // Step 2: Download companion audio stream (with independent fallback URLs so we keep the downloaded video!)
+            val audioCandidates = ArrayDeque<String>().apply { add(audioUrl) }
+            val triedAudioUrls = LinkedHashSet<String>()
+            var resolvedAudioFile: File? = null
+            var audMagic: Pair<String, String>? = null
+            var lastAudioErr: Throwable? = null
+            var refreshedAudioOnce = false
+
+            while (resolvedAudioFile == null) {
+                control?.checkActive()
+                if (audioCandidates.isEmpty()) {
+                    if (!refreshedAudioOnce && (audioFormatRefresher != null || streamRefresher != null)) {
+                        refreshedAudioOnce = true
+                        val preferredAudioExt = if (vidMagic.first == "mp4") "m4a" else "webm"
+                        val refreshedList = runCatching {
+                            audioFormatRefresher?.invoke(track, preferredAudioExt, 0, triedAudioUrls.toSet(), emptySet()).orEmpty()
+                        }.getOrDefault(emptyList())
+                        refreshedList
+                            .filter { opt ->
+                                val isMatching = if (vidMagic.first == "mp4") {
+                                    opt.ext.equals("m4a", ignoreCase = true)
+                                } else {
+                                    opt.ext.equals("webm", ignoreCase = true) || opt.mimeType.equals("audio/webm", ignoreCase = true)
+                                }
+                                isMatching && opt.streamUrl !in triedAudioUrls
+                            }
+                            .forEach { audioCandidates.add(it.streamUrl) }
+                        if (audioCandidates.isEmpty() && streamRefresher != null) {
+                            streamRefresher.invoke(track).getOrNull()?.uri
+                                ?.takeIf { it.startsWith("http") && it !in triedAudioUrls }
+                                ?.let { audioCandidates.add(it) }
+                        }
+                    }
+                    if (audioCandidates.isEmpty()) break
+                }
+
+                val candidateAudioUrl = audioCandidates.removeFirst()
+                if (!triedAudioUrls.add(candidateAudioUrl)) continue
+                try {
+                    val audioResumeAllowed = tmpAudio.exists() && tmpAudio.length() > 0L && candidateAudioUrl == audioUrl
+                    downloadDirectToTempFile(
+                        url = candidateAudioUrl,
+                        target = tmpAudio,
+                        isVideo = false,
+                        allowResume = audioResumeAllowed,
+                        control = control
+                    ) { frac ->
+                        onProgress((60 + (frac * 22f)).toInt().coerceIn(60, 82))
+                    }
+                    val magic = peekFileMagicContainer(tmpAudio)
+                        ?: throw VideoCandidateMismatchException(candidateAudioUrl, "Downloaded companion audio stream is not a valid MP4/WebM container")
+                    if (requireMp4 && (vidMagic.first != "mp4" || magic.first != "mp4")) {
+                        throw VideoCandidateMismatchException(
+                            candidateAudioUrl,
+                            "Video/audio containers (${vidMagic.first}/${magic.first}) cannot produce a compatible MP4"
+                        )
+                    }
+                    audMagic = magic
+                    resolvedAudioFile = tmpAudio
+                } catch (e: DownloadPausedException) {
+                    throw e
+                } catch (e: DownloadStoppedException) {
+                    throw e
+                } catch (t: Throwable) {
+                    control?.checkActive()
+                    lastAudioErr = t
+                    runCatching { tmpAudio.delete() }
+                    logger.log("Downloads", "Companion audio attempt failed for ${track.title}: ${t.message}")
+                }
             }
-            val audMagic = peekFileMagicContainer(tmpAudio)
-                ?: throw VideoCandidateMismatchException(audioUrl, "Downloaded companion audio stream is not a valid MP4/WebM container")
-            val isMp4Output = vidMagic.first == "mp4" && audMagic.first == "mp4"
-            if (requireMp4 && !isMp4Output) {
-                throw VideoCandidateMismatchException(
+
+            if (resolvedAudioFile == null || audMagic == null) {
+                throw lastAudioErr ?: VideoCandidateMismatchException(
                     audioUrl,
-                    "Video/audio containers (${vidMagic.first}/${audMagic.first}) cannot produce a compatible MP4"
+                    "Could not download compatible companion audio stream"
                 )
             }
+
+            val isMp4Output = vidMagic.first == "mp4" && audMagic.first == "mp4"
             val outExt = if (isMp4Output) "mp4" else "webm"
             val outputFormat = if (isMp4Output) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
@@ -2315,15 +2518,19 @@ class DownloadManager(
             tmpMuxed = outMuxedFile
 
             // Step 3: Native interleaved MediaMuxer remux without re-encoding (82% -> 94%)
-            muxVideoAndAudioTracks(tmpVideo, tmpAudio, outMuxedFile, outputFormat)
+            muxVideoAndAudioTracks(tmpVideo, resolvedAudioFile, outMuxedFile, outputFormat, control)
             val info = inspectVideoFile(outMuxedFile, requireAudio = true)
             if (requireMp4 && info.containerExt != "mp4") {
+                deleteVideoPartial = true
+                deleteAudioPartial = true
                 throw VideoCandidateMismatchException(
                     videoUrl,
                     "Muxed output container was ${info.containerExt.uppercase(Locale.US)} instead of MP4"
                 )
             }
             if (strictHeightCheck && targetHeightPx > 0 && !isResolutionMatch(targetHeightPx, info.width, info.height)) {
+                deleteVideoPartial = true
+                deleteAudioPartial = true
                 throw VideoCandidateMismatchException(
                     videoUrl,
                     "Muxed resolution ${info.width}x${info.height} did not match requested ${targetHeightPx}P"
@@ -2365,6 +2572,8 @@ class DownloadManager(
                         }
                 }
             }
+            deleteVideoPartial = true
+            deleteAudioPartial = true
             return VideoDownloadOutcome(
                 savedUri = savedUri,
                 actualWidthPx = info.width,
@@ -2374,8 +2583,14 @@ class DownloadManager(
                 actualFileName = finalFilename
             )
         } finally {
-            runCatching { tmpVideo.delete() }
-            runCatching { tmpAudio.delete() }
+            val isPaused = control?.paused?.get() == true
+            val isStopped = control?.stopped?.get() == true
+            if (isStopped || deleteVideoPartial || (!isPaused && control == null)) {
+                runCatching { tmpVideo.delete() }
+            }
+            if (isStopped || deleteAudioPartial || (!isPaused && control == null)) {
+                runCatching { tmpAudio.delete() }
+            }
             runCatching { tmpMuxed?.delete() }
         }
     }
@@ -2503,7 +2718,7 @@ class DownloadManager(
                 for (strategy in candidates) {
                     control?.checkActive()
                     val useEnd = if (strategy.useRangeHeader || strategy.useQueryRange) desiredEnd else null
-                    val maxAttempts = if (activeStrategy != null) 3 else 1
+                    val maxAttempts = if (activeStrategy != null) 4 else 2
                     for (attempt in 0 until maxAttempts) {
                         control?.checkActive()
                         val startForAttempt = position
@@ -2519,13 +2734,13 @@ class DownloadManager(
                                         isVideo = isVideo,
                                         message = "HTTP $code downloading ${if (isVideo) "video" else "audio"} stream"
                                     )
-                                    if (code == 416 && chunkIndex > 0) {
+                                    if (code == 416 && chunkIndex > 0 && (knownTotal <= 0L || position >= knownTotal)) {
                                         reachedServerEnd = true
                                         chunkSucceeded = true
                                         return@use
                                     }
-                                    if (code in 500..599 && attempt + 1 < maxAttempts) {
-                                        Thread.sleep(200L * (attempt + 1))
+                                    if ((code in 500..599 || code == 408 || code == 429) && attempt + 1 < maxAttempts) {
+                                        delay(retryBackoffMs(attempt))
                                         return@use
                                     }
                                     return@use
@@ -2554,16 +2769,21 @@ class DownloadManager(
                                 val docSize = parseDocumentSizeFromContentRange(contentRange)
                                 if (docSize > 0L) knownTotal = docSize
 
-                                val isPartialResponse = code == 206 || contentRange != null
+                                val isPartialChunk = isPartialChunkResponse(
+                                    httpCode = code,
+                                    contentRange = contentRange,
+                                    useQueryRange = strategy.useQueryRange,
+                                    hasRequestedEnd = useEnd != null
+                                )
                                 val bodyLen = body.contentLength()
-                                if (!isPartialResponse && startForAttempt > 0L) {
+                                if (!isPartialChunk && startForAttempt > 0L) {
                                     // Server ignored Range and sent full body from byte 0; rewind cleanly
                                     output.flush()
                                     output.channel.truncate(0L)
                                     output.channel.position(0L)
                                     position = 0L
                                 }
-                                if (!isPartialResponse && bodyLen > 0L && (startForAttempt == 0L || position == 0L)) {
+                                if (!isPartialChunk && bodyLen > 0L && (startForAttempt == 0L || position == 0L)) {
                                     knownTotal = bodyLen
                                 }
 
@@ -2581,38 +2801,48 @@ class DownloadManager(
                                         }
                                     }
                                 }
+                                output.flush()
 
                                 if (readInChunk == 0L) {
-                                    if (chunkIndex > 0) {
+                                    if (chunkIndex > 0 && (knownTotal <= 0L || position >= knownTotal)) {
                                         reachedServerEnd = true
                                         chunkSucceeded = true
                                     } else {
-                                        lastChunkErr = IllegalStateException("Empty ${if (isVideo) "video" else "audio"} stream response")
+                                        lastChunkErr = IOException("Empty ${if (isVideo) "video" else "audio"} chunk at offset $position")
+                                        if (attempt + 1 < maxAttempts) {
+                                            delay(retryBackoffMs(attempt))
+                                        }
                                     }
                                     return@use
                                 }
 
                                 activeStrategy = strategy
                                 chunkSucceeded = true
-                                // If server ignored Range (200 OK full body), we downloaded everything in one pass.
-                                if (!isPartialResponse) {
-                                    reachedServerEnd = true
-                                } else if (useEnd != null && readInChunk < (useEnd - startForAttempt + 1L)) {
+                                if (shouldMarkServerEnd(
+                                        isPartialChunk = isPartialChunk,
+                                        useEnd = useEnd,
+                                        startByte = startForAttempt,
+                                        readInChunk = readInChunk,
+                                        position = position,
+                                        knownTotal = knownTotal
+                                    )
+                                ) {
                                     reachedServerEnd = true
                                 }
                             }
                             if (chunkSucceeded) break
-                            if (lastHttpCode in RETRYABLE_HTTP_CODES) break
+                            if (lastHttpCode in HARD_REDIRECT_HTTP_CODES) break
                         } catch (e: DownloadPausedException) {
                             output.flush()
                             throw e
                         } catch (e: DownloadStoppedException) {
                             throw e
                         } catch (ioe: Throwable) {
+                            output.flush()
                             control?.checkActive()
                             lastChunkErr = ioe
                             if (attempt + 1 < maxAttempts) {
-                                Thread.sleep(200L * (attempt + 1))
+                                delay(retryBackoffMs(attempt))
                             }
                         }
                     }
@@ -2643,6 +2873,9 @@ class DownloadManager(
                 message = "Downloaded ${if (isVideo) "video" else "audio"} stream was empty"
             )
         }
+        if (knownTotal > 0L && position < knownTotal) {
+            throw IOException("Incomplete ${if (isVideo) "video" else "audio"} download ($position of $knownTotal bytes)")
+        }
     }
 
     private suspend fun downloadPlainToTempFile(
@@ -2654,87 +2887,126 @@ class DownloadManager(
         onFraction: suspend (Float) -> Unit
     ) {
         val (userAgent, origin) = resolveHeadersForUrl(url)
-        val resumeOffset = if (allowResume && target.exists()) target.length().coerceAtLeast(0L) else 0L
-        val variants = buildList {
-            if (resumeOffset > 0L) {
-                add(origin to true)
-                if (!origin.isNullOrBlank()) add(null to true)
-            }
-            add(origin to false)
-            if (!origin.isNullOrBlank()) add(null to false)
-            if (resumeOffset == 0L) {
-                add(origin to true)
-                if (!origin.isNullOrBlank()) add(null to true)
-            }
-        }
+        var currentOffset = if (allowResume && target.exists()) target.length().coerceAtLeast(0L) else 0L
+        var knownTotal = -1L
+        val maxRetries = 4
+        var lastError: Throwable? = null
         var lastCode = 0
-        for ((variantOrigin, useRange) in variants) {
+
+        for (retry in 0..maxRetries) {
             control?.checkActive()
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Accept", "*/*")
-                .header("Accept-Encoding", "identity")
-            if (!variantOrigin.isNullOrBlank()) {
-                reqBuilder.header("Origin", variantOrigin)
-                reqBuilder.header("Referer", "$variantOrigin/")
-            }
-            if (useRange) {
-                val rangeStart = if (resumeOffset > 0L) resumeOffset else 0L
-                reqBuilder.header("Range", "bytes=$rangeStart-")
-            }
-            executeTracked(reqBuilder.build(), control).use { resp ->
-                if (!resp.isSuccessful) {
-                    lastCode = resp.code
-                    if (lastCode !in RETRYABLE_HTTP_CODES) {
-                        throw HttpStreamFailureException(
-                            httpCode = resp.code,
-                            failedUrl = url,
-                            isVideo = isVideo,
-                            message = "HTTP ${resp.code} downloading ${if (isVideo) "video" else "audio"} stream"
-                        )
-                    }
-                    return@use
+            val variants = buildList {
+                if (currentOffset > 0L) {
+                    add(origin to true)
+                    if (!origin.isNullOrBlank()) add(null to true)
                 }
-                val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
-                if (contentType.startsWith("text/html") ||
-                    contentType.startsWith("application/json") ||
-                    contentType.startsWith("text/plain")
-                ) {
-                    throw HttpStreamFailureException(
-                        httpCode = 403,
-                        failedUrl = url,
-                        isVideo = isVideo,
-                        message = "Server returned non-media response ($contentType)"
-                    )
+                add(origin to false)
+                if (!origin.isNullOrBlank()) add(null to false)
+                if (currentOffset == 0L) {
+                    add(origin to true)
+                    if (!origin.isNullOrBlank()) add(null to true)
                 }
-                val body = resp.body ?: error("Empty ${if (isVideo) "video" else "audio"} stream body")
-                val contentRange = resp.header("Content-Range")
-                val isPartial = resp.code == 206 || contentRange != null
-                val append = useRange && isPartial && resumeOffset > 0L
-                val totalLen = parseDocumentSizeFromContentRange(contentRange)
-                    .takeIf { it > 0L } ?: body.contentLength()
-                val buf = ByteArray(64 * 1024)
-                var copied = if (append) resumeOffset else 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(target, append).use { output ->
-                        while (true) {
-                            control?.checkActive()
-                            val read = input.read(buf)
-                            if (read == -1) break
-                            output.write(buf, 0, read)
-                            copied += read
-                            if (totalLen > 0L) {
-                                onFraction((copied.toFloat() / totalLen.toFloat()).coerceIn(0f, 1f))
+            }
+            var shouldRetryAfterBackoff = false
+            for ((variantOrigin, useRange) in variants) {
+                control?.checkActive()
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "*/*")
+                    .header("Accept-Encoding", "identity")
+                if (!variantOrigin.isNullOrBlank()) {
+                    reqBuilder.header("Origin", variantOrigin)
+                    reqBuilder.header("Referer", "$variantOrigin/")
+                }
+                if (useRange) {
+                    reqBuilder.header("Range", "bytes=$currentOffset-")
+                }
+                try {
+                    executeTracked(reqBuilder.build(), control).use { resp ->
+                        if (!resp.isSuccessful) {
+                            lastCode = resp.code
+                            if (resp.code == 416 && currentOffset > 0L && (knownTotal <= 0L || currentOffset >= knownTotal)) {
+                                return
+                            }
+                            if (lastCode !in RETRYABLE_HTTP_CODES && lastCode !in 500..599) {
+                                throw HttpStreamFailureException(
+                                    httpCode = resp.code,
+                                    failedUrl = url,
+                                    isVideo = isVideo,
+                                    message = "HTTP ${resp.code} downloading ${if (isVideo) "video" else "audio"} stream"
+                                )
+                            }
+                            if (lastCode in 500..599 || lastCode == 408 || lastCode == 429) {
+                                shouldRetryAfterBackoff = true
+                            }
+                            return@use
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        if (contentType.startsWith("text/html") ||
+                            contentType.startsWith("application/json") ||
+                            contentType.startsWith("text/plain")
+                        ) {
+                            throw HttpStreamFailureException(
+                                httpCode = 403,
+                                failedUrl = url,
+                                isVideo = isVideo,
+                                message = "Server returned non-media response ($contentType)"
+                            )
+                        }
+                        val body = resp.body ?: throw IOException("Empty ${if (isVideo) "video" else "audio"} stream body")
+                        val contentRange = resp.header("Content-Range")
+                        val isPartial = resp.code == 206 || contentRange != null
+                        val append = useRange && isPartial && currentOffset > 0L
+                        val totalLen = parseDocumentSizeFromContentRange(contentRange)
+                            .takeIf { it > 0L } ?: body.contentLength()
+                        if (totalLen > 0L) knownTotal = totalLen
+
+                        val buf = ByteArray(64 * 1024)
+                        var copied = if (append) currentOffset else 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(target, append).use { output ->
+                                while (true) {
+                                    control?.checkActive()
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    output.write(buf, 0, read)
+                                    copied += read
+                                    currentOffset = copied
+                                    if (knownTotal > 0L) {
+                                        onFraction((copied.toFloat() / knownTotal.toFloat()).coerceIn(0f, 1f))
+                                    }
+                                }
+                                output.flush()
                             }
                         }
-                        output.flush()
+                        if (copied <= 0L) throw IOException("Downloaded ${if (isVideo) "video" else "audio"} stream was empty")
+                        if (knownTotal > 0L && copied < knownTotal) {
+                            throw IOException("Incomplete ${if (isVideo) "video" else "audio"} download ($copied of $knownTotal bytes)")
+                        }
+                        return
                     }
+                } catch (e: DownloadPausedException) {
+                    throw e
+                } catch (e: DownloadStoppedException) {
+                    throw e
+                } catch (e: HttpStreamFailureException) {
+                    throw e
+                } catch (ioe: IOException) {
+                    control?.checkActive()
+                    lastError = ioe
+                    shouldRetryAfterBackoff = true
+                    break
                 }
-                if (copied <= 0L) error("Downloaded ${if (isVideo) "video" else "audio"} stream was empty")
-                return
             }
+            if (shouldRetryAfterBackoff && retry < maxRetries) {
+                delay(retryBackoffMs(retry))
+                continue
+            }
+            break
         }
+        val err = lastError
+        if (err != null) throw err
         throw HttpStreamFailureException(
             httpCode = lastCode.takeIf { it > 0 } ?: 403,
             failedUrl = url,
@@ -2808,7 +3080,8 @@ class DownloadManager(
         videoFile: File,
         audioFile: File,
         outputFile: File,
-        outputFormat: Int
+        outputFormat: Int,
+        control: DownloadControlState? = null
     ) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
@@ -2867,6 +3140,7 @@ class DownloadManager(
             var lastAudioPts = -1L
 
             while (!videoDone || !audioDone) {
+                control?.checkActive()
                 val pickVideo = when {
                     videoDone -> false
                     audioDone -> true
@@ -2923,6 +3197,12 @@ class DownloadManager(
             if (!outputFile.exists() || outputFile.length() <= 1024L) {
                 error("Muxed output file was empty")
             }
+        } catch (e: DownloadPausedException) {
+            runCatching { outputFile.delete() }
+            throw e
+        } catch (e: DownloadStoppedException) {
+            runCatching { outputFile.delete() }
+            throw e
         } catch (t: Throwable) {
             runCatching { outputFile.delete() }
             throw IllegalStateException("Could not combine video & audio: ${t.message ?: "unsupported codec"}", t)
@@ -2996,45 +3276,95 @@ class DownloadManager(
             text.startsWith("<mpd")
     }
 
-    private fun detectCodecFromMagic(bytes: ByteArray): AudioCodec? {
-        if (bytes.size < 4) return null
-        if (bytes[0] == 0x66.toByte() && bytes[1] == 0x4C.toByte() &&
-            bytes[2] == 0x61.toByte() && bytes[3] == 0x43.toByte()
-        ) return AudioCodec.FLAC
-        if (bytes[0] == 0x4F.toByte() && bytes[1] == 0x67.toByte() &&
-            bytes[2] == 0x67.toByte() && bytes[3] == 0x53.toByte()
-        ) return AudioCodec.OPUS
-        if (bytes[0] == 0x49.toByte() && bytes[1] == 0x44.toByte() && bytes[2] == 0x33.toByte()) {
-            return AudioCodec.MP3
-        }
-        val b0 = bytes[0].toInt() and 0xFF
-        val b1 = bytes[1].toInt() and 0xFF
-        if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) return AudioCodec.MP3
-        if (bytes.size >= 12 &&
-            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
-            bytes[8] == 0x57.toByte() && bytes[9] == 0x41.toByte() &&
-            bytes[10] == 0x56.toByte() && bytes[11] == 0x45.toByte()
-        ) return AudioCodec.WAV
-        if (bytes.size >= 8 &&
-            bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
-            bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
-        ) return AudioCodec.M4A
-        if (bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
-            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
-        ) return AudioCodec.WEBM
-        return null
-    }
+    private fun detectCodecFromMagic(bytes: ByteArray): AudioCodec? =
+        detectAudioCodecFromMagicBytes(bytes)
 
     companion object {
         private const val COPY_BUFFER_BYTES = 16 * 1024
         private const val MAGIC_PEEK_BYTES = 64
         private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
         internal const val INITIAL_DOWNLOAD_CHUNK_BYTES = 512L * 1024L
         internal const val STEADY_DOWNLOAD_CHUNK_BYTES = 2L * 1024L * 1024L
-        private val RETRYABLE_HTTP_CODES = setOf(401, 403, 404, 410, 416)
+        private val HARD_REDIRECT_HTTP_CODES = setOf(401, 403, 404, 410, 416)
+        private val RETRYABLE_HTTP_CODES = setOf(401, 403, 404, 408, 410, 416, 429)
         private val CLEN_QUERY_REGEX = Regex("""(?:^|[?&])clen=(\d+)""")
         private val CLEN_PATH_REGEX = Regex("""/clen/(\d+)""")
+
+        internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {
+            0 -> 300L
+            1 -> 800L
+            2 -> 1600L
+            else -> 3000L
+        }
+
+        internal fun isPartialChunkResponse(
+            httpCode: Int,
+            contentRange: String?,
+            useQueryRange: Boolean,
+            hasRequestedEnd: Boolean
+        ): Boolean = httpCode == 206 || contentRange != null || (useQueryRange && hasRequestedEnd)
+
+        internal fun shouldMarkServerEnd(
+            isPartialChunk: Boolean,
+            useEnd: Long?,
+            startByte: Long,
+            readInChunk: Long,
+            position: Long,
+            knownTotal: Long
+        ): Boolean {
+            if (knownTotal > 0L && position >= knownTotal) return true
+            if (!isPartialChunk) return true
+            if (useEnd != null && readInChunk < (useEnd - startByte + 1L)) return true
+            return false
+        }
+
+        internal fun estimateAdaptiveVideoOnlyBytes(
+            totalEstimatedBytes: Long,
+            companionBitrateKbps: Int,
+            durationMs: Long
+        ): Long {
+            if (totalEstimatedBytes <= 0L) return -1L
+            if (companionBitrateKbps <= 0 || durationMs <= 0L) return totalEstimatedBytes
+            val estAudioBytes = (companionBitrateKbps.toLong() * 1000L * durationMs) / 8_000L
+            return (totalEstimatedBytes - estAudioBytes).takeIf { it > 0L } ?: -1L
+        }
+
+        internal fun detectAudioCodecFromMagicBytes(bytes: ByteArray): AudioCodec? {
+            if (bytes.size < 4) return null
+            if (bytes[0] == 0x66.toByte() && bytes[1] == 0x4C.toByte() &&
+                bytes[2] == 0x61.toByte() && bytes[3] == 0x43.toByte()
+            ) return AudioCodec.FLAC
+            if (bytes[0] == 0x4F.toByte() && bytes[1] == 0x67.toByte() &&
+                bytes[2] == 0x67.toByte() && bytes[3] == 0x53.toByte()
+            ) return AudioCodec.OPUS
+            if (bytes[0] == 0x49.toByte() && bytes[1] == 0x44.toByte() && bytes[2] == 0x33.toByte()) {
+                return AudioCodec.MP3
+            }
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) return AudioCodec.MP3
+            if (bytes.size >= 12 &&
+                bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x41.toByte() &&
+                bytes[10] == 0x56.toByte() && bytes[11] == 0x45.toByte()
+            ) return AudioCodec.WAV
+            if (bytes.size >= 12 &&
+                bytes[0] == 0x46.toByte() && bytes[1] == 0x4F.toByte() &&
+                bytes[2] == 0x52.toByte() && bytes[3] == 0x4D.toByte() &&
+                bytes[8] == 0x41.toByte() && bytes[9] == 0x49.toByte() &&
+                bytes[10] == 0x46.toByte() && (bytes[11] == 0x46.toByte() || bytes[11] == 0x43.toByte())
+            ) return AudioCodec.AIFF
+            if (bytes.size >= 8 &&
+                bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
+                bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+            ) return AudioCodec.M4A
+            if (bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+                bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+            ) return AudioCodec.WEBM
+            return null
+        }
 
         internal fun parseClenFromUrl(url: String): Long {
             val match = CLEN_QUERY_REGEX.find(url) ?: CLEN_PATH_REGEX.find(url)

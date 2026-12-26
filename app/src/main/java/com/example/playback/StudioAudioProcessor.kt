@@ -29,20 +29,23 @@ data class StudioDspConfig(
     val toneTrebleDb: Float = 0f,
     val stereoBalance: Float = 0f,
     val spatialAudioEnabled: Boolean = false,
+    val dolbyAtmosEnabled: Boolean = false,
     val loudnessNormalizationEnabled: Boolean = false,
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF
 ) {
     val isNeutral: Boolean
-        get() = useSystemEqualizer || (
-            abs(eqPreampDb) < 0.05f &&
-                eqBandGainsDb.all { abs(it) < 0.05f } &&
-                abs(toneBassDb) < 0.05f &&
-                abs(toneMidDb) < 0.05f &&
-                abs(toneTrebleDb) < 0.05f &&
-                abs(stereoBalance) < 0.01f &&
-                !spatialAudioEnabled &&
-                !loudnessNormalizationEnabled &&
-                replayGainMode == ReplayGainMode.OFF
+        get() = !dolbyAtmosEnabled && (
+            useSystemEqualizer || (
+                abs(eqPreampDb) < 0.05f &&
+                    eqBandGainsDb.all { abs(it) < 0.05f } &&
+                    abs(toneBassDb) < 0.05f &&
+                    abs(toneMidDb) < 0.05f &&
+                    abs(toneTrebleDb) < 0.05f &&
+                    abs(stereoBalance) < 0.01f &&
+                    !spatialAudioEnabled &&
+                    !loudnessNormalizationEnabled &&
+                    replayGainMode == ReplayGainMode.OFF
+                )
             )
 
     fun fingerprint(): Int {
@@ -54,6 +57,7 @@ data class StudioDspConfig(
         h = 31 * h + toneTrebleDb.toBits()
         h = 31 * h + stereoBalance.toBits()
         h = 31 * h + if (spatialAudioEnabled) 1 else 0
+        h = 31 * h + if (dolbyAtmosEnabled) 1 else 0
         h = 31 * h + if (loudnessNormalizationEnabled) 1 else 0
         h = 31 * h + replayGainMode.ordinal
         return h
@@ -70,6 +74,7 @@ data class StudioDspConfig(
             toneTrebleDb == other.toneTrebleDb &&
             stereoBalance == other.stereoBalance &&
             spatialAudioEnabled == other.spatialAudioEnabled &&
+            dolbyAtmosEnabled == other.dolbyAtmosEnabled &&
             loudnessNormalizationEnabled == other.loudnessNormalizationEnabled &&
             replayGainMode == other.replayGainMode
     }
@@ -88,6 +93,7 @@ data class StudioDspConfig(
                 toneTrebleDb = prefs.toneTrebleDb.coerceIn(-12f, 12f),
                 stereoBalance = prefs.stereoBalance.coerceIn(-1f, 1f),
                 spatialAudioEnabled = prefs.spatialAudioEnabled,
+                dolbyAtmosEnabled = prefs.dolbyAtmosEnabled,
                 loudnessNormalizationEnabled = prefs.loudnessNormalizationEnabled,
                 replayGainMode = prefs.replayGainMode
             )
@@ -430,12 +436,53 @@ object StudioBassTelemetry {
  * Real-time PCM AudioProcessor implementing:
  * - 10-band ISO Studio Equalizer (31 Hz .. 16 kHz)
  * - 3-band quick tone shaping (Bass, Mid, Treble)
+ * - Real-time Dolby Atmos spatializer (center bass anchor, frequency-selective Mid/Side stage,
+ *   overhead air presence, and damped Haas early reflections) for stereo streams, with
+ *   bit-clean passthrough for discrete multichannel streams
  * - Mid/Side Spatial Audio stereo widening
  * - Stereo L/R balance
  * - ReplayGain & Loudness Normalization envelope leveling
  *
  * Supports both PCM_16BIT and PCM_FLOAT so ExoPlayer can adjust EQ live with zero glitches.
  */
+internal object AtmosSpatialMath {
+    const val LOW_SPLIT_HZ = 180.0
+    const val WARMTH_HZ = 90.0
+    const val WARMTH_GAIN_DB = 1.2
+    const val AIR_HZ = 8500.0
+    const val AIR_GAIN_DB = 1.9
+    const val REFLECTION_DAMP_HZ = 5200.0
+    const val LOW_SIDE_FOCUS = 0.55
+    const val HIGH_MID_BLEND = 0.92
+    const val HIGH_SIDE_WIDTH = 1.56
+    const val CROSS_REFLECTION_GAIN = 0.14
+    const val SELF_REFLECTION_CANCEL = 0.05
+    const val HEADROOM_TRIM = 0.8511 // -1.4 dB prevents clipping on loud masters
+
+    fun delayLengthSamples(sampleRateHz: Int, delayMs: Double, minSamples: Int, maxSamples: Int): Int {
+        return ((sampleRateHz.coerceAtLeast(8000) * delayMs) / 1000.0).toInt().coerceIn(minSamples, maxSamples)
+    }
+
+    fun mixStereoAtmosFrame(
+        lowL: Double,
+        lowR: Double,
+        warmedLowMid: Double,
+        hiL: Double,
+        hiR: Double,
+        airedHiSide: Double,
+        dampedRefFromL: Double,
+        dampedRefFromR: Double
+    ): Pair<Double, Double> {
+        val lowSide = (lowL - lowR) * 0.5 * LOW_SIDE_FOCUS
+        val hiMid = (hiL + hiR) * 0.5 * HIGH_MID_BLEND
+        val outL = ((warmedLowMid + lowSide) + (hiMid + airedHiSide) +
+            dampedRefFromR * CROSS_REFLECTION_GAIN - dampedRefFromL * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
+        val outR = ((warmedLowMid - lowSide) + (hiMid - airedHiSide) +
+            dampedRefFromL * CROSS_REFLECTION_GAIN - dampedRefFromR * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
+        return outL to outR
+    }
+}
+
 @OptIn(UnstableApi::class)
 class StudioAudioProcessor : BaseAudioProcessor() {
 
@@ -539,6 +586,24 @@ class StudioAudioProcessor : BaseAudioProcessor() {
             a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
         }
 
+        fun configureLowPass(sampleRate: Double, freqHz: Double, q: Double = 0.7071) {
+            if (freqHz <= 1.0 || freqHz >= sampleRate * 0.48) {
+                setBypass()
+                return
+            }
+            val w0 = 2.0 * PI * freqHz / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val invA0 = 1.0 / (1.0 + alpha)
+            setCoefficients(
+                b0 = ((1.0 - cosW0) * 0.5) * invA0,
+                b1 = (1.0 - cosW0) * invA0,
+                b2 = ((1.0 - cosW0) * 0.5) * invA0,
+                a1 = (-2.0 * cosW0) * invA0,
+                a2 = (1.0 - alpha) * invA0
+            )
+        }
+
         fun process(ch: Int, sample: Double): Double {
             if (bypass) return sample
             val out = b0 * sample + b1 * x1[ch] + b2 * x2[ch] - a1 * y1[ch] - a2 * y2[ch]
@@ -556,6 +621,15 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private val toneTrebleFilter = Biquad()
     private val bassAnalyzerFilter = Biquad()
     private val midWaveFilter = Biquad()
+    private val atmosLowSplit = Biquad()
+    private val atmosWarmthShelf = Biquad()
+    private val atmosSideAirShelf = Biquad()
+    private val atmosReverbDampL = Biquad()
+    private val atmosReverbDampR = Biquad()
+    private var atmosDelayBufL = DoubleArray(512)
+    private var atmosDelayBufR = DoubleArray(768)
+    private var atmosDelayPosL = 0
+    private var atmosDelayPosR = 0
 
     private var lastConfigVersion = -1
     private var cachedConfig = StudioDspConfig()
@@ -680,9 +754,32 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         toneBassFilter.ensureChannels(channels)
         toneMidFilter.ensureChannels(channels)
         toneTrebleFilter.ensureChannels(channels)
+        configureAtmosStage(inputAudioFormat.sampleRate)
         configureBassAnalyzer(inputAudioFormat.sampleRate)
         lastConfigVersion = -1
         return inputAudioFormat
+    }
+
+    private fun configureAtmosStage(sampleRateHz: Int) {
+        val sr = sampleRateHz.toDouble().coerceAtLeast(8000.0)
+        atmosLowSplit.ensureChannels(2)
+        atmosWarmthShelf.ensureChannels(1)
+        atmosSideAirShelf.ensureChannels(1)
+        atmosReverbDampL.ensureChannels(1)
+        atmosReverbDampR.ensureChannels(1)
+
+        atmosLowSplit.configureLowPass(sr, AtmosSpatialMath.LOW_SPLIT_HZ, q = 0.7071)
+        atmosWarmthShelf.configureLowShelf(sr, AtmosSpatialMath.WARMTH_HZ, AtmosSpatialMath.WARMTH_GAIN_DB)
+        atmosSideAirShelf.configureHighShelf(sr, AtmosSpatialMath.AIR_HZ, AtmosSpatialMath.AIR_GAIN_DB)
+        atmosReverbDampL.configureLowPass(sr, AtmosSpatialMath.REFLECTION_DAMP_HZ, q = 0.7071)
+        atmosReverbDampR.configureLowPass(sr, AtmosSpatialMath.REFLECTION_DAMP_HZ, q = 0.7071)
+
+        val lenL = AtmosSpatialMath.delayLengthSamples(sampleRateHz, delayMs = 11.5, minSamples = 32, maxSamples = 4096)
+        val lenR = AtmosSpatialMath.delayLengthSamples(sampleRateHz, delayMs = 17.3, minSamples = 48, maxSamples = 6144)
+        if (atmosDelayBufL.size != lenL) atmosDelayBufL = DoubleArray(lenL) else atmosDelayBufL.fill(0.0)
+        if (atmosDelayBufR.size != lenR) atmosDelayBufR = DoubleArray(lenR) else atmosDelayBufR.fill(0.0)
+        atmosDelayPosL = 0
+        atmosDelayPosR = 0
     }
 
     override fun onFlush() {
@@ -692,6 +789,15 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         toneTrebleFilter.resetState()
         bassAnalyzerFilter.resetState()
         midWaveFilter.resetState()
+        atmosLowSplit.resetState()
+        atmosWarmthShelf.resetState()
+        atmosSideAirShelf.resetState()
+        atmosReverbDampL.resetState()
+        atmosReverbDampR.resetState()
+        atmosDelayBufL.fill(0.0)
+        atmosDelayBufR.fill(0.0)
+        atmosDelayPosL = 0
+        atmosDelayPosR = 0
         bassAccumSq = 0.0
         bassAccumPeak = 0.0
         waveAccumSq = 0.0
@@ -799,7 +905,11 @@ class StudioAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        val useDynamicNorm = cfg.loudnessNormalizationEnabled || cfg.replayGainMode == ReplayGainMode.SMART
+        val runEqAndTone = !cfg.useSystemEqualizer
+        val useDynamicNorm = runEqAndTone && (cfg.loudnessNormalizationEnabled || cfg.replayGainMode == ReplayGainMode.SMART)
+        val effMakeupGain = if (runEqAndTone) makeupGainLinear else 1.0
+        val effLeftGain = if (runEqAndTone) leftGain else 1.0
+        val effRightGain = if (runEqAndTone) rightGain else 1.0
 
         for (frame in 0 until frameCount) {
             var frameEnergy = 0.0
@@ -810,21 +920,52 @@ class StudioAudioProcessor : BaseAudioProcessor() {
                     inputBuffer.short.toDouble() / 32768.0
                 }
 
-                // 10-band ISO Studio EQ
-                for (b in 0 until 10) {
-                    s = isoBands[b].process(ch, s)
+                if (runEqAndTone) {
+                    // 10-band ISO Studio EQ
+                    for (b in 0 until 10) {
+                        s = isoBands[b].process(ch, s)
+                    }
+                    // 3-band quick tone shaping
+                    s = toneBassFilter.process(ch, s)
+                    s = toneMidFilter.process(ch, s)
+                    s = toneTrebleFilter.process(ch, s)
                 }
-                // 3-band quick tone shaping
-                s = toneBassFilter.process(ch, s)
-                s = toneMidFilter.process(ch, s)
-                s = toneTrebleFilter.process(ch, s)
 
                 sampleBuffer[ch] = s
                 frameEnergy += s * s
             }
 
-            // Spatial Audio Mid/Side widening for stereo streams
-            if (cfg.spatialAudioEnabled && channels >= 2) {
+            if (cfg.dolbyAtmosEnabled && channels == 2) {
+                // Real-time Dolby Atmos virtualization for stereo tracks:
+                // anchor low-end in center, widen upper stage with airy side shelf, add damped early reflections.
+                val l = sampleBuffer[0]
+                val r = sampleBuffer[1]
+                val lowL = atmosLowSplit.process(0, l)
+                val lowR = atmosLowSplit.process(1, r)
+                val hiL = l - lowL
+                val hiR = r - lowR
+                val warmedLowMid = atmosWarmthShelf.process(0, (lowL + lowR) * 0.5)
+                val airedHiSide = atmosSideAirShelf.process(0, (hiL - hiR) * 0.5 * AtmosSpatialMath.HIGH_SIDE_WIDTH)
+                val dampedRefFromL = atmosReverbDampL.process(0, atmosDelayBufL[atmosDelayPosL])
+                val dampedRefFromR = atmosReverbDampR.process(0, atmosDelayBufR[atmosDelayPosR])
+                atmosDelayBufL[atmosDelayPosL] = hiL
+                atmosDelayBufR[atmosDelayPosR] = hiR
+                atmosDelayPosL = if (atmosDelayPosL + 1 >= atmosDelayBufL.size) 0 else atmosDelayPosL + 1
+                atmosDelayPosR = if (atmosDelayPosR + 1 >= atmosDelayBufR.size) 0 else atmosDelayPosR + 1
+                val (atmosL, atmosR) = AtmosSpatialMath.mixStereoAtmosFrame(
+                    lowL = lowL,
+                    lowR = lowR,
+                    warmedLowMid = warmedLowMid,
+                    hiL = hiL,
+                    hiR = hiR,
+                    airedHiSide = airedHiSide,
+                    dampedRefFromL = dampedRefFromL,
+                    dampedRefFromR = dampedRefFromR
+                )
+                sampleBuffer[0] = atmosL
+                sampleBuffer[1] = atmosR
+            } else if (runEqAndTone && cfg.spatialAudioEnabled && channels >= 2 && !cfg.dolbyAtmosEnabled) {
+                // Spatial Audio Mid/Side widening for stereo streams
                 val l = sampleBuffer[0]
                 val r = sampleBuffer[1]
                 val mid = (l + r) * 0.5 * 0.94
@@ -844,11 +985,11 @@ class StudioAudioProcessor : BaseAudioProcessor() {
                 currentNormGain = 1.0
             }
 
-            val totalGain = makeupGainLinear * currentNormGain
+            val totalGain = effMakeupGain * currentNormGain
             for (ch in 0 until channels) {
                 val pan = when (ch) {
-                    0 -> leftGain
-                    1 -> rightGain
+                    0 -> effLeftGain
+                    1 -> effRightGain
                     else -> 1.0
                 }
                 var out = sampleBuffer[ch] * totalGain * pan

@@ -426,7 +426,7 @@ fun DownloadOptionsSheet(
                                         color = secondaryTextColor,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (state.track.isYouTubeMusicTrack && !state.errorMessage.isNullOrBlank()) {
+                                    if (state.track.isResolvableOnlineTrack && !state.errorMessage.isNullOrBlank()) {
                                         TextButton(
                                             onClick = onRetryFormats,
                                             modifier = Modifier

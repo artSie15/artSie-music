@@ -395,9 +395,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 if (currentResults.isNotEmpty()) {
                     var changed = false
                     val patched = currentResults.map { track ->
-                        if (track.uri.startsWith("ytm://")) {
+                        if (track.isYouTubeMusicTrack) {
                             val hit = container.youTubeMusicRepository.peekCachedTrack(track)
-                            if (hit != null && hit.uri != track.uri) {
+                            if (hit != null && trackMetadataDiffers(track, hit)) {
                                 changed = true
                                 hit
                             } else track
@@ -411,9 +411,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 if (currentHomeYtm.isNotEmpty()) {
                     var homeChanged = false
                     val patchedHome = currentHomeYtm.map { track ->
-                        if (track.uri.startsWith("ytm://")) {
+                        if (track.isYouTubeMusicTrack) {
                             val hit = container.youTubeMusicRepository.peekCachedTrack(track)
-                            if (hit != null && hit.uri != track.uri) {
+                            if (hit != null && trackMetadataDiffers(track, hit)) {
                                 homeChanged = true
                                 hit
                             } else track
@@ -431,9 +431,9 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 if (currentHomeOpen.isNotEmpty()) {
                     var changed = false
                     val patched = currentHomeOpen.map { track ->
-                        if (track.isOpenMusicTrack && track.isUnresolvedRemoteUri) {
+                        if (track.isOpenMusicTrack) {
                             val hit = container.openMusicRepository.peekCachedTrack(track)
-                            if (hit != null && hit.uri != track.uri) {
+                            if (hit != null && trackMetadataDiffers(track, hit)) {
                                 changed = true
                                 hit
                             } else track
@@ -2264,7 +2264,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                                                 .distinctBy { it.id }
                                         } else {
                                             tracks
-                                        }
+                                        }.map { applyPreloadedMetadata(it) }
                                         lastHomeYtmQuery = query
                                         _homeYtmResults.value = combined
                                         _homeYtmError.value = null
@@ -2274,6 +2274,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                                 onFailure = { err ->
                                     if (_homeSearchQuery.value.trim() == query) {
                                         val videoFallback = container.youTubeMusicRepository.searchVideos(query)
+                                            .map { applyPreloadedMetadata(it) }
                                         if (videoFallback.isNotEmpty()) {
                                             lastHomeYtmQuery = query
                                             _homeYtmResults.value = videoFallback
@@ -2293,11 +2294,12 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                             container.openMusicRepository.searchTracks(query, limit = 24).fold(
                                 onSuccess = { result ->
                                     if (_homeSearchQuery.value.trim() == query) {
+                                        val enriched = result.tracks.map { applyPreloadedMetadata(it) }
                                         lastHomeOpenQuery = query
-                                        _homeOpenResults.value = result.tracks
+                                        _homeOpenResults.value = enriched
                                         _homeOpenCounts.value = result.countsByProvider
                                         _homeOpenError.value = result.partialError
-                                        prewarmVisibleTracks(result.tracks.take(6))
+                                        prewarmVisibleTracks(enriched.take(6))
                                     }
                                 },
                                 onFailure = { err ->
@@ -2352,9 +2354,10 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                         includeOnline = true,
                         includeAddons = false
                     )
-                    _onlineResults.value = bundle.tracks
+                    val enriched = bundle.tracks.map { applyPreloadedMetadata(it) }
+                    _onlineResults.value = enriched
                     _onlineSourceNote.value = bundle.sourceNote
-                    prewarmVisibleTracks(bundle.tracks.take(20))
+                    prewarmVisibleTracks(enriched.take(20))
                 }
                 SearchSource.ADDON -> {
                     lastAddonSearchedQuery = q
@@ -2405,29 +2408,85 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         openDownloadOptions(track, playlistName)
     }
 
+    private fun trackMetadataDiffers(a: Track, b: Track): Boolean =
+        a.uri != b.uri ||
+            a.codec != b.codec ||
+            a.bitrateKbps != b.bitrateKbps ||
+            a.sampleRateHz != b.sampleRateHz ||
+            a.bitDepth != b.bitDepth ||
+            a.fileName != b.fileName
+
+    private fun applyPreloadedMetadata(track: Track): Track {
+        return when {
+            track.isYouTubeMusicTrack -> container.youTubeMusicRepository.peekCachedTrack(track) ?: track
+            track.isOpenMusicTrack -> container.openMusicRepository.peekCachedTrack(track) ?: track
+            else -> track
+        }
+    }
+
     fun openDownloadOptions(track: Track, playlistName: String? = null) {
-        val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(track)
-        val initialFormats = if (track.isYouTubeMusicTrack) emptyList() else listOf(defaultAudio)
-        val sanitizedTitle = DownloadFormatOption.sanitizeBaseFileName(track.title, fallback = "track")
+        val enrichedTrack = applyPreloadedMetadata(track)
+        val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(enrichedTrack)
+        val isOnlineWithDynamicFormats = enrichedTrack.isYouTubeMusicTrack || enrichedTrack.isOpenMusicTrack
+        val initialFormats = if (enrichedTrack.isYouTubeMusicTrack) emptyList() else listOf(defaultAudio)
+        val sanitizedTitle = DownloadFormatOption.sanitizeBaseFileName(enrichedTrack.title, fallback = "track")
         _downloadSheetState.value = DownloadOptionsSheetState(
-            track = track,
+            track = enrichedTrack,
             playlistName = playlistName,
             customFileName = sanitizedTitle,
-            isLoadingFormats = track.isYouTubeMusicTrack,
+            isLoadingFormats = isOnlineWithDynamicFormats,
             formats = initialFormats,
             selectedFormatId = initialFormats.firstOrNull()?.id,
             errorMessage = null
         )
-        if (track.isYouTubeMusicTrack) {
-            fetchDownloadFormatsForSheet(track)
+        when {
+            enrichedTrack.isYouTubeMusicTrack -> fetchDownloadFormatsForSheet(enrichedTrack)
+            enrichedTrack.isOpenMusicTrack -> fetchOpenDownloadFormatForSheet(enrichedTrack)
+        }
+    }
+
+    private fun fetchOpenDownloadFormatForSheet(track: Track) {
+        downloadFormatsJob?.cancel()
+        downloadFormatsJob = viewModelScope.launch {
+            val result = container.openMusicRepository.resolveTrackForDownloadResult(track)
+            val current = _downloadSheetState.value ?: return@launch
+            if (current.track.id != track.id) return@launch
+            result.fold(
+                onSuccess = { resolved ->
+                    val option = DownloadFormatOption.defaultAudioOptionForTrack(resolved)
+                    _downloadSheetState.value = current.copy(
+                        track = resolved,
+                        isLoadingFormats = false,
+                        formats = listOf(option),
+                        selectedFormatId = option.id,
+                        errorMessage = null
+                    )
+                },
+                onFailure = { err ->
+                    val fallback = DownloadFormatOption.defaultAudioOptionForTrack(current.track)
+                    _downloadSheetState.value = current.copy(
+                        isLoadingFormats = false,
+                        formats = current.formats.ifEmpty { listOf(fallback) },
+                        selectedFormatId = current.selectedFormatId ?: fallback.id,
+                        errorMessage = err.message
+                    )
+                }
+            )
         }
     }
 
     fun retryLoadDownloadFormats() {
         val current = _downloadSheetState.value ?: return
-        if (!current.track.isYouTubeMusicTrack) return
-        _downloadSheetState.value = current.copy(isLoadingFormats = true, errorMessage = null)
-        fetchDownloadFormatsForSheet(current.track)
+        when {
+            current.track.isYouTubeMusicTrack -> {
+                _downloadSheetState.value = current.copy(isLoadingFormats = true, errorMessage = null)
+                fetchDownloadFormatsForSheet(current.track)
+            }
+            current.track.isOpenMusicTrack -> {
+                _downloadSheetState.value = current.copy(isLoadingFormats = true, errorMessage = null)
+                fetchOpenDownloadFormatForSheet(current.track)
+            }
+        }
     }
 
     private fun fetchDownloadFormatsForSheet(track: Track) {

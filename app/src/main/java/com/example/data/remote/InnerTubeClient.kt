@@ -756,8 +756,8 @@ class InnerTubeClient(
                 .let { list ->
                     val distinctContainers = list.groupBy { it.ext.lowercase(java.util.Locale.US) }
                         .values
-                        .flatMap { group -> group.take(3) }
-                    distinctContainers.sortedByDescending { it.bitrateKbps }.take(8)
+                        .flatMap { group -> group.take(4) }
+                    distinctContainers.sortedByDescending { it.bitrateKbps }.take(12)
                 }
             val newVideo = if (audioOnly) {
                 emptyList()
@@ -842,7 +842,10 @@ class InnerTubeClient(
                 }
             } else {
                 val mp4Videos = verifiedVideo.filter { isAvcOrProgressiveMp4(it) }
-                mp4Videos.any { it.heightPx >= 1080 } && mp4Videos.map { it.heightPx }.distinct().size >= 5
+                val distinctMp4Heights = mp4Videos.map { it.heightPx }.distinct().size
+                val hasWebmVideo = verifiedVideo.any { it.ext.equals("webm", ignoreCase = true) }
+                mp4Videos.any { it.heightPx >= 1440 } && distinctMp4Heights >= 6 ||
+                    (mp4Videos.any { it.heightPx >= 1080 } && distinctMp4Heights >= 5 && hasWebmVideo)
             }
             if (verifiedAudio.isNotEmpty() && hasTargetVideo) {
                 break
@@ -1608,8 +1611,8 @@ class InnerTubeClient(
             if (isWebm && !isVp9) continue
 
             val companionAudio = when {
-                isWebm -> bestWebmAudio ?: continue
-                else -> bestM4aAudio ?: continue
+                isWebm -> bestWebmAudio
+                else -> bestM4aAudio
             }
             val url = resolveUrl(raw) ?: continue
             val avgBr = raw["averageBitrate"]?.jsonPrimitive?.longOrNull ?: 0L
@@ -1617,7 +1620,7 @@ class InnerTubeClient(
             val effectiveBrBps = if (avgBr > 0L) avgBr else maxBr
             val videoBitrateKbps = (effectiveBrBps / 1000L).toInt().coerceAtLeast(180)
             val videoBytes = estimateBytes(raw, effectiveBrBps)
-            val combinedBytes = if (videoBytes > 0L && companionAudio.estimatedSizeBytes > 0L) {
+            val combinedBytes = if (companionAudio != null && videoBytes > 0L && companionAudio.estimatedSizeBytes > 0L) {
                 videoBytes + companionAudio.estimatedSizeBytes
             } else {
                 videoBytes
@@ -1645,7 +1648,7 @@ class InnerTubeClient(
                     isVideo = true,
                     label = label,
                     container = container,
-                    bitrateKbps = videoBitrateKbps + companionAudio.bitrateKbps,
+                    bitrateKbps = videoBitrateKbps + (companionAudio?.bitrateKbps ?: 0),
                     heightPx = height,
                     mimeType = mimeOut,
                     ext = ext,
@@ -1653,9 +1656,9 @@ class InnerTubeClient(
                     streamUrl = url,
                     codec = if (isWebm) AudioCodec.WEBM else AudioCodec.M4A,
                     clientUsed = clientTag,
-                    companionAudioUrl = companionAudio.streamUrl,
-                    companionAudioMimeType = companionAudio.mimeType,
-                    companionAudioBitrateKbps = companionAudio.bitrateKbps,
+                    companionAudioUrl = companionAudio?.streamUrl.orEmpty(),
+                    companionAudioMimeType = companionAudio?.mimeType.orEmpty(),
+                    companionAudioBitrateKbps = companionAudio?.bitrateKbps ?: 0,
                     isAdaptiveVideo = true,
                     widthPx = width,
                     codecLabel = codecLabel
@@ -1739,7 +1742,7 @@ class InnerTubeClient(
         val audio = rawAudio.filter { it.streamUrl !in excludedUrls }
         val video = rawVideo.filter { opt ->
             opt.streamUrl !in excludedUrls &&
-                (!opt.isAdaptiveVideo || opt.companionAudioUrl.isBlank() || opt.companionAudioUrl !in excludedUrls)
+                (!opt.isAdaptiveVideo || (opt.companionAudioUrl.isNotBlank() && opt.companionAudioUrl !in excludedUrls))
         }
         return audio to video
     }
@@ -1758,7 +1761,19 @@ class InnerTubeClient(
             val comp = if (isWebm) bestWebm else bestM4a
             if (comp == null || comp.streamUrl in excludedUrls) return@mapNotNull null
             if (opt.companionAudioUrl == comp.streamUrl) return@mapNotNull null
+            val totalBitrate = if (opt.companionAudioBitrateKbps == 0) {
+                opt.bitrateKbps + comp.bitrateKbps
+            } else {
+                (opt.bitrateKbps - opt.companionAudioBitrateKbps + comp.bitrateKbps).coerceAtLeast(opt.bitrateKbps)
+            }
+            val totalSize = if (opt.companionAudioUrl.isBlank() && opt.estimatedSizeBytes > 0L && comp.estimatedSizeBytes > 0L) {
+                opt.estimatedSizeBytes + comp.estimatedSizeBytes
+            } else {
+                opt.estimatedSizeBytes
+            }
             opt.copy(
+                bitrateKbps = totalBitrate,
+                estimatedSizeBytes = totalSize,
                 companionAudioUrl = comp.streamUrl,
                 companionAudioMimeType = comp.mimeType,
                 companionAudioBitrateKbps = comp.bitrateKbps
@@ -1802,7 +1817,7 @@ class InnerTubeClient(
             val distinctClient = ranked.distinctBy { "${it.clientUsed}_${it.ext}_${isAvcOrProgressiveMp4(it)}_${it.isAdaptiveVideo}" }
             selected.addAll(distinctClient.take(5))
         }
-        return selected.take(56)
+        return selected.take(72)
     }
 
     private data class StreamProbeResult(
@@ -1928,29 +1943,31 @@ class InnerTubeClient(
         val audioOk = audioJobs.mapNotNull { it.await() }
         val knownGoodAudioUrls = (alreadyVerifiedAudio + audioOk).mapTo(HashSet()) { it.streamUrl }
 
-        // Track AVC/progressive MP4 coverage separately so a WebM hit never blocks verifying an MP4 stream at the same height
+        // Track AVC/progressive MP4 and WebM coverage separately so both containers can be accurately verified per resolution
         val alreadyCoveredAvcMp4Heights = alreadyVerifiedVideo
             .filter { it.heightPx > 0 && isAvcOrProgressiveMp4(it) }
             .mapTo(HashSet()) { it.heightPx }
-        val alreadyCoveredAnyHeights = alreadyVerifiedVideo
-            .filter { it.heightPx > 0 }
+        val alreadyCoveredWebmHeights = alreadyVerifiedVideo
+            .filter { it.heightPx > 0 && it.ext.equals("webm", ignoreCase = true) }
             .mapTo(HashSet()) { it.heightPx }
 
         val videoByHeight = videoCandidates.groupBy { it.heightPx }
         val videoJobs = videoByHeight.entries.map { (height, group) ->
             async(Dispatchers.IO) {
-                val hasAvcMp4Candidate = group.any { isAvcOrProgressiveMp4(it) }
-                val hasMp4Candidate = group.any { isMp4VideoOption(it) }
-                if (height > 0 && height in alreadyCoveredAvcMp4Heights && group.all { it.isAdaptiveVideo }) {
-                    return@async emptyList()
-                }
-                if (height > 0 && height in alreadyCoveredAnyHeights && !hasAvcMp4Candidate && !hasMp4Candidate && group.all { it.isAdaptiveVideo }) {
+                val hasUnverifiedMp4 = group.any { isMp4VideoOption(it) && (height <= 0 || height !in alreadyCoveredAvcMp4Heights) }
+                val hasUnverifiedWebm = group.any { it.ext.equals("webm", ignoreCase = true) && (height <= 0 || height !in alreadyCoveredWebmHeights) }
+                if (height > 0 && !hasUnverifiedMp4 && !hasUnverifiedWebm && group.all { it.isAdaptiveVideo }) {
                     return@async emptyList()
                 }
                 val hits = mutableListOf<DownloadFormatOption>()
-                var foundAvcMp4 = false
+                var foundAvcMp4 = height > 0 && height in alreadyCoveredAvcMp4Heights
+                var foundWebm = height > 0 && height in alreadyCoveredWebmHeights
                 for (opt in group) {
-                    if (foundAvcMp4) break
+                    if (foundAvcMp4 && foundWebm) break
+                    val isOptWebm = opt.ext.equals("webm", ignoreCase = true)
+                    val isOptAvcMp4 = isAvcOrProgressiveMp4(opt)
+                    if (isOptAvcMp4 && foundAvcMp4 && opt.isAdaptiveVideo) continue
+                    if (isOptWebm && foundWebm && opt.isAdaptiveVideo) continue
                     val compProbe: StreamProbeResult? = if (opt.isAdaptiveVideo && opt.companionAudioUrl.isNotBlank()) {
                         urlProbeCache[opt.companionAudioUrl]?.takeIf { it.accessible }
                             ?: if (opt.companionAudioUrl in knownGoodAudioUrls) {
@@ -1959,16 +1976,16 @@ class InnerTubeClient(
                                 probeOnce(opt.companionAudioUrl).takeIf { it.accessible }
                             }
                     } else null
-                    val audioReady = !opt.isAdaptiveVideo || opt.companionAudioUrl.isBlank() ||
-                        opt.companionAudioUrl in knownGoodAudioUrls ||
-                        compProbe != null
+                    val audioReady = !opt.isAdaptiveVideo || (
+                        opt.companionAudioUrl.isNotBlank() &&
+                            (opt.companionAudioUrl in knownGoodAudioUrls || compProbe != null)
+                        )
                     if (!audioReady) continue
                     val videoProbe = probeOnce(opt.streamUrl)
                     if (videoProbe.accessible) {
                         hits.add(refineVideoOptionWithProbe(opt, videoProbe, compProbe))
-                        if (isAvcOrProgressiveMp4(opt)) {
-                            foundAvcMp4 = true
-                        }
+                        if (isOptAvcMp4) foundAvcMp4 = true
+                        if (isOptWebm) foundWebm = true
                     }
                 }
                 hits
@@ -2071,11 +2088,12 @@ class InnerTubeClient(
                 }
                 val contentRange = resp.header("Content-Range")
                 val rangeTotal = com.example.data.repository.DownloadManager.parseDocumentSizeFromContentRange(contentRange)
-                val isPartial = resp.code == 206 || contentRange != null
+                val isPartial = resp.code == 206 || contentRange != null || useQueryRange
                 val bodyLen = body.contentLength()
                 val clenFromUrl = com.example.data.repository.DownloadManager.parseClenFromUrl(url)
                 val totalBytes = when {
                     rangeTotal > 0L -> rangeTotal
+                    useQueryRange && clenFromUrl > 0L -> clenFromUrl
                     !isPartial && bodyLen > 0L -> bodyLen
                     clenFromUrl > 0L -> clenFromUrl
                     else -> -1L
@@ -4041,20 +4059,25 @@ class InnerTubeClient(
                         }
                     }.thenByDescending { it.bitrateKbps }
                 )
-                .take(6)
+                .take(10)
 
-            val videoDeduped = raw.filter { it.isVideo }
-                .groupBy { opt -> opt.heightPx.takeIf { it > 0 }?.let { h -> "h_$h" } ?: opt.label }
+            val videoDeduped = raw.filter { opt ->
+                opt.isVideo && (!opt.isAdaptiveVideo || opt.companionAudioUrl.isNotBlank())
+            }
+                .groupBy { opt ->
+                    val containerKey = opt.container.uppercase(java.util.Locale.US).ifBlank { opt.ext.uppercase(java.util.Locale.US) }
+                    opt.heightPx.takeIf { it > 0 }?.let { h -> "h_${h}_$containerKey" } ?: "${opt.label}_$containerKey"
+                }
                 .values
                 .map { group ->
-                    // Always prefer MP4 (H.264/avc1 progressive or adaptive) over VP9-in-MP4 and WebM at every resolution
+                    // Prefer H.264/progressive within MP4 and highest-scoring valid stream within each container+height pair
                     group.maxByOrNull { opt -> videoDownloadFormatScore(opt) }!!
                 }
                 .sortedWith(
                     compareByDescending<DownloadFormatOption> { it.heightPx }
                         .thenBy { if (isMp4VideoOption(it)) 0 else 1 }
                 )
-                .take(16)
+                .take(24)
 
             return audioDeduped + videoDeduped
         }

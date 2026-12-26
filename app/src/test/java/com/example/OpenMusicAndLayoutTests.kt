@@ -488,12 +488,62 @@ class OpenMusicAndLayoutTests {
         )
 
         val sourcesDefault = MusicSourcesState()
-        assertEquals(listOf(OpenMusicProvider.INTERNET_ARCHIVE), sourcesDefault.activeProviders)
-        assertEquals(1, sourcesDefault.activeCount)
-        assertTrue(sourcesDefault.hasAnyActive)
+        assertFalse(sourcesDefault.internetArchiveEnabled)
+        assertEquals(emptyList<OpenMusicProvider>(), sourcesDefault.activeProviders)
+        assertEquals(0, sourcesDefault.activeCount)
+        assertFalse(sourcesDefault.hasAnyActive)
 
-        val sourcesNone = sourcesDefault.copy(internetArchiveEnabled = false)
-        assertEquals(0, sourcesNone.activeCount)
-        assertFalse(sourcesNone.hasAnyActive)
+        val sourcesIaEnabled = sourcesDefault.copy(internetArchiveEnabled = true)
+        assertEquals(listOf(OpenMusicProvider.INTERNET_ARCHIVE), sourcesIaEnabled.activeProviders)
+        assertEquals(1, sourcesIaEnabled.activeCount)
+        assertTrue(sourcesIaEnabled.hasAnyActive)
+    }
+
+    @Test
+    fun dolbyAtmosConfigAndSpatialMathWorkCorrectly() {
+        val offPrefs = UserPreferences(dolbyAtmosEnabled = false, useSystemEqualizer = false)
+        assertFalse(offPrefs.hasActiveStudioDsp)
+        assertTrue(com.example.playback.StudioDspConfig.fromPreferences(offPrefs).isNeutral)
+
+        val onPrefs = UserPreferences(dolbyAtmosEnabled = true, useSystemEqualizer = false)
+        assertTrue(onPrefs.hasActiveStudioDsp)
+        val onCfg = com.example.playback.StudioDspConfig.fromPreferences(onPrefs)
+        assertFalse(onCfg.isNeutral)
+        assertTrue(onCfg.dolbyAtmosEnabled)
+        assertTrue(
+            com.example.playback.StudioDspConfig.fromPreferences(offPrefs).fingerprint() !=
+                onCfg.fingerprint()
+        )
+
+        // Dolby Atmos must still run even when System Equalizer mode is active
+        val sysEqAtmosPrefs = UserPreferences(dolbyAtmosEnabled = true, useSystemEqualizer = true)
+        assertTrue(sysEqAtmosPrefs.hasActiveStudioDsp)
+        assertFalse(com.example.playback.StudioDspConfig.fromPreferences(sysEqAtmosPrefs).isNeutral)
+
+        // Persists cleanly through JSON serialization
+        val roundTripped = json.decodeFromString<UserPreferences>(json.encodeToString(onPrefs))
+        assertTrue(roundTripped.dolbyAtmosEnabled)
+
+        // Delay line sizing scales with sample rate
+        val d44 = com.example.playback.AtmosSpatialMath.delayLengthSamples(44100, 11.5, 32, 4096)
+        val d96 = com.example.playback.AtmosSpatialMath.delayLengthSamples(96000, 11.5, 32, 4096)
+        assertTrue(d96 > d44 && d44 in 400..600)
+
+        // Pure mono input stays balanced L == R (no unintended drift)
+        val (monoL, monoR) = com.example.playback.AtmosSpatialMath.mixStereoAtmosFrame(
+            lowL = 0.4, lowR = 0.4, warmedLowMid = 0.4,
+            hiL = 0.2, hiR = 0.2, airedHiSide = 0.0,
+            dampedRefFromL = 0.1, dampedRefFromR = 0.1
+        )
+        assertEquals(monoL, monoR, 1e-9)
+
+        // Stereo difference gets widened cleanly with headroom trim (no clipping above 1.0)
+        val (stL, stR) = com.example.playback.AtmosSpatialMath.mixStereoAtmosFrame(
+            lowL = 0.1, lowR = 0.1, warmedLowMid = 0.1,
+            hiL = 0.7, hiR = -0.3, airedHiSide = 0.78,
+            dampedRefFromL = 0.2, dampedRefFromR = -0.1
+        )
+        assertTrue(stL > stR)
+        assertTrue(kotlin.math.abs(stL) <= 1.05 && kotlin.math.abs(stR) <= 1.05)
     }
 }

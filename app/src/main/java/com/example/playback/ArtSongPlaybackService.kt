@@ -76,6 +76,18 @@ class ArtSongPlaybackService : MediaLibraryService() {
         const val CMD_TOGGLE_BIT_PERFECT = "com.artsong.CMD_TOGGLE_BIT_PERFECT"
         const val CMD_SET_SKIP_SILENCE = "com.artsong.CMD_SET_SKIP_SILENCE"
         const val ARG_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
+        const val CMD_SET_DOLBY_ATMOS = "com.artsong.CMD_SET_DOLBY_ATMOS"
+        const val ARG_DOLBY_ATMOS_ENABLED = "dolby_atmos_enabled"
+    }
+
+    private fun buildAudioAttributes(dolbyAtmosEnabled: Boolean): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setSpatializationBehavior(
+                if (dolbyAtmosEnabled) C.SPATIALIZATION_BEHAVIOR_AUTO else C.SPATIALIZATION_BEHAVIOR_NEVER
+            )
+            .build()
     }
 
     override fun onCreate() {
@@ -110,10 +122,7 @@ class ArtSongPlaybackService : MediaLibraryService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
+        val audioAttributes = buildAudioAttributes(StudioDspController.activeConfig.dolbyAtmosEnabled)
 
         val appContainer = (applicationContext as? ArtSongApplication)?.container
         val dataSourceFactory = if (appContainer != null) {
@@ -326,6 +335,7 @@ class ArtSongPlaybackService : MediaLibraryService() {
                 .buildUpon()
                 .add(SessionCommand(CMD_TOGGLE_BIT_PERFECT, Bundle.EMPTY))
                 .add(SessionCommand(CMD_SET_SKIP_SILENCE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_SET_DOLBY_ATMOS, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -338,9 +348,15 @@ class ArtSongPlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == CMD_SET_SKIP_SILENCE) {
-                val enabled = args.getBoolean(ARG_SKIP_SILENCE_ENABLED, false)
-                player.skipSilenceEnabled = enabled
+            when (customCommand.customAction) {
+                CMD_SET_SKIP_SILENCE -> {
+                    val enabled = args.getBoolean(ARG_SKIP_SILENCE_ENABLED, false)
+                    player.skipSilenceEnabled = enabled
+                }
+                CMD_SET_DOLBY_ATMOS -> {
+                    val enabled = args.getBoolean(ARG_DOLBY_ATMOS_ENABLED, false)
+                    player.setAudioAttributes(buildAudioAttributes(enabled), true)
+                }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }

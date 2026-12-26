@@ -278,17 +278,39 @@ class AudioPipelineEngine(
         val khzStr = if (targetRate % 1000 == 0) "${targetRate / 1000} kHz" else "${targetRate / 1000f} kHz"
         val sourceSpec = "${effectiveCodec.label} • ${effectiveBitDepth}-bit / ${effectiveSampleRate / 1000} kHz"
 
+        val systemSpatializerActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            runCatching {
+                val sp = audioManager.spatializer
+                sp.isAvailable && sp.isEnabled
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
         val dspDetail = when {
+            prefs.dolbyAtmosEnabled && !prefs.useSystemEqualizer && (
+                kotlin.math.abs(prefs.eqPreampDb) > 0.05f ||
+                    prefs.normalizedEqBands.any { kotlin.math.abs(it) > 0.05f } ||
+                    kotlin.math.abs(prefs.toneBassDb) > 0.05f ||
+                    kotlin.math.abs(prefs.toneMidDb) > 0.05f ||
+                    kotlin.math.abs(prefs.toneTrebleDb) > 0.05f
+                ) -> "Dolby Atmos + Studio DSP (${prefs.eqPreset.label})"
+            prefs.dolbyAtmosEnabled -> "Dolby Atmos Spatial"
             dspActive -> "Studio DSP (${prefs.eqPreset.label})"
             prefs.bitPerfectMode -> "Bit-Perfect Bypass"
             else -> "Safe Headroom (-1.0 dB)"
         }
         val dspSpec = if (dspActive) {
             buildList {
-                if (prefs.normalizedEqBands.any { kotlin.math.abs(it) > 0.05f }) add("10-Band EQ")
-                if (prefs.spatialAudioEnabled) add("Spatial")
-                if (prefs.replayGainMode.name != "OFF") add("RG ${prefs.replayGainMode.label}")
-                if (prefs.loudnessNormalizationEnabled) add("Norm")
+                if (prefs.dolbyAtmosEnabled) {
+                    add(if (systemSpatializerActive) "Atmos • Spatializer" else "Atmos 3D Surround")
+                }
+                if (!prefs.useSystemEqualizer) {
+                    if (prefs.normalizedEqBands.any { kotlin.math.abs(it) > 0.05f }) add("10-Band EQ")
+                    if (prefs.spatialAudioEnabled && !prefs.dolbyAtmosEnabled) add("Spatial")
+                    if (prefs.replayGainMode.name != "OFF") add("RG ${prefs.replayGainMode.label}")
+                    if (prefs.loudnessNormalizationEnabled) add("Norm")
+                }
             }.ifEmpty { listOf("Tone / Balance") }.joinToString(" • ")
         } else if (prefs.bitPerfectMode) {
             "Zero Resample"

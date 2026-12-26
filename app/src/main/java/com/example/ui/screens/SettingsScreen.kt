@@ -842,7 +842,10 @@ fun SettingsScreen(
                             SettingsHairlineDivider()
                             SettingsToggleRow(
                                 title = stringResource(R.string.settings_dolby_atmos_title),
-                                subtitle = stringResource(R.string.settings_dolby_atmos_subtitle),
+                                subtitle = stringResource(
+                                    if (prefs.dolbyAtmosEnabled) R.string.settings_dolby_atmos_active_subtitle
+                                    else R.string.settings_dolby_atmos_subtitle
+                                ),
                                 leadingContent = { DolbyMarkIcon() },
                                 checked = prefs.dolbyAtmosEnabled,
                                 onCheckedChange = { v -> onUpdatePrefs { it.copy(dolbyAtmosEnabled = v) } },

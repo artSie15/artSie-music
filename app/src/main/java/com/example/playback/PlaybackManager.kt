@@ -135,6 +135,7 @@ class PlaybackManager(
     private var preDuckVolumePercent: Int? = null
     private var volumeFadeJob: Job? = null
     private var lastSkipSilenceApplied: Boolean? = null
+    private var lastDolbyAtmosApplied: Boolean? = null
     private var lastSpeedApplied: Float? = null
     private var sleepFadeMultiplier: Float = 1f
     private var lastCrossfadeInTrackId: String? = null
@@ -211,6 +212,7 @@ class PlaybackManager(
                 StudioDspController.updateFromPreferences(latest)
                 applyPlaybackSpeed(latest.playbackSpeed)
                 applySkipSilence(latest.skipSilenceEnabled)
+                applyDolbyAtmos(latest.dolbyAtmosEnabled)
                 updatePipelineForCurrent()
             }
         }
@@ -237,8 +239,10 @@ class PlaybackManager(
                 attachPlayerListener(ctrl)
                 lastSpeedApplied = null
                 lastSkipSilenceApplied = null
+                lastDolbyAtmosApplied = null
                 applyPlaybackSpeed(prefs.playbackSpeed)
                 applySkipSilence(prefs.skipSilenceEnabled)
+                applyDolbyAtmos(prefs.dolbyAtmosEnabled)
                 logger.log("Playback", "Connected to ArtSongPlaybackService MediaController")
             }.onFailure { err ->
                 logger.log("Playback", "Controller connect error: ${err.message}")
@@ -1836,6 +1840,19 @@ class PlaybackManager(
         }
         ctrl.sendCustomCommand(
             SessionCommand(ArtSongPlaybackService.CMD_SET_SKIP_SILENCE, Bundle.EMPTY),
+            args
+        )
+    }
+
+    private fun applyDolbyAtmos(enabled: Boolean) {
+        val ctrl = controller ?: return
+        if (lastDolbyAtmosApplied == enabled) return
+        lastDolbyAtmosApplied = enabled
+        val args = Bundle().apply {
+            putBoolean(ArtSongPlaybackService.ARG_DOLBY_ATMOS_ENABLED, enabled)
+        }
+        ctrl.sendCustomCommand(
+            SessionCommand(ArtSongPlaybackService.CMD_SET_DOLBY_ATMOS, Bundle.EMPTY),
             args
         )
     }

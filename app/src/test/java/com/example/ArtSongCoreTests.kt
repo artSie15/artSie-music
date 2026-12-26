@@ -2200,7 +2200,7 @@ class ArtSongCoreTests {
         assertTrue(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(false, "video/x-vnd.on2.vp9", "audio/opus"))
         assertFalse(com.example.data.repository.DownloadManager.isMuxerTrackCompatible(false, "video/avc", "audio/mp4a-latm"))
 
-        // Deduplication and retry ranking always prefer H.264/AVC MP4 over progressive WebM and VP9-in-MP4
+        // Deduplication prefers H.264/AVC MP4 within MP4, preserves WebM alongside MP4 per height, and excludes unpaired adaptive video
         val progWebm720 = com.example.data.model.DownloadFormatOption(
             id = "video_webm_720_45", isVideo = true, label = "720P HD", container = "WebM",
             bitrateKbps = 1500, heightPx = 720, mimeType = "video/webm", ext = "webm",
@@ -2209,12 +2209,14 @@ class ArtSongCoreTests {
         val adaptVp9Mp4_720 = com.example.data.model.DownloadFormatOption(
             id = "video_adapt_mp4_vp9_720_247", isVideo = true, label = "720P HD", container = "MP4",
             bitrateKbps = 1800, heightPx = 720, mimeType = "video/mp4", ext = "mp4",
-            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=247", isAdaptiveVideo = true
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=247", isAdaptiveVideo = true,
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140"
         )
         val adaptAvcMp4_720 = com.example.data.model.DownloadFormatOption(
             id = "video_adapt_mp4_avc_720_136", isVideo = true, label = "720P HD", container = "MP4",
             bitrateKbps = 1400, heightPx = 720, mimeType = "video/mp4", ext = "mp4",
-            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=136", isAdaptiveVideo = true
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=136", isAdaptiveVideo = true,
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140"
         )
         val progMp4_360 = com.example.data.model.DownloadFormatOption(
             id = "video_mp4_360_18", isVideo = true, label = "360P", container = "MP4",
@@ -2224,13 +2226,17 @@ class ArtSongCoreTests {
         val adaptAvcMp4_360 = com.example.data.model.DownloadFormatOption(
             id = "video_adapt_mp4_avc_360_134", isVideo = true, label = "360P", container = "MP4",
             bitrateKbps = 500, heightPx = 360, mimeType = "video/mp4", ext = "mp4",
-            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=134", isAdaptiveVideo = true
+            streamUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=134", isAdaptiveVideo = true,
+            companionAudioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140"
         )
 
         val deduped = com.example.data.remote.InnerTubeClient.dedupeAndSortDownloadFormats(
             listOf(progWebm720, adaptVp9Mp4_720, adaptAvcMp4_720, adaptAvcMp4_360, progMp4_360)
         )
-        assertEquals(listOf("video_adapt_mp4_avc_720_136", "video_mp4_360_18"), deduped.map { it.id })
+        assertEquals(
+            listOf("video_adapt_mp4_avc_720_136", "video_webm_720_45", "video_mp4_360_18"),
+            deduped.map { it.id }
+        )
 
         val retryRanked = com.example.data.remote.InnerTubeClient.rankVideoRetryCandidates(
             candidates = listOf(progMp4_360, progWebm720, adaptVp9Mp4_720, adaptAvcMp4_720),

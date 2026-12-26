@@ -273,7 +273,7 @@ data class UserPreferences(
         }
 
     val hasActiveStudioDsp: Boolean
-        get() = !useSystemEqualizer && (
+        get() = dolbyAtmosEnabled || (!useSystemEqualizer && (
             kotlin.math.abs(eqPreampDb) > 0.05f ||
                 normalizedEqBands.any { kotlin.math.abs(it) > 0.05f } ||
                 kotlin.math.abs(toneBassDb) > 0.05f ||
@@ -283,7 +283,7 @@ data class UserPreferences(
                 spatialAudioEnabled ||
                 loudnessNormalizationEnabled ||
                 replayGainMode != ReplayGainMode.OFF
-            )
+            ))
 }
 
 @Serializable
