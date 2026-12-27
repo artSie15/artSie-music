@@ -50,22 +50,17 @@ class StreamingAndImportClient(
             val results = mutableListOf<Track>()
             val notes = mutableListOf<String>()
 
-            // 1. Real YouTube Music InnerTube search (songs + videos fallback/supplement)
+            // 1. Primary YouTube search (with YouTube Music fallback only if empty)
             if (includeOnline) {
-                val ytmHits = ytmRepo.searchSongs(cleanQuery)
-                val qLower = cleanQuery.lowercase()
-                val wantsVideo = qLower.contains("video") || qLower.contains("mv") || qLower.contains("m/v") ||
-                    qLower.contains("live") || qLower.contains("official")
-                val videoHits = if (ytmHits.isEmpty() || ytmHits.size < 5 || wantsVideo) {
-                    ytmRepo.searchVideos(cleanQuery)
+                val ytHits = ytmRepo.searchVideos(cleanQuery)
+                val combinedOnline = if (ytHits.isNotEmpty()) {
+                    ytHits.distinctBy { it.id }
                 } else {
-                    emptyList()
+                    ytmRepo.searchSongs(cleanQuery).distinctBy { it.id }
                 }
-                val combinedOnline = (if (wantsVideo && videoHits.isNotEmpty()) videoHits + ytmHits else ytmHits + videoHits)
-                    .distinctBy { it.id }
                 if (combinedOnline.isNotEmpty()) {
                     results.addAll(combinedOnline)
-                    notes.add("Online Music (${combinedOnline.size})")
+                    notes.add("YouTube (${combinedOnline.size})")
                 }
             }
 

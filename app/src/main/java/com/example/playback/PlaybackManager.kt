@@ -13,6 +13,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -29,6 +30,7 @@ import com.example.data.model.Track
 import com.example.data.model.UserPreferences
 import com.example.data.model.VideoQualityOption
 import com.example.data.remote.InnerTubeClient
+import com.example.data.remote.YouTubeVideoSearchHelper
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +68,7 @@ data class PlaybackUiState(
     val isLoadingVideoQualities: Boolean = false,
     val activeVideoHeightPx: Int = 0,
     val activeVideoQualityLabel: String? = null,
+    val isCurrentTrackArtTrackOnly: Boolean = false,
     val canUndoQueueChange: Boolean = false,
     val playbackError: String? = null,
     val requiresGoogleSignIn: Boolean = false
@@ -174,10 +177,23 @@ class PlaybackManager(
     var streamingResultResolver: (suspend (Track, Boolean) -> Result<Track>)? = null
     var streamingVideoFastPeek: ((Track) -> Track?)? = null
     var streamingVideoQualityPeek: ((Track) -> Pair<Int, String?>?)? = null
+    var streamingIsArtTrackOnlyPeek: ((Track) -> Boolean)? = null
     var streamingVideoResolver: (suspend (Track, Boolean) -> Result<Track>)? = null
     var streamingVideoByHeightResolver: (suspend (Track, Boolean, Int) -> Result<Track>)? = null
     var streamingVideoQualitiesResolver: (suspend (Track, Boolean) -> Result<List<VideoQualityOption>>)? = null
     var onVideoQualitySelected: ((Track, VideoQualityOption) -> Unit)? = null
+    private val artTrackOnlyVideoIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun isTrackArtTrackOnly(track: Track?): Boolean {
+        if (track == null) return false
+        if (track.id in artTrackOnlyVideoIds) return true
+        return if (streamingIsArtTrackOnlyPeek?.invoke(track) == true) {
+            artTrackOnlyVideoIds.add(track.id)
+            true
+        } else {
+            false
+        }
+    }
     var onStreamPlaybackError: ((Track) -> Unit)? = null
     var onStreamPlaybackSuccess: ((Track) -> Unit)? = null
     var onVideoStreamPlaybackError: ((Track, String?) -> Unit)? = null
@@ -333,8 +349,10 @@ class PlaybackManager(
                     }
                 }
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+                val artTrackOnly = isTrackArtTrackOnly(current)
                 val keepVideoForNext = current != null &&
                     current.canPlayVideoMode &&
+                    !artTrackOnly &&
                     (current.hasDirectVideoContainer || _uiState.value.isVideoModeActive || !prefs.preferMusicOnly)
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
@@ -366,6 +384,7 @@ class PlaybackManager(
                     isLoadingVideoQualities = if (keepVideoForNext && sameTrack) _uiState.value.isLoadingVideoQualities else false,
                     activeVideoHeightPx = cachedQualityInfo?.first ?: 0,
                     activeVideoQualityLabel = cachedQualityInfo?.second,
+                    isCurrentTrackArtTrackOnly = artTrackOnly,
                     playbackError = null,
                     requiresGoogleSignIn = false
                 )
@@ -414,6 +433,37 @@ class PlaybackManager(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 updateBufferingStateAndWatchdog(player)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width <= 0 || videoSize.height <= 0) return
+                if (!YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(videoSize.width, videoSize.height)) return
+                val current = _uiState.value.currentTrack ?: return
+                if (!current.hasDirectVideoContainer && !_uiState.value.isVideoModeActive) return
+                artTrackOnlyVideoIds.add(current.id)
+                resolvedVideoUrlById.remove(current.id)
+                val wasVideoActive = _uiState.value.isVideoModeActive
+                if (wasVideoActive && !current.hasDirectVideoContainer) {
+                    fallBackVideoToAudio(
+                        track = current,
+                        index = _uiState.value.currentIndex,
+                        resumePosMs = player.currentPosition.coerceAtLeast(0L),
+                        message = "Album cover only — no music video available."
+                    )
+                    _uiState.value = _uiState.value.copy(isCurrentTrackArtTrackOnly = true)
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isVideoModeActive = false,
+                        isLoadingVideo = false,
+                        activeVideoUri = null,
+                        availableVideoQualities = emptyList(),
+                        isLoadingVideoQualities = false,
+                        activeVideoHeightPx = 0,
+                        activeVideoQualityLabel = null,
+                        isCurrentTrackArtTrackOnly = true,
+                        playbackError = if (wasVideoActive) "Album cover only — no music video available." else _uiState.value.playbackError
+                    )
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -783,8 +833,10 @@ class PlaybackManager(
         val initialCurrent = initialWorkingQueue.getOrNull(startIndex)
         initialCurrent?.let { extractVideoId(it) }?.let { onCancelPrewarmForVideo?.invoke(it) }
         val needsRemoteStart = isRemoteTrack(initialCurrent)
+        val artTrackOnly = isTrackArtTrackOnly(initialCurrent)
         val startInVideoMode = initialCurrent != null &&
             initialCurrent.canPlayVideoMode &&
+            !artTrackOnly &&
             (initialCurrent.hasDirectVideoContainer || !prefs.preferMusicOnly)
         val initialVideoUri = when {
             !startInVideoMode || initialCurrent == null -> null
@@ -807,6 +859,7 @@ class PlaybackManager(
             isVideoModeActive = startInVideoMode,
             isLoadingVideo = startInVideoMode && initialVideoUri == null,
             activeVideoUri = initialVideoUri,
+            isCurrentTrackArtTrackOnly = artTrackOnly,
             playbackError = null,
             requiresGoogleSignIn = false
         )
@@ -1450,7 +1503,7 @@ class PlaybackManager(
     fun toggleVideoMode() {
         val state = _uiState.value
         val current = state.currentTrack ?: return
-        if (!current.canPlayVideoMode) return
+        if (!current.canPlayVideoMode || isTrackArtTrackOnly(current)) return
         val idx = state.currentIndex
         val ctrl = controller
         videoResolveJob?.cancel()
@@ -1647,6 +1700,21 @@ class PlaybackManager(
             val ctrl = controller
             val liveIdx = latestState.queue.indexOfFirst { it.id == track.id }
                 .takeIf { it >= 0 } ?: latestState.currentIndex
+            if (resolved != null && videoUrl != null && isTrackArtTrackOnly(track)) {
+                resolvedVideoUrlById.remove(track.id)
+                _uiState.value = _uiState.value.copy(
+                    isVideoModeActive = false,
+                    isLoadingVideo = false,
+                    activeVideoUri = null,
+                    availableVideoQualities = emptyList(),
+                    isLoadingVideoQualities = false,
+                    activeVideoHeightPx = 0,
+                    activeVideoQualityLabel = null,
+                    isCurrentTrackArtTrackOnly = true,
+                    playbackError = "Album cover only — no music video available."
+                )
+                return@launch
+            }
             if (resolved != null && videoUrl != null && ctrl != null &&
                 liveIdx in 0 until ctrl.mediaItemCount &&
                 ctrl.currentMediaItemIndex == liveIdx
@@ -1663,6 +1731,7 @@ class PlaybackManager(
                     activeVideoUri = videoUrl,
                     activeVideoHeightPx = qualityInfo?.first ?: preferredHeightPx,
                     activeVideoQualityLabel = qualityInfo?.second,
+                    isCurrentTrackArtTrackOnly = false,
                     playbackError = null
                 )
                 if (ctrl.currentMediaItem?.localConfiguration?.uri?.toString() != videoUrl) {

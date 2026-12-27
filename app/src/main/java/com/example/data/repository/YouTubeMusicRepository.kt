@@ -498,6 +498,7 @@ class YouTubeMusicRepository(
                             mimeType = entry.mimeType,
                             companionAudioUrl = entry.companionAudioUrl,
                             heightPx = entry.heightPx,
+                            widthPx = entry.widthPx,
                             qualityLabel = entry.qualityLabel,
                             resolvedVideoId = entry.resolvedVideoId
                         )
@@ -523,6 +524,7 @@ class YouTubeMusicRepository(
                     mimeType = s.mimeType,
                     companionAudioUrl = s.companionAudioUrl,
                     heightPx = s.heightPx,
+                    widthPx = s.widthPx,
                     qualityLabel = s.qualityLabel,
                     resolvedVideoId = s.resolvedVideoId
                 )
@@ -762,6 +764,20 @@ class YouTubeMusicRepository(
         }
     }
 
+    /**
+     * Returns true when a track's resolved video stream (after already searching for a real
+     * widescreen official music video alternate) is still a 1:1 square static Art Track.
+     */
+    fun isArtTrackOnlyVideo(track: Track): Boolean {
+        val vid = extractVideoId(track) ?: return false
+        ensureVideoCacheLoaded()
+        val cached = videoStreamCache[vid] ?: return false
+        return com.example.data.remote.YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(
+            cached.widthPx,
+            cached.heightPx
+        )
+    }
+
     suspend fun resolveVideoTrackForPlaybackResult(
         track: Track,
         forceRefresh: Boolean = false,
@@ -975,6 +991,7 @@ class YouTubeMusicRepository(
         val mimeType: String? = null,
         val companionAudioUrl: String? = null,
         val heightPx: Int = 0,
+        val widthPx: Int = 0,
         val qualityLabel: String? = null,
         val resolvedVideoId: String? = null
     )

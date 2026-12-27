@@ -237,64 +237,61 @@ class InnerTubeClient(
     }
 
     /**
-     * Searches playable music videos using YouTube Music's Videos filter and YouTube main search,
-     * merging deduplicated video results so online searches find music videos as well as Topic tracks.
+     * Searches playable tracks and music videos using YouTube main search (`www.youtube.com`),
+     * falling back to YouTube Music only if YouTube returns no results.
      */
     suspend fun searchVideos(query: String): Result<List<HomeShelfItem>> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isEmpty()) return@withContext Result.success(emptyList())
         runCatching {
-            val isSignedIn = authCookieStore.authState.value.isSignedIn
-            coroutineScope {
-                val ytmDeferred = async {
-                    runCatching {
-                        val payload = buildJsonObject {
-                            putJsonObject("context") {
-                                putWebRemixClientContext()
-                            }
-                            put("query", clean)
-                            put("params", YTM_SEARCH_VIDEOS_PARAMS)
-                        }.toString()
-                        val root = executeInnerTubePost(
-                            url = "$YTM_BASE/youtubei/v1/search?prettyPrint=false",
-                            jsonBody = payload,
-                            includeAuth = isSignedIn
-                        )
-                        InnerTubeParser.parseSearchSongsResponse(root)
-                    }.getOrDefault(emptyList())
-                }
-                val ytDeferred = async {
-                    runCatching {
-                        val payload = buildJsonObject {
-                            putJsonObject("context") {
-                                putJsonObject("client") {
-                                    put("clientName", "WEB")
-                                    put("clientVersion", WEB_VERSION)
-                                    cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
-                                    put("hl", "en")
-                                    put("gl", "US")
-                                }
-                            }
-                            put("query", clean)
-                        }.toString()
-                        val root = executeInnerTubePost(
-                            url = "$YT_BASE/youtubei/v1/search?prettyPrint=false",
-                            jsonBody = payload,
-                            includeAuth = false,
-                            userAgent = USER_AGENT_WEB,
-                            clientNameHeader = "1",
-                            clientVersionHeader = WEB_VERSION,
-                            originUrl = YT_BASE
-                        )
-                        YouTubeVideoSearchHelper.parseYouTubeSearchVideos(root)
-                    }.getOrDefault(emptyList())
-                }
-                val ytmVideos = ytmDeferred.await()
-                val ytVideos = ytDeferred.await()
-                (ytmVideos + ytVideos)
+            val ytVideos = runCatching {
+                val payload = buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "WEB")
+                            put("clientVersion", WEB_VERSION)
+                            cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+                            put("hl", "en")
+                            put("gl", "US")
+                        }
+                    }
+                    put("query", clean)
+                }.toString()
+                val root = executeInnerTubePost(
+                    url = "$YT_BASE/youtubei/v1/search?prettyPrint=false",
+                    jsonBody = payload,
+                    includeAuth = false,
+                    userAgent = USER_AGENT_WEB,
+                    clientNameHeader = "1",
+                    clientVersionHeader = WEB_VERSION,
+                    originUrl = YT_BASE
+                )
+                YouTubeVideoSearchHelper.parseYouTubeSearchVideos(root)
+            }.getOrDefault(emptyList())
+
+            if (ytVideos.isNotEmpty()) {
+                return@runCatching ytVideos
                     .filter { !it.videoId.isNullOrBlank() }
                     .distinctBy { it.videoId }
             }
+
+            // Fallback to YouTube Music only if main YouTube search returned empty
+            val isSignedIn = authCookieStore.authState.value.isSignedIn
+            val ytmPayload = buildJsonObject {
+                putJsonObject("context") {
+                    putWebRemixClientContext()
+                }
+                put("query", clean)
+                put("params", YTM_SEARCH_VIDEOS_PARAMS)
+            }.toString()
+            val ytmRoot = executeInnerTubePost(
+                url = "$YTM_BASE/youtubei/v1/search?prettyPrint=false",
+                jsonBody = ytmPayload,
+                includeAuth = isSignedIn
+            )
+            InnerTubeParser.parseSearchSongsResponse(ytmRoot)
+                .filter { !it.videoId.isNullOrBlank() }
+                .distinctBy { it.videoId }
         }
     }
 

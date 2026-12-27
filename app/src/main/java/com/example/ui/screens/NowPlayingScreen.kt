@@ -1182,7 +1182,7 @@ fun NowPlayingScreen(
                 !vinylSwipeState.isDragging &&
                 abs(vinylSwipeState.dragOffsetPx) < 0.5f
 
-            if (playbackState.isVideoModeActive && mediaController != null && track.canPlayVideoMode) {
+            if (playbackState.isVideoModeActive && mediaController != null && track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly) {
                 PosterNowPlayingSkin(
                     track = track,
                     prevTrack = prevTrack,
@@ -1443,6 +1443,7 @@ fun NowPlayingScreen(
                 palette = animatedPalette,
                 isVideoMode = playbackState.isVideoModeActive,
                 isLoadingVideo = playbackState.isLoadingVideo,
+                isCurrentTrackArtTrackOnly = playbackState.isCurrentTrackArtTrackOnly,
                 isStoredOnDevice = isStoredOnDevice,
                 sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
                 backdropLayer = if (shouldCaptureNowPlayingBackdrop) nowPlayingBackdropLayer else null,
@@ -2155,7 +2156,7 @@ private fun DefaultControlsBody(
         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
         val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
         val repeatDesc = repeatModeContentDescription(playbackState.repeatMode)
-        val canToggleVideo = track.canPlayVideoMode
+        val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
         val isVideoActive = playbackState.isVideoModeActive
         val videoToggleIcon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo
         val videoToggleDesc = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive)
@@ -2443,7 +2444,7 @@ private fun VinylNowPlayingSkin(
                         ) {
                             val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
                             val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-                            val canToggleVideo = track.canPlayVideoMode
+                            val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                             val isVideoActive = playbackState.isVideoModeActive
                             VinylGlassCircleButton(
                                 icon = repeatIcon,
@@ -2680,7 +2681,7 @@ private fun VinylNowPlayingSkin(
                             )
                             val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
                             val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-                            val canToggleVideo = track.canPlayVideoMode
+                            val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                             val isVideoActive = playbackState.isVideoModeActive
                             VinylGlassCircleButton(
                                 icon = repeatIcon,
@@ -2977,7 +2978,7 @@ private fun SpeakerNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_play_pause"
                             )
-                            val canToggleVideo = track.canPlayVideoMode
+                            val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                             val isVideoActive = playbackState.isVideoModeActive
                             if (canToggleVideo) {
                                 VinylGlassCircleButton(
@@ -3128,7 +3129,7 @@ private fun SpeakerNowPlayingSkin(
                         tintColor = foregroundTint,
                         tag = "now_playing_play_pause"
                     )
-                    val canToggleVideo = track.canPlayVideoMode
+                    val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                     val isVideoActive = playbackState.isVideoModeActive
                     if (canToggleVideo) {
                         VinylGlassCircleButton(
@@ -3543,7 +3544,7 @@ private fun PosterNowPlayingSkin(
                     ) {
                         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
                         val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-                        val canToggleVideo = track.canPlayVideoMode
+                        val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                         val isVideoActive = playbackState.isVideoModeActive
                         VinylGlassCircleButton(
                             icon = repeatIcon,
@@ -3765,7 +3766,7 @@ private fun PosterNowPlayingSkin(
                         )
                         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
                         val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-                        val canToggleVideo = track.canPlayVideoMode
+                        val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
                         val isVideoActive = playbackState.isVideoModeActive
                         VinylGlassCircleButton(
                             icon = repeatIcon,
@@ -4215,6 +4216,7 @@ private fun NowPlayingMoreMenuOverlay(
     palette: AmbientPalette,
     isVideoMode: Boolean,
     isLoadingVideo: Boolean,
+    isCurrentTrackArtTrackOnly: Boolean = false,
     isStoredOnDevice: Boolean,
     sleepTimerRemainingMs: Long?,
     backdropLayer: GraphicsLayer?,
@@ -4299,7 +4301,7 @@ private fun NowPlayingMoreMenuOverlay(
                         onClick = onOpenSpeakerAppearance
                     )
                 }
-                if (track.canPlayVideoMode) {
+                if (track.canPlayVideoMode && !isCurrentTrackArtTrackOnly) {
                     MenuActionRow(
                         icon = Icons.Filled.OndemandVideo,
                         title = "Video mode",

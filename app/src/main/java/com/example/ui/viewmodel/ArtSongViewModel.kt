@@ -2252,37 +2252,32 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 coroutineScope {
                     if (needYtm) {
                         launch {
-                            container.youTubeMusicRepository.searchSongsResult(query).fold(
+                            container.youTubeMusicRepository.searchVideosResult(query).fold(
                                 onSuccess = { tracks ->
                                     if (_homeSearchQuery.value.trim() == query) {
-                                        val qLower = query.lowercase()
-                                        val wantsVideo = qLower.contains("video") || qLower.contains("mv") ||
-                                            qLower.contains("m/v") || qLower.contains("live") || qLower.contains("official")
-                                        val combined = if (tracks.isEmpty() || tracks.size < 5 || wantsVideo) {
-                                            val videoHits = container.youTubeMusicRepository.searchVideos(query)
-                                            (if (wantsVideo && videoHits.isNotEmpty()) videoHits + tracks else tracks + videoHits)
-                                                .distinctBy { it.id }
+                                        val finalTracks = if (tracks.isEmpty()) {
+                                            container.youTubeMusicRepository.searchSongs(query)
                                         } else {
                                             tracks
-                                        }.map { applyPreloadedMetadata(it) }
+                                        }.distinctBy { it.id }.map { applyPreloadedMetadata(it) }
                                         lastHomeYtmQuery = query
-                                        _homeYtmResults.value = combined
+                                        _homeYtmResults.value = finalTracks
                                         _homeYtmError.value = null
-                                        prewarmVisibleTracks(combined.take(12))
+                                        prewarmVisibleTracks(finalTracks.take(12))
                                     }
                                 },
                                 onFailure = { err ->
                                     if (_homeSearchQuery.value.trim() == query) {
-                                        val videoFallback = container.youTubeMusicRepository.searchVideos(query)
+                                        val songFallback = container.youTubeMusicRepository.searchSongs(query)
                                             .map { applyPreloadedMetadata(it) }
-                                        if (videoFallback.isNotEmpty()) {
+                                        if (songFallback.isNotEmpty()) {
                                             lastHomeYtmQuery = query
-                                            _homeYtmResults.value = videoFallback
+                                            _homeYtmResults.value = songFallback
                                             _homeYtmError.value = null
-                                            prewarmVisibleTracks(videoFallback.take(12))
+                                            prewarmVisibleTracks(songFallback.take(12))
                                         } else {
                                             _homeYtmResults.value = emptyList()
-                                            _homeYtmError.value = "Y Music: ${err.message?.take(120) ?: "search unavailable"}"
+                                            _homeYtmError.value = "YouTube: ${err.message?.take(120) ?: "search unavailable"}"
                                         }
                                     }
                                 }
