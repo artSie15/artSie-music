@@ -24,9 +24,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.ui.theme.AmbientPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,6 +70,8 @@ fun WallpaperBackgroundLayer(
     customWallpaperPath: String?,
     blurDp: Float,
     dimAlpha: Float,
+    useDynamicArtworkColor: Boolean = false,
+    dynamicPalette: AmbientPalette? = null,
     modifier: Modifier = Modifier
 ) {
     if (!enabled) {
@@ -75,12 +83,69 @@ fun WallpaperBackgroundLayer(
         return
     }
 
+    val clampedDim = dimAlpha.coerceIn(0f, 0.90f)
+    if (useDynamicArtworkColor && dynamicPalette != null) {
+        val animSpec = tween<Color>(durationMillis = 550)
+        val deepColor by animateColorAsState(dynamicPalette.deepMuted, animSpec, label = "dyn_wp_deep")
+        val dominantColor by animateColorAsState(dynamicPalette.dominant, animSpec, label = "dyn_wp_dominant")
+        val secondaryColor by animateColorAsState(dynamicPalette.secondary, animSpec, label = "dyn_wp_secondary")
+        val tertiaryColor by animateColorAsState(dynamicPalette.tertiary, animSpec, label = "dyn_wp_tertiary")
+        val glowColor by animateColorAsState(dynamicPalette.glow, animSpec, label = "dyn_wp_glow")
+        val softFactor = (blurDp.coerceIn(0f, 30f) / 30f)
+
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                dominantColor.copy(alpha = 0.95f),
+                                secondaryColor.copy(alpha = 0.92f),
+                                deepColor
+                            )
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = 0.24f + 0.14f * softFactor),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.2f, h * 0.18f),
+                            radius = maxOf(w, h) * (0.72f + 0.22f * softFactor)
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tertiaryColor.copy(alpha = 0.36f + 0.10f * softFactor),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.84f, h * 0.68f),
+                            radius = maxOf(w, h) * (0.68f + 0.20f * softFactor)
+                        )
+                    )
+                }
+        ) {
+            if (clampedDim > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = clampedDim))
+                )
+            }
+        }
+        return
+    }
+
     val context = LocalContext.current
     val customFile = remember(customWallpaperPath) {
         customWallpaperPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
     }
     val clampedBlur = blurDp.coerceIn(0f, 30f)
-    val clampedDim = dimAlpha.coerceIn(0f, 0.90f)
 
     Box(
         modifier = modifier

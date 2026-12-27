@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import coil.imageLoader
 import com.example.data.repository.LocalScanOptions
 import com.example.playback.StreamCacheProvider
@@ -233,11 +234,11 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     private val _isSearchingStream = MutableStateFlow(false)
     val isSearchingStream: StateFlow<Boolean> = _isSearchingStream.asStateFlow()
 
-    // Unified Home tab search (Y Music + Open & Personal)
+    // Unified Home tab search (Y Music)
     private val _homeSearchQuery = MutableStateFlow("")
     val homeSearchQuery: StateFlow<String> = _homeSearchQuery.asStateFlow()
 
-    private val _homeMusicSource = MutableStateFlow(HomeMusicSource.BOTH)
+    private val _homeMusicSource = MutableStateFlow(HomeMusicSource.Y_MUSIC)
     val homeMusicSource: StateFlow<HomeMusicSource> = _homeMusicSource.asStateFlow()
 
     private val _homeYtmResults = MutableStateFlow<List<Track>>(emptyList())
@@ -254,54 +255,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     private val _isSearchingHome = MutableStateFlow(false)
     val isSearchingHome: StateFlow<Boolean> = _isSearchingHome.asStateFlow()
 
-    val homeSearchResults: StateFlow<List<Track>> = combine(
-        _homeMusicSource,
-        _homeYtmResults,
-        _homeOpenResults
-    ) { source, ytm, open ->
-        when (source) {
-            HomeMusicSource.BOTH -> OpenMusicFeedHelper.mergeOnlineTracks(ytm, open)
-            HomeMusicSource.Y_MUSIC -> ytm
-            HomeMusicSource.OPEN_MUSIC -> open
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val homeSearchResults: StateFlow<List<Track>> = _homeYtmResults.asStateFlow()
 
-    val homeSearchSourceNote: StateFlow<String> = combine(
-        _homeMusicSource,
-        _homeYtmResults,
-        _homeOpenResults,
-        _homeOpenCounts
-    ) { source, ytm, open, openCounts ->
-        when (source) {
-            HomeMusicSource.BOTH -> {
-                val parts = mutableListOf<String>()
-                if (ytm.isNotEmpty()) parts.add("Y Music (${ytm.size})")
-                if (open.isNotEmpty()) parts.add("Open (${open.size})")
-                parts.joinToString(" • ")
-            }
-            HomeMusicSource.Y_MUSIC -> if (ytm.isNotEmpty()) "Y Music (${ytm.size})" else ""
-            HomeMusicSource.OPEN_MUSIC -> {
-                if (openCounts.isNotEmpty()) {
-                    openCounts.entries.joinToString(" • ") { (p, c) -> "${p.shortName} ($c)" }
-                } else if (open.isNotEmpty()) {
-                    "Open (${open.size})"
-                } else ""
-            }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    val homeSearchSourceNote: StateFlow<String> = _homeYtmResults
+        .map { ytm -> if (ytm.isNotEmpty()) "Y Music (${ytm.size})" else "" }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
-    val homeSearchError: StateFlow<String?> = combine(
-        _homeMusicSource,
-        _homeYtmError,
-        _homeOpenError
-    ) { source, yErr, oErr ->
-        val active = when (source) {
-            HomeMusicSource.BOTH -> listOfNotNull(yErr, oErr)
-            HomeMusicSource.Y_MUSIC -> listOfNotNull(yErr)
-            HomeMusicSource.OPEN_MUSIC -> listOfNotNull(oErr)
-        }
-        active.takeIf { it.isNotEmpty() }?.joinToString("\n")
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val homeSearchError: StateFlow<String?> = _homeYtmError.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -457,7 +417,6 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         loadHomeFeed(forceRefresh = false)
         viewModelScope.launch {
             delay(250L)
-            loadOpenMusicFeed(forceRefresh = false)
             syncDownloadedPlaylistsIfDue(force = false)
         }
     }
@@ -477,22 +436,6 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun prewarmVisibleTracks(tracks: List<Track>) {
         val activeTrackId = playbackState.value.currentTrack?.id
         val ytmRepo = container.youTubeMusicRepository
-        val openRepo = container.openMusicRepository
-
-        val openCandidates = tracks
-            .filter { track ->
-                track.isOpenMusicTrack &&
-                    track.id != activeTrackId &&
-                    !openRepo.isTrackPrewarmed(track)
-            }
-            .distinctBy { it.id }
-            .take(12)
-        if (openCandidates.isNotEmpty()) {
-            openRepo.prewarmVisibleTracks(
-                openCandidates,
-                activeCacheId = container.playbackManager.currentPlayingVideoId()
-            )
-        }
 
         val candidates = tracks
             .filter { track ->
@@ -586,94 +529,21 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadOpenMusicFeed(forceRefresh: Boolean = false) {
-        if (!forceRefresh && openFeedJob?.isActive == true) return
         openFeedJob?.cancel()
-        openFeedJob = viewModelScope.launch {
-            val current = _openMusicFeedState.value
-            if (current is HomeFeedUiState.Loaded && current.shelves.isNotEmpty()) {
-                _openMusicFeedState.value = current.copy(isRefreshing = true, errorBanner = null)
-            } else {
-                _openMusicFeedState.value = HomeFeedUiState.Loading
-            }
-
-            val seeds = collectOpenMusicSeedTracks()
-            val res = container.openMusicRepository.getHomeShelves(seedTracks = seeds, forceRefresh = forceRefresh)
-            res.fold(
-                onSuccess = { feedResult ->
-                    _openMusicFeedState.value = HomeFeedUiState.Loaded(
-                        shelves = feedResult.feed.shelves,
-                        continuationToken = null,
-                        isRefreshing = false,
-                        isLoadingMore = false,
-                        isFromCache = feedResult.fromCache,
-                        lastUpdatedMs = feedResult.feed.fetchedAtMs,
-                        isSignedInFeed = false,
-                        errorBanner = feedResult.staleWarning
-                    )
-                    prewarmVisibleShelfItems(
-                        feedResult.feed.shelves.flatMap { it.items.take(4) }
-                    )
-                },
-                onFailure = { err ->
-                    if (current is HomeFeedUiState.Loaded && current.shelves.isNotEmpty()) {
-                        _openMusicFeedState.value = current.copy(
-                            isRefreshing = false,
-                            errorBanner = err.message ?: "Could not refresh Open Audio feed"
-                        )
-                    } else {
-                        _openMusicFeedState.value = HomeFeedUiState.Error(
-                            err.message ?: "Unable to reach active music sources. Check your connection."
-                        )
-                    }
-                }
-            )
-        }
+        _openMusicFeedState.value = HomeFeedUiState.Loaded(
+            shelves = emptyList(),
+            continuationToken = null,
+            isRefreshing = false,
+            isLoadingMore = false,
+            isFromCache = false,
+            lastUpdatedMs = System.currentTimeMillis(),
+            isSignedInFeed = false,
+            errorBanner = null
+        )
     }
 
     fun refreshOpenMusicMix() {
-        if (openMixRefreshJob?.isActive == true) return
-        openMixRefreshJob = viewModelScope.launch {
-            val current = _openMusicFeedState.value as? HomeFeedUiState.Loaded
-            val existingIds = current?.shelves
-                ?.firstOrNull { it.id == OpenMusicFeedHelper.SONG_MIX_SHELF_ID }
-                ?.items
-                ?.map { it.trackId }
-                ?.toSet()
-                .orEmpty()
-            val res = container.openMusicRepository.refreshSongMix(
-                seedTracks = collectOpenMusicSeedTracks(),
-                excludeIds = existingIds
-            )
-            res.fold(
-                onSuccess = { newMix ->
-                    val latest = _openMusicFeedState.value as? HomeFeedUiState.Loaded
-                    if (latest != null) {
-                        val updatedShelves = buildList {
-                            add(newMix)
-                            latest.shelves
-                                .filterNot { it.id == OpenMusicFeedHelper.SONG_MIX_SHELF_ID }
-                                .forEach { add(it) }
-                        }
-                        _openMusicFeedState.value = latest.copy(
-                            shelves = updatedShelves,
-                            lastUpdatedMs = System.currentTimeMillis(),
-                            errorBanner = null
-                        )
-                    } else {
-                        _openMusicFeedState.value = HomeFeedUiState.Loaded(
-                            shelves = listOf(newMix),
-                            continuationToken = null,
-                            lastUpdatedMs = System.currentTimeMillis()
-                        )
-                    }
-                    prewarmVisibleShelfItems(newMix.items.take(4))
-                    _statusBanner.value = "Refreshed Song Mix"
-                },
-                onFailure = { err ->
-                    _statusBanner.value = err.message ?: "Could not refresh Song Mix"
-                }
-            )
-        }
+        openMixRefreshJob?.cancel()
     }
 
     // ---- Music Sources configuration ----
@@ -683,11 +553,6 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         _homeOpenCounts.value = emptyMap()
         _homeOpenError.value = null
         lastHomeOpenQuery = null
-        loadOpenMusicFeed(forceRefresh = true)
-        val q = _homeSearchQuery.value.trim()
-        if (q.isNotEmpty() && (_homeMusicSource.value == HomeMusicSource.BOTH || _homeMusicSource.value == HomeMusicSource.OPEN_MUSIC)) {
-            executeHomeSearch(q, _homeMusicSource.value, forceRefresh = true)
-        }
     }
 
     fun clearLastSourceTestResult() {
@@ -2192,6 +2057,27 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun clearLocalLibrary() {
+        viewModelScope.launch {
+            val allTracks = trackDao.getAllTracksSnapshot()
+            val localTracks = allTracks.filter { it.sourceType == com.example.data.model.SourceType.LOCAL }
+            trackDao.deleteBySourceType(com.example.data.model.SourceType.LOCAL)
+            folderDao.deleteAllFolders()
+            localTracks.forEach { track ->
+                playlistDao.removeTrackFromAllPlaylists(track.id)
+                container.recentPlaysStore.removeTrack(track.id)
+                container.playbackManager.removeTrackCompletely(track.id)
+            }
+            val count = localTracks.size
+            _statusBanner.value = if (count == 0) {
+                "Local library cleared"
+            } else {
+                val noun = if (count == 1) "track" else "tracks"
+                "Cleared $count local $noun from library"
+            }
+        }
+    }
+
     fun setHomeSearchQuery(query: String) {
         _homeSearchQuery.value = query
         homeDebounceJob?.cancel()
@@ -2207,19 +2093,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setHomeMusicSource(source: HomeMusicSource) {
-        if (_homeMusicSource.value == source) return
-        _homeMusicSource.value = source
-        if (source == HomeMusicSource.OPEN_MUSIC &&
-            (_openMusicFeedState.value is HomeFeedUiState.Error ||
-                (_openMusicFeedState.value is HomeFeedUiState.Loading && openFeedJob?.isActive != true))
-        ) {
-            loadOpenMusicFeed(forceRefresh = false)
-        }
-        val trimmed = _homeSearchQuery.value.trim()
-        if (trimmed.isNotEmpty()) {
-            homeDebounceJob?.cancel()
-            executeHomeSearch(trimmed, source, forceRefresh = false)
-        }
+        _homeMusicSource.value = HomeMusicSource.Y_MUSIC
     }
 
     fun submitHomeSearch(queryOverride: String? = null) {
@@ -2250,10 +2124,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun executeHomeSearch(query: String, source: HomeMusicSource, forceRefresh: Boolean) {
-        val needYtm = (source == HomeMusicSource.BOTH || source == HomeMusicSource.Y_MUSIC) &&
-            (forceRefresh || lastHomeYtmQuery != query)
-        val needOpen = (source == HomeMusicSource.BOTH || source == HomeMusicSource.OPEN_MUSIC) &&
-            (forceRefresh || lastHomeOpenQuery != query)
+        val needYtm = forceRefresh || lastHomeYtmQuery != query
+        val needOpen = false
 
         if (!needYtm && !needOpen) {
             _isSearchingHome.value = false

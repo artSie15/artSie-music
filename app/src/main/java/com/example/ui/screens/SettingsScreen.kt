@@ -22,7 +22,6 @@ import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
@@ -75,6 +74,7 @@ import com.example.data.remote.SpotifyPlaylistSummary
 import com.example.data.repository.DownloadTemplateEngine
 import com.example.ui.components.BuyMeACoffeeDialog
 import com.example.ui.components.CustomColorPickerDialog
+import com.example.ui.theme.AmbientPalette
 import com.example.ui.theme.CustomColorRole
 import com.example.ui.theme.LocalThemePalette
 import com.example.ui.theme.colorToOpaqueArgbLong
@@ -95,6 +95,8 @@ private enum class SettingsSubScreen {
     PLAYBACK,
     CONTENT_PREFERENCES,
     APPEARANCE,
+    NOW_PLAYING_SKIN,
+    WALLPAPER_SETTINGS,
     PERFORMANCE,
     LOCAL_MUSIC,
     STORAGE,
@@ -165,16 +167,14 @@ fun SettingsScreen(
     onDisconnectListenBrainz: () -> Unit = {},
     onBack: () -> Unit = {},
     onOpenListenTogether: () -> Unit = {},
-    onOpenMusicSources: () -> Unit = {},
-    musicSourcesActiveCount: Int = 0,
+    dynamicAmbientPalette: AmbientPalette? = null,
+    onClearLocalLibrary: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var settingsSubScreen by remember { mutableStateOf(SettingsSubScreen.MAIN) }
     var settingsQuery by remember { mutableStateOf("") }
     var showVinylAppearance by remember { mutableStateOf(false) }
     var showSpeakerAppearance by remember { mutableStateOf(false) }
-    var showNowPlayingSkinSettings by remember { mutableStateOf(false) }
-    var showWallpaperSettings by remember { mutableStateOf(false) }
     var showEqualizerStudio by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showBuyMeACoffee by remember { mutableStateOf(false) }
@@ -378,11 +378,46 @@ fun SettingsScreen(
             SettingsSubScreen.APPEARANCE -> {
                 AppearanceCategoryScreen(
                     prefs = prefs,
+                    dynamicAmbientPalette = dynamicAmbientPalette,
                     onUpdatePrefs = onUpdatePrefs,
-                    onOpenWallpaperSettings = { showWallpaperSettings = true },
-                    onOpenNowPlayingSkinSettings = { showNowPlayingSkinSettings = true },
+                    onOpenWallpaperSettings = { settingsSubScreen = SettingsSubScreen.WALLPAPER_SETTINGS },
+                    onOpenNowPlayingSkinSettings = { settingsSubScreen = SettingsSubScreen.NOW_PLAYING_SKIN },
                     onEditColor = { role, color -> editingColorTarget = role to color },
                     onBack = { settingsSubScreen = SettingsSubScreen.MAIN },
+                    modifier = modifier
+                )
+            }
+            SettingsSubScreen.NOW_PLAYING_SKIN -> {
+                NowPlayingSkinSettingsSubScreen(
+                    prefs = prefs,
+                    onUpdatePrefs = onUpdatePrefs,
+                    onOpenVinylPreview = { showVinylAppearance = true },
+                    onOpenSpeakerPreview = { showSpeakerAppearance = true },
+                    onBack = { settingsSubScreen = SettingsSubScreen.APPEARANCE },
+                    modifier = modifier
+                )
+            }
+            SettingsSubScreen.WALLPAPER_SETTINGS -> {
+                WallpaperSettingsSubScreen(
+                    prefs = prefs,
+                    dynamicAmbientPalette = dynamicAmbientPalette,
+                    onPickWallpaper = onPickWallpaper,
+                    onRemoveWallpaper = onRemoveWallpaper,
+                    onResetDefaultWallpaper = {
+                        onUpdatePrefs { it.copy(dynamicArtworkWallpaperEnabled = false) }
+                        onResetDefaultWallpaper()
+                    },
+                    onToggleDynamicArtworkColor = { enabled ->
+                        onUpdatePrefs {
+                            it.copy(
+                                dynamicArtworkWallpaperEnabled = enabled,
+                                wallpaperEnabled = if (enabled) true else it.wallpaperEnabled
+                            )
+                        }
+                    },
+                    onBlurChange = { blur -> onUpdatePrefs { it.copy(wallpaperBlurDp = blur) } },
+                    onDimChange = { dim -> onUpdatePrefs { it.copy(wallpaperDimAlpha = dim) } },
+                    onBack = { settingsSubScreen = SettingsSubScreen.APPEARANCE },
                     modifier = modifier
                 )
             }
@@ -400,6 +435,7 @@ fun SettingsScreen(
                 LocalMusicCategoryScreen(
                     prefs = prefs,
                     onUpdatePrefs = onUpdatePrefs,
+                    onClearLocalLibrary = onClearLocalLibrary,
                     onBack = { settingsSubScreen = SettingsSubScreen.MAIN },
                     modifier = modifier
                 )
@@ -476,7 +512,7 @@ fun SettingsScreen(
         }
 
         val normalizedQuery = settingsQuery.trim().lowercase()
-        val searchEntries = remember(connectedServices, musicSourcesActiveCount) {
+        val searchEntries = remember(connectedServices) {
             listOf(
                 SettingsSearchEntry(
                     id = "account",
@@ -485,22 +521,6 @@ fun SettingsScreen(
                     icon = Icons.Outlined.PersonOutline,
                     keywords = listOf("account", "integrations", "google", "spotify", "discord", "listenbrainz", "sign in", "canvas", "scrobble"),
                     onOpen = { settingsSubScreen = SettingsSubScreen.ACCOUNT_INTEGRATIONS }
-                ),
-                SettingsSearchEntry(
-                    id = "listen_together",
-                    title = "Listen together",
-                    subtitle = "Share a code and play the same music, in time",
-                    icon = Icons.Outlined.Groups,
-                    keywords = listOf("listen together", "party", "share", "code", "room", "sync"),
-                    onOpen = onOpenListenTogether
-                ),
-                SettingsSearchEntry(
-                    id = "sources",
-                    title = "Sources",
-                    subtitle = "Where audio comes from and the order used",
-                    icon = Icons.Outlined.Extension,
-                    keywords = listOf("sources", "direct source", "internet archive", "jamendo", "subsonic", "jellyfin", "navidrome", "audio quality"),
-                    onOpen = onOpenMusicSources
                 ),
                 SettingsSearchEntry(
                     id = "wifi_quality",
@@ -647,16 +667,12 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 148.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Circular Back Button + Large Settings Header
+            // Large Settings Header (back button intentionally hidden)
             item(key = "settings_header") {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SettingsBackButton(
-                        onClick = onBack,
-                        testTag = "settings_back_btn"
-                    )
                     Text(
                         text = stringResource(R.string.settings_title),
                         style = MaterialTheme.typography.displayLarge.copy(
@@ -762,7 +778,7 @@ fun SettingsScreen(
                     )
                 }
 
-                // 2. Account & integrations + Listen together grouped card
+                // 2. Account & integrations card (Listen together intentionally hidden)
                 item(key = "settings_account_and_social") {
                     SettingsGroupedCard {
                         SettingsNavRow(
@@ -776,14 +792,6 @@ fun SettingsScreen(
                             onClick = { settingsSubScreen = SettingsSubScreen.ACCOUNT_INTEGRATIONS },
                             testTag = "settings_open_integrations_card"
                         )
-                        SettingsHairlineDivider()
-                        SettingsNavRow(
-                            title = stringResource(R.string.settings_listen_together_title),
-                            subtitle = stringResource(R.string.settings_listen_together_subtitle),
-                            icon = Icons.Outlined.Groups,
-                            onClick = onOpenListenTogether,
-                            testTag = "settings_listen_together_row"
-                        )
                     }
                 }
 
@@ -793,18 +801,6 @@ fun SettingsScreen(
                         SettingsSectionLabel(stringResource(R.string.settings_audio_quality_header))
                         Spacer(Modifier.height(6.dp))
                         SettingsGroupedCard {
-                            SettingsNavRow(
-                                title = stringResource(R.string.settings_sources_title),
-                                subtitle = if (musicSourcesActiveCount > 0) {
-                                    stringResource(R.string.settings_sources_subtitle_active, musicSourcesActiveCount)
-                                } else {
-                                    stringResource(R.string.settings_sources_subtitle)
-                                },
-                                icon = Icons.Outlined.Extension,
-                                onClick = onOpenMusicSources,
-                                testTag = "settings_sources_row"
-                            )
-                            SettingsHairlineDivider()
                             SettingsToggleRow(
                                 title = stringResource(R.string.settings_direct_source_title),
                                 icon = Icons.Outlined.Cloud,
@@ -1022,16 +1018,6 @@ fun SettingsScreen(
     }
 
     // Shared dialogs accessible from any sub-screen
-    if (showNowPlayingSkinSettings) {
-        NowPlayingSkinSettingsDialog(
-            prefs = prefs,
-            onUpdatePrefs = onUpdatePrefs,
-            onOpenVinylPreview = { showVinylAppearance = true },
-            onOpenSpeakerPreview = { showSpeakerAppearance = true },
-            onDismiss = { showNowPlayingSkinSettings = false }
-        )
-    }
-
     if (showVinylAppearance) {
         VinylAppearanceDialog(
             currentFinish = prefs.vinylFinish,
@@ -1056,23 +1042,12 @@ fun SettingsScreen(
         )
     }
 
-    if (showWallpaperSettings) {
-        WallpaperSettingsDialog(
-            prefs = prefs,
-            onPickWallpaper = onPickWallpaper,
-            onRemoveWallpaper = onRemoveWallpaper,
-            onResetDefaultWallpaper = onResetDefaultWallpaper,
-            onBlurChange = { blur -> onUpdatePrefs { it.copy(wallpaperBlurDp = blur) } },
-            onDimChange = { dim -> onUpdatePrefs { it.copy(wallpaperDimAlpha = dim) } },
-            onDismiss = { showWallpaperSettings = false }
-        )
-    }
-
     if (showEqualizerStudio) {
         EqualizerStudioDialog(
             prefs = prefs,
             onUpdatePrefs = onUpdatePrefs,
-            onDismiss = { showEqualizerStudio = false }
+            onDismiss = { showEqualizerStudio = false },
+            dynamicAmbientPalette = dynamicAmbientPalette
         )
     }
 

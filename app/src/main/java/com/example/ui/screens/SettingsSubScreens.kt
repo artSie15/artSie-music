@@ -34,9 +34,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HideImage
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +52,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -73,9 +80,12 @@ import com.example.data.model.KeepScreenOnMode
 import com.example.data.model.LibraryFastScrollMode
 import com.example.data.model.LyricsAnimationStyle
 import com.example.data.model.NowPlayingSkin
+import com.example.data.model.SpeakerDesign
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
+import com.example.data.model.VinylFinish
 import com.example.ui.components.WallpaperBackgroundLayer
+import com.example.ui.theme.AmbientPalette
 import com.example.ui.theme.CustomColorRole
 import com.example.ui.theme.LocalThemePalette
 import com.example.ui.theme.argbLongToOpaqueColor
@@ -103,14 +113,9 @@ internal fun SettingsSubScreenScaffold(
         item(key = "subscreen_header") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                SettingsBackButton(
-                    onClick = onBack,
-                    testTag = "${testTag}_back_btn"
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
+                Text(
                         text = title,
                         style = MaterialTheme.typography.displayLarge.copy(
                             fontSize = 30.sp,
@@ -126,7 +131,6 @@ internal fun SettingsSubScreenScaffold(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
             }
         }
         content()
@@ -395,6 +399,7 @@ internal fun ContentPreferencesCategoryScreen(
 @Composable
 internal fun AppearanceCategoryScreen(
     prefs: UserPreferences,
+    dynamicAmbientPalette: AmbientPalette? = null,
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
     onOpenWallpaperSettings: () -> Unit,
     onOpenNowPlayingSkinSettings: () -> Unit,
@@ -482,6 +487,8 @@ internal fun AppearanceCategoryScreen(
                                 customWallpaperPath = prefs.customWallpaperPath,
                                 blurDp = prefs.wallpaperBlurDp,
                                 dimAlpha = prefs.wallpaperDimAlpha,
+                                useDynamicArtworkColor = prefs.dynamicArtworkWallpaperEnabled,
+                                dynamicPalette = dynamicAmbientPalette,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -496,6 +503,7 @@ internal fun AppearanceCategoryScreen(
                         Text(
                             text = when {
                                 !prefs.wallpaperEnabled -> "No Wallpaper (Theme Color)"
+                                prefs.dynamicArtworkWallpaperEnabled -> "Dynamic Artwork Color"
                                 !prefs.customWallpaperPath.isNullOrBlank() -> "Custom Wallpaper"
                                 else -> "Default Wallpaper"
                             },
@@ -636,6 +644,411 @@ internal fun AppearanceCategoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NowPlayingSkinSettingsSubScreen(
+    prefs: UserPreferences,
+    onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    onOpenVinylPreview: () -> Unit,
+    onOpenSpeakerPreview: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val blendEffectsEnabled = !prefs.disableBlendEffects
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_now_playing_skin_title),
+        subtitle = stringResource(R.string.settings_now_playing_skin_subtitle),
+        onBack = onBack,
+        testTag = "settings_sub_now_playing_skin",
+        modifier = modifier
+    ) {
+        item(key = "np_skin_picker_card") {
+            SettingsSectionLabel("NOW PLAYING SKIN")
+            Spacer(Modifier.height(6.dp))
+            SettingsGroupedCard {
+                FlowRow(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    NowPlayingSkin.entries.forEach { skin ->
+                        FilterChip(
+                            selected = prefs.nowPlayingSkin == skin,
+                            onClick = { onUpdatePrefs { it.copy(nowPlayingSkin = skin) } },
+                            label = { Text(skin.label) },
+                            modifier = Modifier.testTag("settings_np_skin_${skin.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "np_background_card") {
+            SettingsSectionLabel(stringResource(R.string.settings_np_bg_section_title))
+            Spacer(Modifier.height(6.dp))
+            SettingsGroupedCard {
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_dynamic_cover_color_bg_title),
+                    subtitle = stringResource(R.string.settings_dynamic_cover_color_bg_subtitle),
+                    checked = prefs.dynamicCoverColorBgEnabled,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(dynamicCoverColorBgEnabled = v) } },
+                    testTag = "settings_dynamic_cover_color_bg_switch"
+                )
+                SettingsHairlineDivider(indented = false)
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_np_bg_blur_title),
+                    subtitle = stringResource(R.string.settings_np_bg_blur_subtitle),
+                    checked = prefs.nowPlayingBgBlurEnabled,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(nowPlayingBgBlurEnabled = v) } },
+                    testTag = "settings_now_playing_bg_blur_switch"
+                )
+                SettingsHairlineDivider(indented = false)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_np_bg_blur_amount),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = if (blendEffectsEnabled && prefs.nowPlayingBgBlurEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            }
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.settings_np_bg_blur_value,
+                                prefs.nowPlayingBgBlurDp.roundToInt()
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (blendEffectsEnabled && prefs.nowPlayingBgBlurEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
+                        )
+                    }
+                    Slider(
+                        value = prefs.nowPlayingBgBlurDp.coerceIn(0f, 36f),
+                        onValueChange = { blur -> onUpdatePrefs { it.copy(nowPlayingBgBlurDp = blur) } },
+                        valueRange = 0f..36f,
+                        enabled = blendEffectsEnabled && prefs.nowPlayingBgBlurEnabled,
+                        modifier = Modifier.testTag("settings_now_playing_bg_blur_slider")
+                    )
+                    if (!blendEffectsEnabled) {
+                        Text(
+                            text = stringResource(R.string.settings_np_bg_blend_disabled_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "np_controls_card") {
+            SettingsSectionLabel(stringResource(R.string.settings_np_controls_section_title))
+            Spacer(Modifier.height(6.dp))
+            SettingsGroupedCard {
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_np_volume_slider_title),
+                    subtitle = stringResource(R.string.settings_np_volume_slider_subtitle),
+                    checked = prefs.showNowPlayingVolumeSlider,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(showNowPlayingVolumeSlider = v) } },
+                    testTag = "settings_now_playing_volume_slider_switch"
+                )
+            }
+        }
+
+        item(key = "np_vinyl_card") {
+            SettingsSectionLabel("VINYL FINISH")
+            Spacer(Modifier.height(6.dp))
+            SettingsGroupedCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VinylFinish.entries.forEach { finish ->
+                            FilterChip(
+                                selected = prefs.vinylFinish == finish,
+                                onClick = { onUpdatePrefs { it.copy(vinylFinish = finish) } },
+                                label = { Text(finish.label) }
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenVinylPreview,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_open_vinyl_appearance_button")
+                    ) {
+                        Icon(Icons.Filled.Album, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Vinyl Appearance Preview")
+                    }
+                }
+                SettingsHairlineDivider(indented = false)
+                SettingsToggleRow(
+                    title = "Vinyl Landscape Full-Disc Mode",
+                    subtitle = "Show complete rotating platter instead of cropped disc in landscape",
+                    checked = prefs.vinylLandscapeFullDisc,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(vinylLandscapeFullDisc = v) } }
+                )
+            }
+        }
+
+        item(key = "np_speaker_card") {
+            SettingsSectionLabel(stringResource(R.string.layout_picker_speaker_design))
+            Spacer(Modifier.height(6.dp))
+            SettingsGroupedCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SpeakerDesign.entries.forEach { design ->
+                            FilterChip(
+                                selected = prefs.speakerDesign == design,
+                                onClick = { onUpdatePrefs { it.copy(speakerDesign = design) } },
+                                label = { Text(design.label) },
+                                modifier = Modifier.testTag("settings_speaker_design_${design.name.lowercase()}")
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSpeakerPreview,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_open_speaker_appearance_button")
+                    ) {
+                        Icon(Icons.Filled.Speaker, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Speaker Design Preview")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WallpaperSettingsSubScreen(
+    prefs: UserPreferences,
+    dynamicAmbientPalette: AmbientPalette? = null,
+    onPickWallpaper: () -> Unit,
+    onRemoveWallpaper: () -> Unit,
+    onResetDefaultWallpaper: () -> Unit,
+    onToggleDynamicArtworkColor: (Boolean) -> Unit,
+    onBlurChange: (Float) -> Unit,
+    onDimChange: (Float) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_wallpaper_title),
+        subtitle = stringResource(R.string.settings_wallpaper_subtitle),
+        onBack = onBack,
+        testTag = "settings_sub_wallpaper",
+        modifier = modifier
+    ) {
+        item(key = "wallpaper_preview_card") {
+            SettingsGroupedCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(176.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                RoundedCornerShape(16.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        WallpaperBackgroundLayer(
+                            enabled = prefs.wallpaperEnabled,
+                            customWallpaperPath = prefs.customWallpaperPath,
+                            blurDp = prefs.wallpaperBlurDp,
+                            dimAlpha = prefs.wallpaperDimAlpha,
+                            useDynamicArtworkColor = prefs.dynamicArtworkWallpaperEnabled,
+                            dynamicPalette = dynamicAmbientPalette,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    !prefs.wallpaperEnabled -> "Wallpaper Removed"
+                                    prefs.dynamicArtworkWallpaperEnabled -> "Dynamic Artwork Color"
+                                    !prefs.customWallpaperPath.isNullOrBlank() -> "Custom Wallpaper"
+                                    else -> "Default Wallpaper"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (prefs.wallpaperEnabled) Color.White else MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = if (prefs.wallpaperEnabled) {
+                                    "Blur ${prefs.wallpaperBlurDp.roundToInt()} dp • Dim ${(prefs.wallpaperDimAlpha * 100f).roundToInt()}%"
+                                } else {
+                                    "Using solid theme background"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (prefs.wallpaperEnabled) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onPickWallpaper,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("wallpaper_choose_button")
+                        ) {
+                            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Choose", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onRemoveWallpaper,
+                            enabled = prefs.wallpaperEnabled,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("wallpaper_remove_button")
+                        ) {
+                            Icon(Icons.Filled.HideImage, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Remove", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    if (!prefs.wallpaperEnabled || !prefs.customWallpaperPath.isNullOrBlank() || prefs.dynamicArtworkWallpaperEnabled) {
+                        OutlinedButton(
+                            onClick = onResetDefaultWallpaper,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("wallpaper_reset_default_button")
+                        ) {
+                            Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Use Default Wallpaper")
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "wallpaper_controls_card") {
+            SettingsGroupedCard {
+                // Dynamic artwork color option directly on top of the Blur slider
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_wallpaper_dynamic_artwork_title),
+                    subtitle = stringResource(R.string.settings_wallpaper_dynamic_artwork_subtitle),
+                    checked = prefs.dynamicArtworkWallpaperEnabled,
+                    onCheckedChange = onToggleDynamicArtworkColor,
+                    testTag = "wallpaper_dynamic_artwork_switch"
+                )
+                SettingsHairlineDivider(indented = false)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Blur",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${prefs.wallpaperBlurDp.roundToInt()} dp",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = prefs.wallpaperBlurDp.coerceIn(0f, 30f),
+                        onValueChange = onBlurChange,
+                        valueRange = 0f..30f,
+                        enabled = prefs.wallpaperEnabled,
+                        modifier = Modifier.testTag("wallpaper_blur_slider")
+                    )
+                }
+                SettingsHairlineDivider(indented = false)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Dim",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${(prefs.wallpaperDimAlpha * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = prefs.wallpaperDimAlpha.coerceIn(0f, 0.85f),
+                        onValueChange = onDimChange,
+                        valueRange = 0f..0.85f,
+                        enabled = prefs.wallpaperEnabled,
+                        modifier = Modifier.testTag("wallpaper_dim_slider")
+                    )
+                }
+            }
+        }
+
+        item(key = "wallpaper_note") {
+            Text(
+                text = "Wallpaper applies across tabs and browse views, while Now Playing keeps its dedicated album art skins.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+        }
+    }
+}
+
 @Composable
 internal fun PerformanceCategoryScreen(
     prefs: UserPreferences,
@@ -768,9 +1181,12 @@ internal fun PerformanceCategoryScreen(
 internal fun LocalMusicCategoryScreen(
     prefs: UserPreferences,
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    onClearLocalLibrary: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showClearConfirm by remember { mutableStateOf(false) }
+
     SettingsSubScreenScaffold(
         title = stringResource(R.string.settings_category_local_music),
         subtitle = stringResource(R.string.settings_local_music_subtitle),
@@ -869,6 +1285,77 @@ internal fun LocalMusicCategoryScreen(
                 }
             }
         }
+
+        item(key = "local_music_clear_library") {
+            SettingsGroupedCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_clear_library_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_clear_library_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showClearConfirm = true },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_clear_local_library_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.settings_clear_library_button))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(stringResource(R.string.settings_clear_library_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_clear_library_confirm_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearLocalLibrary()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("settings_clear_local_library_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.settings_clear_library_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.color_picker_cancel))
+                }
+            }
+        )
     }
 }
 

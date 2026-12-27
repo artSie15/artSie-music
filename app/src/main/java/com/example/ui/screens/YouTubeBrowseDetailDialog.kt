@@ -82,6 +82,8 @@ fun YouTubeBrowseDetailDialog(
     customWallpaperPath: String? = null,
     wallpaperBlurDp: Float = 0f,
     wallpaperDimAlpha: Float = 0.35f,
+    dynamicArtworkWallpaperEnabled: Boolean = false,
+    dynamicAmbientPalette: com.example.ui.theme.AmbientPalette? = null,
     onDismiss: () -> Unit,
     onRetry: (title: String, browseId: String, params: String?) -> Unit,
     onLoadMore: () -> Unit,
@@ -160,6 +162,8 @@ fun YouTubeBrowseDetailDialog(
             customWallpaperPath = customWallpaperPath,
             blurDp = wallpaperBlurDp,
             dimAlpha = wallpaperDimAlpha,
+            useDynamicArtworkColor = dynamicArtworkWallpaperEnabled,
+            dynamicPalette = dynamicAmbientPalette,
             modifier = Modifier.fillMaxSize()
         )
         Scaffold(

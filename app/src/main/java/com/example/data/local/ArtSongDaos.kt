@@ -75,6 +75,9 @@ interface TrackDao {
 
     @Query("DELETE FROM tracks WHERE sourceType = :sourceType AND folderPath = :folderPath")
     suspend fun deleteBySourceAndFolder(sourceType: SourceType, folderPath: String)
+
+    @Query("DELETE FROM tracks WHERE sourceType = :sourceType")
+    suspend fun deleteBySourceType(sourceType: SourceType)
 }
 
 @Dao
@@ -131,6 +134,9 @@ interface FolderDao {
 
     @Query("UPDATE library_folders SET isAvailable = :available WHERE uri = :uri")
     suspend fun setFolderAvailability(uri: String, available: Boolean)
+
+    @Query("DELETE FROM library_folders")
+    suspend fun deleteAllFolders()
 }
 
 @Dao

@@ -296,11 +296,6 @@ fun AccountIntegrationsScreen(
             .testTag("account_integrations_screen"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        IntegrationBackButton(
-            onClick = onBack,
-            testTag = "account_integrations_back_button"
-        )
-
         Text(
             text = "Account & integrations",
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
@@ -547,13 +542,6 @@ fun SpotifyIntegrationScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            IntegrationBackButton(
-                onClick = onBack,
-                testTag = "spotify_integration_back_button"
-            )
-        }
-
-        item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -773,20 +761,11 @@ fun SpotifySetupScreen(
             .testTag("spotify_setup_screen"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            IntegrationBackButton(
-                onClick = onBack,
-                testTag = "spotify_setup_back_button"
-            )
-            Text(
-                text = "Set up Spotify",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        Text(
+            text = "Set up Spotify",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
 
         Text(
             text = "To use Spotify Canvas, provide your Spotify sp_dc cookie.",
@@ -1017,11 +996,6 @@ fun DiscordIntegrationScreen(
             .testTag("discord_integration_screen"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        IntegrationBackButton(
-            onClick = onBack,
-            testTag = "discord_integration_back_button"
-        )
-
         Text(
             text = "Discord",
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),

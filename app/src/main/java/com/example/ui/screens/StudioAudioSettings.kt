@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -88,6 +93,7 @@ import com.example.data.model.EqualizerPreset
 import com.example.data.model.ReplayGainMode
 import com.example.data.model.UserPreferences
 import com.example.ui.components.WallpaperBackgroundLayer
+import com.example.ui.theme.AmbientPalette
 import com.example.ui.theme.themeGradientBorderBrush
 import com.example.ui.theme.themeGradientBorderStroke
 import java.util.Locale
@@ -255,7 +261,7 @@ fun EqualizerAndSpatialSection(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = prefs.eqPreset.label,
+                text = if (inAppEqEnabled) prefs.eqPreset.label else "System",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = teal
             )
@@ -275,64 +281,71 @@ fun EqualizerAndSpatialSection(
             }
         )
 
-        // 11-column vertical graphic equalizer (PRE + 10 ISO bands), no background fill
-        VerticalEqualizerGraphicPanel(
-            preampDb = prefs.eqPreampDb,
-            bandGainsDb = bands,
-            enabled = inAppEqEnabled,
-            onPreampChange = { nextPre ->
-                onUpdatePrefs { it.copy(eqPreampDb = snapEqHalfDb(nextPre)) }
-            },
-            onBandChange = { idx, next ->
-                val updated = bands.toMutableList().apply { set(idx, snapEqHalfDb(next)) }
-                onUpdatePrefs {
-                    it.copy(
-                        eqPreset = EqualizerPreset.CUSTOM,
-                        eqBandGainsDb = updated
+        // Show equalizer controls only when system sound effects is off
+        AnimatedVisibility(
+            visible = inAppEqEnabled,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // 11-column vertical graphic equalizer (PRE + 10 ISO bands), no background fill
+                VerticalEqualizerGraphicPanel(
+                    preampDb = prefs.eqPreampDb,
+                    bandGainsDb = bands,
+                    enabled = inAppEqEnabled,
+                    onPreampChange = { nextPre ->
+                        onUpdatePrefs { it.copy(eqPreampDb = snapEqHalfDb(nextPre)) }
+                    },
+                    onBandChange = { idx, next ->
+                        val updated = bands.toMutableList().apply { set(idx, snapEqHalfDb(next)) }
+                        onUpdatePrefs {
+                            it.copy(
+                                eqPreset = EqualizerPreset.CUSTOM,
+                                eqBandGainsDb = updated
+                            )
+                        }
+                    }
+                )
+
+                // 3 circular rotary tone dials (Bass, Mid, Treble) matching the reference layout
+                ThreeSpecialAudioKnobsRow(
+                    prefs = prefs,
+                    enabled = inAppEqEnabled,
+                    onUpdatePrefs = onUpdatePrefs
+                )
+
+                // Spatial audio toggle retained cleanly with no background fill
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onUpdatePrefs { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) }
+                        }
+                        .padding(vertical = 2.dp)
+                        .testTag("spatial_audio_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.spatial_audio_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                        )
+                        Text(
+                            text = stringResource(R.string.spatial_audio_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = prefs.spatialAudioEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdatePrefs { it.copy(spatialAudioEnabled = enabled) }
+                        },
+                        modifier = Modifier.testTag("spatial_audio_switch")
                     )
                 }
             }
-        )
-
-        // 3 circular rotary tone dials (Bass, Mid, Treble) matching the reference layout
-        ThreeSpecialAudioKnobsRow(
-            prefs = prefs,
-            enabled = inAppEqEnabled,
-            onUpdatePrefs = onUpdatePrefs
-        )
-
-        // Spatial audio toggle retained cleanly with no background fill
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (inAppEqEnabled) 1f else 0.42f)
-                .clickable(enabled = inAppEqEnabled) {
-                    onUpdatePrefs { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) }
-                }
-                .padding(vertical = 2.dp)
-                .testTag("spatial_audio_row"),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.spatial_audio_title),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
-                )
-                Text(
-                    text = stringResource(R.string.spatial_audio_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = prefs.spatialAudioEnabled,
-                enabled = inAppEqEnabled,
-                onCheckedChange = { enabled ->
-                    onUpdatePrefs { it.copy(spatialAudioEnabled = enabled) }
-                },
-                modifier = Modifier.testTag("spatial_audio_switch")
-            )
         }
     }
 }
@@ -650,7 +663,8 @@ private fun CompactSettingsToggleRow(
 fun EqualizerStudioDialog(
     prefs: UserPreferences,
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    dynamicAmbientPalette: AmbientPalette? = null
 ) {
     val teal = MaterialTheme.colorScheme.secondary
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -683,6 +697,8 @@ fun EqualizerStudioDialog(
                 customWallpaperPath = prefs.customWallpaperPath,
                 blurDp = prefs.wallpaperBlurDp,
                 dimAlpha = prefs.wallpaperDimAlpha,
+                useDynamicArtworkColor = prefs.dynamicArtworkWallpaperEnabled,
+                dynamicPalette = dynamicAmbientPalette,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -707,29 +723,31 @@ fun EqualizerStudioDialog(
                             color = onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
-                            onClick = {
-                                onUpdatePrefs {
-                                    it.copy(
-                                        eqPreampDb = 0f,
-                                        eqPreset = EqualizerPreset.FLAT,
-                                        eqBandGainsDb = EqualizerPreset.FLAT.gainsDb.toList(),
-                                        toneBassDb = 0f,
-                                        toneMidDb = 0f,
-                                        toneTrebleDb = 0f,
-                                        stereoBalance = 0f
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("eq_reset_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.eq_reset),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = onSurface.copy(alpha = 0.85f)
-                            )
+                        if (inAppEqEnabled) {
+                            TextButton(
+                                onClick = {
+                                    onUpdatePrefs {
+                                        it.copy(
+                                            eqPreampDb = 0f,
+                                            eqPreset = EqualizerPreset.FLAT,
+                                            eqBandGainsDb = EqualizerPreset.FLAT.gainsDb.toList(),
+                                            toneBassDb = 0f,
+                                            toneMidDb = 0f,
+                                            toneTrebleDb = 0f,
+                                            stereoBalance = 0f
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("eq_reset_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.eq_reset),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = onSurface.copy(alpha = 0.85f)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onDismiss,
@@ -765,175 +783,175 @@ fun EqualizerStudioDialog(
                             }
                         )
 
-                        // Preset chips row (transparent pills with crisp outline)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .alpha(if (inAppEqEnabled) 1f else 0.42f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        // Show equalizer controls only when system sound effects is off
+                        AnimatedVisibility(
+                            visible = inAppEqEnabled,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
                         ) {
-                            EqualizerPreset.selectablePresets.forEach { preset ->
-                                val selected = prefs.eqPreset == preset
-                                Surface(
-                                    color = if (selected) teal else Color.Transparent,
-                                    contentColor = if (selected) MaterialTheme.colorScheme.onSecondary else onSurface,
-                                    shape = CircleShape,
-                                    border = if (selected) null else themeGradientBorderStroke(alpha = 0.50f),
-                                    onClick = {
-                                        if (inAppEqEnabled) {
-                                            onUpdatePrefs {
-                                                it.copy(
-                                                    eqPreset = preset,
-                                                    eqBandGainsDb = preset.gainsDb.toList()
+                            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                // Preset chips row (transparent pills with crisp outline)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    EqualizerPreset.selectablePresets.forEach { preset ->
+                                        val selected = prefs.eqPreset == preset
+                                        Surface(
+                                            color = if (selected) teal else Color.Transparent,
+                                            contentColor = if (selected) MaterialTheme.colorScheme.onSecondary else onSurface,
+                                            shape = CircleShape,
+                                            border = if (selected) null else themeGradientBorderStroke(alpha = 0.50f),
+                                            onClick = {
+                                                onUpdatePrefs {
+                                                    it.copy(
+                                                        eqPreset = preset,
+                                                        eqBandGainsDb = preset.gainsDb.toList()
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("eq_preset_${preset.name.lowercase()}")
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("eq_preset_${preset.name.lowercase()}")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = preset.label,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                            ),
-                                            maxLines = 1
-                                        )
                                     }
                                 }
-                            }
-                        }
 
-                        // 11-column vertical graphic equalizer panel (PRE + 10 ISO bands)
-                        VerticalEqualizerGraphicPanel(
-                            preampDb = prefs.eqPreampDb,
-                            bandGainsDb = bands,
-                            enabled = inAppEqEnabled,
-                            onPreampChange = { nextPre ->
-                                onUpdatePrefs { it.copy(eqPreampDb = snapEqHalfDb(nextPre)) }
-                            },
-                            onBandChange = { idx, next ->
-                                val updated = bands.toMutableList().apply { set(idx, snapEqHalfDb(next)) }
-                                onUpdatePrefs {
-                                    it.copy(
-                                        eqPreset = EqualizerPreset.CUSTOM,
-                                        eqBandGainsDb = updated
-                                    )
-                                }
-                            }
-                        )
-
-                        // 3 circular rotary tone dials (Bass, Mid, Treble)
-                        ThreeSpecialAudioKnobsRow(
-                            prefs = prefs,
-                            enabled = inAppEqEnabled,
-                            onUpdatePrefs = onUpdatePrefs
-                        )
-
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = onSurface.copy(alpha = 0.14f)
-                        )
-
-                        // Spatial Audio toggle
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .alpha(if (inAppEqEnabled) 1f else 0.42f)
-                                .clickable(enabled = inAppEqEnabled) {
-                                    onUpdatePrefs { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) }
-                                }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.spatial_audio_title),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                                // 11-column vertical graphic equalizer panel (PRE + 10 ISO bands)
+                                VerticalEqualizerGraphicPanel(
+                                    preampDb = prefs.eqPreampDb,
+                                    bandGainsDb = bands,
+                                    enabled = true,
+                                    onPreampChange = { nextPre ->
+                                        onUpdatePrefs { it.copy(eqPreampDb = snapEqHalfDb(nextPre)) }
+                                    },
+                                    onBandChange = { idx, next ->
+                                        val updated = bands.toMutableList().apply { set(idx, snapEqHalfDb(next)) }
+                                        onUpdatePrefs {
+                                            it.copy(
+                                                eqPreset = EqualizerPreset.CUSTOM,
+                                                eqBandGainsDb = updated
+                                            )
+                                        }
+                                    }
                                 )
-                                Text(
-                                    text = stringResource(R.string.spatial_audio_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Switch(
-                                checked = prefs.spatialAudioEnabled,
-                                enabled = inAppEqEnabled,
-                                onCheckedChange = { enabled ->
-                                    onUpdatePrefs { it.copy(spatialAudioEnabled = enabled) }
-                                }
-                            )
-                        }
 
-                        // Stereo L/R Balance Header + Center button
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .alpha(if (inAppEqEnabled) 1f else 0.42f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.eq_balance_header),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        letterSpacing = 1.0.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                // 3 circular rotary tone dials (Bass, Mid, Treble)
+                                ThreeSpecialAudioKnobsRow(
+                                    prefs = prefs,
+                                    enabled = true,
+                                    onUpdatePrefs = onUpdatePrefs
                                 )
-                                OutlinedButton(
-                                    onClick = { onUpdatePrefs { it.copy(stereoBalance = 0f) } },
-                                    enabled = inAppEqEnabled,
-                                    shape = CircleShape,
-                                    border = themeGradientBorderStroke(alpha = 0.55f),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = onSurface.copy(alpha = 0.14f)
+                                )
+
+                                // Spatial Audio toggle
+                                Row(
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("eq_balance_center_button")
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onUpdatePrefs { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) }
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.spatial_audio_title),
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.spatial_audio_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Switch(
+                                        checked = prefs.spatialAudioEnabled,
+                                        onCheckedChange = { enabled ->
+                                            onUpdatePrefs { it.copy(spatialAudioEnabled = enabled) }
+                                        }
+                                    )
+                                }
+
+                                // Stereo L/R Balance Header + Center button
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.eq_balance_header),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                letterSpacing = 1.0.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(
+                                            onClick = { onUpdatePrefs { it.copy(stereoBalance = 0f) } },
+                                            shape = CircleShape,
+                                            border = themeGradientBorderStroke(alpha = 0.55f),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("eq_balance_center_button")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.eq_balance_center),
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                    }
+
+                                    val bal = prefs.stereoBalance.coerceIn(-1f, 1f)
+                                    val balanceText = when {
+                                        abs(bal) < 0.02f -> stringResource(R.string.eq_balance_centered)
+                                        bal < 0f -> stringResource(R.string.eq_balance_left, (abs(bal) * 100f).roundToInt())
+                                        else -> stringResource(R.string.eq_balance_right, (bal * 100f).roundToInt())
+                                    }
                                     Text(
-                                        text = stringResource(R.string.eq_balance_center),
-                                        style = MaterialTheme.typography.labelLarge
+                                        text = balanceText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = onSurface
+                                    )
+                                    StudioBarSlider(
+                                        value = bal,
+                                        onValueChange = { next ->
+                                            val snapped = if (abs(next) < 0.04f) 0f else (next * 20f).roundToInt() / 20f
+                                            onUpdatePrefs { it.copy(stereoBalance = snapped.coerceIn(-1f, 1f)) }
+                                        },
+                                        valueRange = -1f..1f,
+                                        trackHeight = 14.dp,
+                                        thumbHeight = 24.dp,
+                                        contentDescriptionLabel = "Stereo Balance $balanceText",
+                                        modifier = Modifier.testTag("eq_stereo_balance_slider")
                                     )
                                 }
                             }
-
-                            val bal = prefs.stereoBalance.coerceIn(-1f, 1f)
-                            val balanceText = when {
-                                abs(bal) < 0.02f -> stringResource(R.string.eq_balance_centered)
-                                bal < 0f -> stringResource(R.string.eq_balance_left, (abs(bal) * 100f).roundToInt())
-                                else -> stringResource(R.string.eq_balance_right, (bal * 100f).roundToInt())
-                            }
-                            Text(
-                                text = balanceText,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = onSurface
-                            )
-                            StudioBarSlider(
-                                value = bal,
-                                enabled = inAppEqEnabled,
-                                onValueChange = { next ->
-                                    val snapped = if (abs(next) < 0.04f) 0f else (next * 20f).roundToInt() / 20f
-                                    onUpdatePrefs { it.copy(stereoBalance = snapped.coerceIn(-1f, 1f)) }
-                                },
-                                valueRange = -1f..1f,
-                                trackHeight = 14.dp,
-                                thumbHeight = 24.dp,
-                                contentDescriptionLabel = "Stereo Balance $balanceText",
-                                modifier = Modifier.testTag("eq_stereo_balance_slider")
-                            )
                         }
                     }
 

@@ -350,10 +350,7 @@ class PlaybackManager(
                 }
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
                 val artTrackOnly = isTrackArtTrackOnly(current)
-                val keepVideoForNext = current != null &&
-                    current.canPlayVideoMode &&
-                    !artTrackOnly &&
-                    (current.hasDirectVideoContainer || _uiState.value.isVideoModeActive || !prefs.preferMusicOnly)
+                val keepVideoForNext = false
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
                     current.hasDirectVideoContainer -> current.uri
@@ -834,10 +831,7 @@ class PlaybackManager(
         initialCurrent?.let { extractVideoId(it) }?.let { onCancelPrewarmForVideo?.invoke(it) }
         val needsRemoteStart = isRemoteTrack(initialCurrent)
         val artTrackOnly = isTrackArtTrackOnly(initialCurrent)
-        val startInVideoMode = initialCurrent != null &&
-            initialCurrent.canPlayVideoMode &&
-            !artTrackOnly &&
-            (initialCurrent.hasDirectVideoContainer || !prefs.preferMusicOnly)
+        val startInVideoMode = false
         val initialVideoUri = when {
             !startInVideoMode || initialCurrent == null -> null
             initialCurrent.hasDirectVideoContainer -> initialCurrent.uri
@@ -1178,7 +1172,6 @@ class PlaybackManager(
             }
             useVideo && track.canPlayVideoMode && track.hasDirectVideoContainer -> track.uri
             useVideo && track.canPlayVideoMode && playableVideoUrl != null -> playableVideoUrl
-            !prefs.preferMusicOnly && track.canPlayVideoMode && playableVideoUrl != null -> playableVideoUrl
             prefs.seamlessQualityUpgrade && !track.upgradeFlacUri.isNullOrBlank() -> track.upgradeFlacUri
             else -> track.uri
         }

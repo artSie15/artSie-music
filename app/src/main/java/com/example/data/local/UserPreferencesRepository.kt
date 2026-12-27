@@ -24,6 +24,7 @@ class UserPreferencesRepository(private val context: Context) {
     private val prefsKey = stringPreferencesKey("user_preferences_json")
     private val volumeCap100MigratedKey = booleanPreferencesKey("volume_cap_100_migrated_v1")
     private val deepSpaceDefaultMigratedKey = booleanPreferencesKey("deep_space_default_migrated_v1")
+    private val systemEqDefaultMigratedKey = booleanPreferencesKey("system_eq_default_migrated_v1")
 
     private fun applyMigrations(prefs: Preferences, decoded: UserPreferences): UserPreferences {
         var result = decoded
@@ -32,6 +33,9 @@ class UserPreferencesRepository(private val context: Context) {
         }
         if (prefs[deepSpaceDefaultMigratedKey] != true && result.themeMode == com.example.data.model.ThemeMode.LIGHT) {
             result = result.copy(themeMode = com.example.data.model.ThemeMode.DEEP_SPACE)
+        }
+        if (prefs[systemEqDefaultMigratedKey] != true && !result.useSystemEqualizer) {
+            result = result.copy(useSystemEqualizer = true)
         }
         return result
     }
@@ -56,6 +60,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[prefsKey] = json.encodeToString(updated)
             prefs[volumeCap100MigratedKey] = true
             prefs[deepSpaceDefaultMigratedKey] = true
+            prefs[systemEqDefaultMigratedKey] = true
         }
     }
 
@@ -64,6 +69,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[prefsKey] = json.encodeToString(newPreferences)
             prefs[volumeCap100MigratedKey] = true
             prefs[deepSpaceDefaultMigratedKey] = true
+            prefs[systemEqDefaultMigratedKey] = true
         }
     }
 }

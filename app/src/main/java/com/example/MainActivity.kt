@@ -142,7 +142,6 @@ import com.example.ui.screens.GoogleSignInWebViewDialog
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SpotifySignInWebViewDialog
 import com.example.ui.screens.LibraryScreen
-import com.example.ui.screens.MusicSourcesDialog
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PartyScreen
 import com.example.ui.screens.SearchScreen
@@ -152,6 +151,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.theme.ArtSongTheme
 import com.example.ui.theme.argbLongToOpaqueColor
+import com.example.ui.theme.rememberAmbientPalette
 import com.example.ui.theme.resolveEffectiveThemePalette
 import com.example.ui.viewmodel.ArtSongViewModel
 import com.example.ui.viewmodel.LibraryTab
@@ -308,13 +308,8 @@ fun ArtSongRootApp(
     val integrationBusy by vm.integrationBusy.collectAsStateWithLifecycle()
     val spotifyPlaylists by vm.spotifyPlaylists.collectAsStateWithLifecycle()
     val homeFeedState by vm.homeFeedState.collectAsStateWithLifecycle()
-    val openMusicFeedState by vm.openMusicFeedState.collectAsStateWithLifecycle()
-    val musicSourcesState by vm.musicSourcesState.collectAsStateWithLifecycle()
-    val sourceActionBusy by vm.sourceActionBusy.collectAsStateWithLifecycle()
-    val lastSourceTestResult by vm.lastSourceTestResult.collectAsStateWithLifecycle()
     val browseDetailState by vm.browseDetailState.collectAsStateWithLifecycle()
     val homeSearchQuery by vm.homeSearchQuery.collectAsStateWithLifecycle()
-    val homeMusicSource by vm.homeMusicSource.collectAsStateWithLifecycle()
     val homeSearchResults by vm.homeSearchResults.collectAsStateWithLifecycle()
     val homeSearchSourceNote by vm.homeSearchSourceNote.collectAsStateWithLifecycle()
     val homeSearchError by vm.homeSearchError.collectAsStateWithLifecycle()
@@ -344,7 +339,6 @@ fun ArtSongRootApp(
     var showGoogleSignIn by remember { mutableStateOf(false) }
     var showSpotifySignIn by remember { mutableStateOf(false) }
     var showDiscordSignIn by remember { mutableStateOf(false) }
-    var showMusicSources by remember { mutableStateOf(false) }
     var activePlaylistDetail by remember { mutableStateOf<Playlist?>(null) }
     var requestedLibraryTab by remember { mutableStateOf<LibraryTab?>(null) }
     var requestedLibraryTabToken by remember { mutableIntStateOf(0) }
@@ -361,7 +355,6 @@ fun ArtSongRootApp(
             }
             activePlaylistDetail = null
             showPipelineInspector = false
-            showMusicSources = false
             vm.dismissDownloadOptions()
             currentTab = TopTab.LIBRARY
             requestedLibraryTab = LibraryTab.DOWNLOADS
@@ -789,11 +782,14 @@ fun ArtSongRootApp(
                                 }
                             }
                     ) {
+                    val currentAmbientPalette = rememberAmbientPalette(playbackState.currentTrack)
                     WallpaperBackgroundLayer(
                         enabled = prefs.wallpaperEnabled,
                         customWallpaperPath = prefs.customWallpaperPath,
                         blurDp = prefs.wallpaperBlurDp,
                         dimAlpha = prefs.wallpaperDimAlpha,
+                        useDynamicArtworkColor = prefs.dynamicArtworkWallpaperEnabled,
+                        dynamicPalette = currentAmbientPalette,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -1035,14 +1031,12 @@ fun ArtSongRootApp(
                                                 onPrewarmVisibleTracks = vm::prewarmVisibleTracks,
                                                 onPrewarmVisibleShelfItems = vm::prewarmVisibleShelfItems,
                                                 searchQuery = homeSearchQuery,
-                                                selectedSource = homeMusicSource,
                                                 searchResults = homeSearchResults,
                                                 searchSourceNote = homeSearchSourceNote,
                                                 searchError = homeSearchError,
                                                 isSearching = isSearchingHome,
                                                 likedTrackIds = likedTrackIds,
                                                 onSearchQueryChange = vm::setHomeSearchQuery,
-                                                onSelectSource = vm::setHomeMusicSource,
                                                 onSubmitSearch = { q -> vm.submitHomeSearch(q) },
                                                 onClearSearch = vm::clearHomeSearch,
                                                 onPlaySearchTrack = { t, list -> vm.playTrack(t, list) },
@@ -1051,15 +1045,7 @@ fun ArtSongRootApp(
                                                 onAddTrackToQueue = vm::enqueueLater,
                                                 onDownloadTrack = { t -> vm.downloadTrack(t) },
                                                 onHideTrack = vm::hideTrack,
-                                                openMusicFeedState = openMusicFeedState,
-                                                musicSourcesState = musicSourcesState,
-                                                downloadStatusByTrackId = downloadStatusByTrackId,
-                                                onRefreshOpenMusic = { vm.loadOpenMusicFeed(forceRefresh = true) },
-                                                onRefreshOpenMusicMix = vm::refreshOpenMusicMix,
-                                                onOpenMusicSources = {
-                                                    vm.clearLastSourceTestResult()
-                                                    showMusicSources = true
-                                                }
+                                                downloadStatusByTrackId = downloadStatusByTrackId
                                             )
 
                                             TopTab.LIBRARY -> LibraryScreen(
@@ -1253,11 +1239,8 @@ fun ArtSongRootApp(
                                                     }
                                                 },
                                                 onOpenListenTogether = { currentTab = TopTab.PARTY },
-                                                onOpenMusicSources = {
-                                                    vm.clearLastSourceTestResult()
-                                                    showMusicSources = true
-                                                },
-                                                musicSourcesActiveCount = musicSourcesState.activeCount
+                                                dynamicAmbientPalette = currentAmbientPalette,
+                                                onClearLocalLibrary = vm::clearLocalLibrary
                                             )
                                         }
 
@@ -1269,6 +1252,8 @@ fun ArtSongRootApp(
                                             customWallpaperPath = prefs.customWallpaperPath,
                                             wallpaperBlurDp = prefs.wallpaperBlurDp,
                                             wallpaperDimAlpha = prefs.wallpaperDimAlpha,
+                                            dynamicArtworkWallpaperEnabled = prefs.dynamicArtworkWallpaperEnabled,
+                                            dynamicAmbientPalette = currentAmbientPalette,
                                             onDismiss = vm::closeBrowseDetail,
                                             onRetry = { title, browseId, params ->
                                                 vm.openShelfOrBrowse(title, browseId, params)
@@ -1301,6 +1286,8 @@ fun ArtSongRootApp(
                                                 customWallpaperPath = prefs.customWallpaperPath,
                                                 wallpaperBlurDp = prefs.wallpaperBlurDp,
                                                 wallpaperDimAlpha = prefs.wallpaperDimAlpha,
+                                                dynamicArtworkWallpaperEnabled = prefs.dynamicArtworkWallpaperEnabled,
+                                                dynamicAmbientPalette = currentAmbientPalette,
                                                 onBack = { activePlaylistDetail = null },
                                                 onPlayTrack = { t -> vm.playTrack(t, plTracks) },
                                                 onPlayAll = { plTracks.firstOrNull()?.let { vm.playTrack(it, plTracks) } },
@@ -1586,30 +1573,6 @@ fun ArtSongRootApp(
             onDismiss = { showDiscordSignIn = false }
         )
     }
-
-    if (showMusicSources) {
-        MusicSourcesDialog(
-            state = musicSourcesState,
-            isBusy = sourceActionBusy,
-            lastTestResult = lastSourceTestResult,
-            onDismiss = {
-                showMusicSources = false
-                vm.clearLastSourceTestResult()
-            },
-            onToggleInternetArchive = vm::setInternetArchiveEnabled,
-            onTestInternetArchive = vm::testInternetArchive,
-            onToggleJamendo = vm::setJamendoEnabled,
-            onTestJamendo = vm::testJamendo,
-            onToggleSubsonic = vm::setSubsonicEnabled,
-            onSaveSubsonic = vm::testAndSaveSubsonic,
-            onTestSubsonic = vm::testSubsonic,
-            onDisconnectSubsonic = vm::disconnectSubsonic,
-            onToggleJellyfin = vm::setJellyfinEnabled,
-            onSignInJellyfin = vm::signInAndSaveJellyfin,
-            onTestJellyfin = vm::testJellyfin,
-            onDisconnectJellyfin = vm::disconnectJellyfin
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1622,6 +1585,8 @@ private fun InlinePlaylistDetailView(
     customWallpaperPath: String?,
     wallpaperBlurDp: Float,
     wallpaperDimAlpha: Float,
+    dynamicArtworkWallpaperEnabled: Boolean = false,
+    dynamicAmbientPalette: com.example.ui.theme.AmbientPalette? = null,
     onBack: () -> Unit,
     onPlayTrack: (Track) -> Unit,
     onPlayAll: () -> Unit,
@@ -1641,6 +1606,8 @@ private fun InlinePlaylistDetailView(
             customWallpaperPath = customWallpaperPath,
             blurDp = wallpaperBlurDp,
             dimAlpha = wallpaperDimAlpha,
+            useDynamicArtworkColor = dynamicArtworkWallpaperEnabled,
+            dynamicPalette = dynamicAmbientPalette,
             modifier = Modifier.fillMaxSize()
         )
         Scaffold(

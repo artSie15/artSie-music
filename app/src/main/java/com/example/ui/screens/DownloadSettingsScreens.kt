@@ -332,11 +332,6 @@ fun DownloadsSettingsHubScreen(
             .testTag("downloads_settings_hub_screen"),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        DownloadsSubScreenBackButton(
-            onClick = onBack,
-            testTag = "downloads_settings_back_btn"
-        )
-
         Text(
             text = stringResource(R.string.settings_downloads_title),
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
@@ -459,11 +454,6 @@ fun DownloadQualitySettingsScreen(
             .testTag("downloads_quality_screen"),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        DownloadsSubScreenBackButton(
-            onClick = onBack,
-            testTag = "downloads_quality_back_btn"
-        )
-
         Text(
             text = stringResource(R.string.downloads_quality_title),
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
@@ -517,11 +507,6 @@ fun DownloadSaveToSettingsScreen(
             .testTag("downloads_save_to_screen"),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        DownloadsSubScreenBackButton(
-            onClick = onBack,
-            testTag = "downloads_save_to_back_btn"
-        )
-
         Text(
             text = stringResource(R.string.downloads_save_to_title),
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
@@ -651,11 +636,6 @@ fun DownloadTemplateEditorScreen(
                 .padding(bottom = 128.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            DownloadsSubScreenBackButton(
-                onClick = onBack,
-                testTag = "downloads_template_back_btn"
-            )
-
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),

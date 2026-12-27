@@ -37,7 +37,14 @@ class MusicSourceConfigStore(context: Context) {
     val state: StateFlow<MusicSourcesState> = _state.asStateFlow()
 
     init {
-        cachedJellyfin = readJellyfinLocked()
+        prefs.edit()
+            .putBoolean(KEY_IA_ENABLED, false)
+            .putBoolean(KEY_JAM_ENABLED, false)
+            .putBoolean(KEY_SUB_ENABLED, false)
+            .putBoolean(KEY_JF_ENABLED, false)
+            .apply()
+        cachedJellyfin = null
+        _state.value = buildState()
     }
 
     fun getJamendoClientId(): String? {
@@ -49,13 +56,13 @@ class MusicSourceConfigStore(context: Context) {
 
     @Synchronized
     fun setInternetArchiveEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_IA_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_IA_ENABLED, false).apply()
         _state.value = buildState()
     }
 
     @Synchronized
     fun setJamendoEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_JAM_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_JAM_ENABLED, false).apply()
         _state.value = buildState()
     }
 
@@ -220,29 +227,20 @@ class MusicSourceConfigStore(context: Context) {
     }
 
     private fun buildState(): MusicSourcesState {
-        val jamConfigured = isJamendoConfigured()
-        val jamEnabled = if (jamConfigured) prefs.getBoolean(KEY_JAM_ENABLED, true) else false
-        val subUrl = prefs.getString(KEY_SUB_URL, "").orEmpty()
-        val subUser = prefs.getString(KEY_SUB_USER, "").orEmpty()
-        val subConfigured = subUrl.isNotBlank() && subUser.isNotBlank() && !prefs.getString(KEY_SUB_ENC_PASS, null).isNullOrBlank()
-        val jfUrl = prefs.getString(KEY_JF_URL, "").orEmpty()
-        val jfUser = prefs.getString(KEY_JF_USER, "").orEmpty()
-        val jfConfigured = jfUrl.isNotBlank() && !prefs.getString(KEY_JF_USER_ID, null).isNullOrBlank() &&
-            !prefs.getString(KEY_JF_ENC_TOKEN, null).isNullOrBlank()
         return MusicSourcesState(
-            internetArchiveEnabled = prefs.getBoolean(KEY_IA_ENABLED, true),
-            jamendoConfigured = jamConfigured,
-            jamendoEnabled = jamEnabled,
-            subsonicConfigured = subConfigured,
-            subsonicEnabled = subConfigured && prefs.getBoolean(KEY_SUB_ENABLED, true),
-            subsonicServerUrl = subUrl,
-            subsonicUsername = subUser,
-            subsonicServerLabel = prefs.getString(KEY_SUB_LABEL, "").orEmpty(),
-            jellyfinConfigured = jfConfigured,
-            jellyfinEnabled = jfConfigured && prefs.getBoolean(KEY_JF_ENABLED, true),
-            jellyfinServerUrl = jfUrl,
-            jellyfinUsername = jfUser,
-            jellyfinServerLabel = prefs.getString(KEY_JF_LABEL, "").orEmpty()
+            internetArchiveEnabled = false,
+            jamendoConfigured = false,
+            jamendoEnabled = false,
+            subsonicConfigured = false,
+            subsonicEnabled = false,
+            subsonicServerUrl = "",
+            subsonicUsername = "",
+            subsonicServerLabel = "",
+            jellyfinConfigured = false,
+            jellyfinEnabled = false,
+            jellyfinServerUrl = "",
+            jellyfinUsername = "",
+            jellyfinServerLabel = ""
         )
     }
 

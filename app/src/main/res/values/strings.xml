@@ -375,4 +375,16 @@
     <string name="hidden_delete_track_message">\"%1$s\" will be removed from Hidden and deleted from your library list. It will be allowed to appear again if you rescan or import it. The file on your device will not be deleted.</string>
     <string name="hidden_delete_confirm">Remove from Hidden</string>
     <string name="hidden_restore_confirm">Restore</string>
+    <string name="settings_clear_library_title">Clear Local Library</string>
+    <string name="settings_clear_library_subtitle">Remove all indexed local tracks and folders from the app. Files on your device stay untouched.</string>
+    <string name="settings_clear_library_button">Clear Library</string>
+    <string name="settings_clear_library_confirm_title">Clear local library?</string>
+    <string name="settings_clear_library_confirm_message">This removes all local songs and scanned folders from artSie. Your audio files on device storage will not be deleted, and you can rescan anytime.</string>
+    <string name="settings_clear_library_confirm_action">Clear Library</string>
+    <string name="settings_wallpaper_dynamic_artwork_title">Dynamic Artwork Color</string>
+    <string name="settings_wallpaper_dynamic_artwork_subtitle">Use colors extracted from the currently playing track as the background wallpaper</string>
+    <string name="settings_wallpaper_title">Background Wallpaper</string>
+    <string name="settings_wallpaper_subtitle">Choose an image, dynamic artwork colors, blur &amp; dim</string>
+    <string name="settings_now_playing_skin_title">Now Playing Skin &amp; Vinyl</string>
+    <string name="settings_now_playing_skin_subtitle">Customize skin, dynamic cover background, blur, vinyl finish &amp; speaker design</string>
 </resources>

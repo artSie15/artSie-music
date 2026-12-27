@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,11 +45,9 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -73,11 +69,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -112,14 +103,11 @@ import com.example.data.local.GoogleAuthState
 import com.example.data.model.AudioPipelineState
 import com.example.data.model.DownloadStatus
 import com.example.data.model.HomeFeedUiState
-import com.example.data.model.HomeMusicSource
 import com.example.data.model.HomeShelf
 import com.example.data.model.HomeShelfItem
-import com.example.data.model.MusicSourcesState
 import com.example.data.model.ShelfItemType
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
-import com.example.data.remote.OpenMusicFeedHelper
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.OnlineSourceBadge
 import com.example.ui.components.QualityBadgePill
@@ -161,14 +149,12 @@ fun HomeScreen(
     onPrewarmVisibleTracks: (List<Track>) -> Unit = {},
     onPrewarmVisibleShelfItems: (List<HomeShelfItem>) -> Unit = {},
     searchQuery: String = "",
-    selectedSource: HomeMusicSource = HomeMusicSource.BOTH,
     searchResults: List<Track> = emptyList(),
     searchSourceNote: String = "",
     searchError: String? = null,
     isSearching: Boolean = false,
     likedTrackIds: Set<String> = emptySet(),
     onSearchQueryChange: (String) -> Unit = {},
-    onSelectSource: (HomeMusicSource) -> Unit = {},
     onSubmitSearch: (String?) -> Unit = {},
     onClearSearch: () -> Unit = {},
     onPlaySearchTrack: (Track, List<Track>) -> Unit = onPlayRecentTrack,
@@ -177,12 +163,7 @@ fun HomeScreen(
     onAddTrackToQueue: (Track) -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {},
     onHideTrack: (Track) -> Unit = {},
-    openMusicFeedState: HomeFeedUiState = HomeFeedUiState.Loading,
-    musicSourcesState: MusicSourcesState = MusicSourcesState(),
     downloadStatusByTrackId: Map<String, DownloadStatus> = emptyMap(),
-    onRefreshOpenMusic: () -> Unit = {},
-    onRefreshOpenMusicMix: () -> Unit = {},
-    onOpenMusicSources: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -192,12 +173,7 @@ fun HomeScreen(
     val isRefreshing = if (isSearchActive) {
         false
     } else {
-        when (selectedSource) {
-            HomeMusicSource.OPEN_MUSIC -> (openMusicFeedState as? HomeFeedUiState.Loaded)?.isRefreshing == true
-            HomeMusicSource.Y_MUSIC -> (homeState as? HomeFeedUiState.Loaded)?.isRefreshing == true
-            HomeMusicSource.BOTH -> (homeState as? HomeFeedUiState.Loaded)?.isRefreshing == true ||
-                (openMusicFeedState as? HomeFeedUiState.Loaded)?.isRefreshing == true
-        }
+        (homeState as? HomeFeedUiState.Loaded)?.isRefreshing == true
     }
 
     LaunchedEffect(isSearchActive, searchResults, listState) {
@@ -214,10 +190,10 @@ fun HomeScreen(
             }
     }
 
-    // Infinite scroll trigger when reaching bottom shelves (only on Y Music / Both browse feed)
-    val shouldLoadMore by remember(homeState, isSearchActive, selectedSource) {
+    // Infinite scroll trigger when reaching bottom shelves
+    val shouldLoadMore by remember(homeState, isSearchActive) {
         derivedStateOf {
-            if (isSearchActive || selectedSource == HomeMusicSource.OPEN_MUSIC) return@derivedStateOf false
+            if (isSearchActive) return@derivedStateOf false
             val loaded = homeState as? HomeFeedUiState.Loaded ?: return@derivedStateOf false
             if (loaded.continuationToken.isNullOrBlank() || loaded.isLoadingMore || loaded.isRefreshing) {
                 return@derivedStateOf false
@@ -234,12 +210,8 @@ fun HomeScreen(
         }
     }
 
-    val filteredRecents = remember(recentPlayedTracks, selectedSource) {
-        when (selectedSource) {
-            HomeMusicSource.BOTH -> recentPlayedTracks
-            HomeMusicSource.Y_MUSIC -> recentPlayedTracks.filterNot { it.isOpenMusicTrack }
-            HomeMusicSource.OPEN_MUSIC -> recentPlayedTracks.filter { it.isOpenMusicTrack }
-        }
+    val filteredRecents = remember(recentPlayedTracks) {
+        recentPlayedTracks.filterNot { it.isOpenMusicTrack }
     }
 
     val shareSong: (HomeShelfItem) -> Unit = { item ->
@@ -267,11 +239,7 @@ fun HomeScreen(
             shelf = shelf,
             currentTrackId = currentTrackId,
             downloadStatusByTrackId = downloadStatusByTrackId,
-            onRefreshShelf = if (shelf.id == OpenMusicFeedHelper.SONG_MIX_SHELF_ID) {
-                onRefreshOpenMusicMix
-            } else {
-                null
-            },
+            onRefreshShelf = null,
             onShelfHeaderClick = {
                 onOpenBrowse(shelf.title, shelf.browseId, shelf.params, shelf.items)
             },
@@ -307,14 +275,7 @@ fun HomeScreen(
             if (isSearchActive) {
                 onSubmitSearch(null)
             } else {
-                when (selectedSource) {
-                    HomeMusicSource.OPEN_MUSIC -> onRefreshOpenMusic()
-                    HomeMusicSource.Y_MUSIC -> onRefresh()
-                    HomeMusicSource.BOTH -> {
-                        onRefresh()
-                        onRefreshOpenMusic()
-                    }
-                }
+                onRefresh()
             }
         },
         modifier = modifier
@@ -344,73 +305,12 @@ fun HomeScreen(
                 ) {
                     HomeUnifiedSearchBar(
                         query = searchQuery,
-                        selectedSource = selectedSource,
                         isSearching = isSearching,
                         onQueryChange = onSearchQueryChange,
                         onSubmit = { onSubmitSearch(null) },
                         onClear = onClearSearch,
                         onOpenLibrarySearch = onOpenSearch
                     )
-                    val palette = LocalThemePalette.current
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HomeSourceSelectorRow(
-                            selectedSource = selectedSource,
-                            onSelectSource = onSelectSource,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = onOpenMusicSources,
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (musicSourcesState.hasAnyActive) {
-                                if (palette.isLight) {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
-                                } else {
-                                    Color.Black.copy(alpha = 0.24f)
-                                }
-                            } else {
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
-                            },
-                            contentColor = if (musicSourcesState.hasAnyActive) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (musicSourcesState.hasAnyActive) {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                } else {
-                                    MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                                }
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .widthIn(min = 52.dp)
-                                .testTag("home_manage_sources_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Dns,
-                                    contentDescription = stringResource(R.string.cd_manage_music_sources),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = musicSourcesState.activeCount.toString(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -543,159 +443,11 @@ fun HomeScreen(
                     item(key = "home_search_empty") {
                         HomeSearchEmptyCard(
                             query = searchQuery.trim(),
-                            selectedSource = selectedSource,
-                            onSearchBoth = { onSelectSource(HomeMusicSource.BOTH) },
                             onRetry = { onSubmitSearch(null) }
                         )
                     }
                 }
-            } else if (selectedSource == HomeMusicSource.OPEN_MUSIC) {
-                if (filteredRecents.isNotEmpty()) {
-                    item(key = "home_open_recent_grid", contentType = "recent_played_grid") {
-                        RecentlyPlayedSquareGridSection(
-                            tracks = filteredRecents,
-                            currentTrackId = currentTrackId,
-                            onPlayTrack = { track -> onPlayRecentTrack(track, filteredRecents) },
-                            onShuffleAll = { onShuffleRecentTracks(filteredRecents) },
-                            onPrewarmVisibleTracks = onPrewarmVisibleTracks
-                        )
-                    }
-                }
-                if (!musicSourcesState.hasAnyActive) {
-                    item(key = "open_none_enabled_card") {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f),
-                                contentColor = MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .testTag("home_open_none_enabled_card")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(22.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Dns,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_open_none_enabled),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Button(
-                                    onClick = onOpenMusicSources,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("home_open_enable_sources_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Dns,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.home_sources_manage_long))
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    when (openMusicFeedState) {
-                        is HomeFeedUiState.Loading -> {
-                            item(key = "open_shimmer_hero") {
-                                HomeShelfShimmerSkeleton(isHero = true, reduceAnimation = prefs.reduceAnimation)
-                            }
-                            item(key = "open_shimmer_trending") {
-                                HomeShelfShimmerSkeleton(isHero = false, reduceAnimation = prefs.reduceAnimation)
-                            }
-                        }
-
-                        is HomeFeedUiState.Error -> {
-                            item(key = "open_error_state") {
-                                HomeErrorCard(
-                                    title = stringResource(R.string.home_open_unavailable_title),
-                                    message = openMusicFeedState.message,
-                                    onRetry = onRefreshOpenMusic
-                                )
-                            }
-                        }
-
-                        is HomeFeedUiState.Loaded -> {
-                            if (!openMusicFeedState.errorBanner.isNullOrBlank()) {
-                                item(key = "open_stale_banner") {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(Icons.Filled.CloudOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = openMusicFeedState.errorBanner,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            TextButton(onClick = onRefreshOpenMusic) {
-                                                Text("Retry")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (openMusicFeedState.shelves.isEmpty()) {
-                                item(key = "open_empty_state") {
-                                    HomeErrorCard(
-                                        title = stringResource(R.string.home_open_unavailable_title),
-                                        message = stringResource(R.string.home_open_empty),
-                                        onRetry = onRefreshOpenMusic
-                                    )
-                                }
-                            } else {
-                                items(
-                                    items = openMusicFeedState.shelves,
-                                    key = { shelf -> shelf.id },
-                                    contentType = { "home_shelf" }
-                                ) { shelf ->
-                                    renderShelf(shelf)
-                                }
-                            }
-                        }
-                    }
-                }
-                item(key = "home_open_discover_card") {
-                    OpenMusicDiscoverCard(
-                        musicSourcesState = musicSourcesState,
-                        onQuickSearch = { suggestion -> onSubmitSearch(suggestion) },
-                        onManageSources = onOpenMusicSources
-                    )
-                }
             } else {
-                val openShelvesForBoth = if (selectedSource == HomeMusicSource.BOTH) {
-                    (openMusicFeedState as? HomeFeedUiState.Loaded)?.shelves
-                        ?.map { it.copy(isHeroStyle = false) }
-                        .orEmpty()
-                } else {
-                    emptyList()
-                }
 
                 item(key = "home_recent_played_grid", contentType = "recent_played_grid") {
                     RecentlyPlayedSquareGridSection(
@@ -723,15 +475,6 @@ fun HomeScreen(
                                 message = homeState.message,
                                 onRetry = onRefresh
                             )
-                        }
-                        if (openShelvesForBoth.isNotEmpty()) {
-                            items(
-                                items = openShelvesForBoth,
-                                key = { shelf -> "both_${shelf.id}" },
-                                contentType = { "home_shelf" }
-                            ) { shelf ->
-                                renderShelf(shelf)
-                            }
                         }
                     }
 
@@ -764,21 +507,7 @@ fun HomeScreen(
                             }
                         }
 
-                        val displayShelves = if (openShelvesForBoth.isEmpty()) {
-                            homeState.shelves
-                        } else if (homeState.shelves.isEmpty()) {
-                            openShelvesForBoth
-                        } else {
-                            buildList {
-                                val yt = homeState.shelves
-                                add(yt[0])
-                                openShelvesForBoth.getOrNull(0)?.let { add(it) }
-                                yt.getOrNull(1)?.let { add(it) }
-                                openShelvesForBoth.getOrNull(1)?.let { add(it) }
-                                for (i in 2 until yt.size) add(yt[i])
-                                for (i in 2 until openShelvesForBoth.size) add(openShelvesForBoth[i])
-                            }.distinctBy { it.id }
-                        }
+                        val displayShelves = homeState.shelves
 
                         if (displayShelves.isEmpty()) {
                             item(key = "home_empty_state") {
@@ -835,9 +564,9 @@ private fun HomeTopHeader(
             )
             Text(
                 text = if (authState.isSignedIn) {
-                    "Y Music & Open Audio • ${authState.accountLabel ?: "Personalized"}"
+                    "Y Music • ${authState.accountLabel ?: "Personalized"}"
                 } else {
-                    "Y Music & Open Audio • Unified Discovery"
+                    "Y Music • Discovery"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -882,7 +611,6 @@ private fun HomeTopHeader(
 @Composable
 private fun HomeUnifiedSearchBar(
     query: String,
-    selectedSource: HomeMusicSource,
     isSearching: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
@@ -892,11 +620,7 @@ private fun HomeUnifiedSearchBar(
 ) {
     val focusManager = LocalFocusManager.current
     val palette = LocalThemePalette.current
-    val placeholderText = when (selectedSource) {
-        HomeMusicSource.BOTH -> stringResource(R.string.home_search_placeholder_both)
-        HomeMusicSource.Y_MUSIC -> stringResource(R.string.home_search_placeholder_ymusic)
-        HomeMusicSource.OPEN_MUSIC -> stringResource(R.string.home_search_placeholder_open)
-    }
+    val placeholderText = stringResource(R.string.home_search_placeholder_ymusic)
 
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -1007,183 +731,9 @@ private fun HomeUnifiedSearchBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HomeSourceSelectorRow(
-    selectedSource: HomeMusicSource,
-    onSelectSource: (HomeMusicSource) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalThemePalette.current
-    val options = HomeMusicSource.entries
-    SingleChoiceSegmentedButtonRow(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("home_source_selector")
-    ) {
-        options.forEachIndexed { index, source ->
-            val selected = source == selectedSource
-            SegmentedButton(
-                selected = selected,
-                onClick = { onSelectSource(source) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                icon = {},
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    inactiveContainerColor = if (palette.isLight) {
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-                    } else {
-                        Color.Black.copy(alpha = 0.22f)
-                    },
-                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    activeBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                    inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("home_source_${source.name.lowercase()}")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    when (source) {
-                        HomeMusicSource.Y_MUSIC -> OnlineSourceBadge(badge = "Y", compact = true)
-                        HomeMusicSource.OPEN_MUSIC -> OnlineSourceBadge(badge = "O", compact = true)
-                        HomeMusicSource.BOTH -> Unit
-                    }
-                    Text(
-                        text = source.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OpenMusicDiscoverCard(
-    musicSourcesState: MusicSourcesState,
-    onQuickSearch: (String) -> Unit,
-    onManageSources: () -> Unit
-) {
-    val quickTopics = remember { listOf("Lo-fi", "Jazz", "Synthwave", "Acoustic", "Ambient", "Indie") }
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .testTag("home_open_discover_card")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.home_open_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(R.string.home_open_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (musicSourcesState.activeProviders.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    musicSourcesState.activeProviders.forEach { provider ->
-                        OnlineSourceBadge(badge = provider.badge, compact = true)
-                    }
-                }
-            }
-
-            Text(
-                text = stringResource(R.string.home_open_try_searching),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                quickTopics.forEach { topic ->
-                    SuggestionChip(
-                        onClick = { onQuickSearch(topic) },
-                        label = { Text(topic) },
-                        colors = SuggestionChipDefaults.suggestionChipColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_open_chip_${topic.lowercase()}")
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onManageSources,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("home_open_manage_sources_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Dns,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.home_sources_manage_long))
-            }
-        }
-    }
-}
-
 @Composable
 private fun HomeSearchEmptyCard(
     query: String,
-    selectedSource: HomeMusicSource,
-    onSearchBoth: () -> Unit,
     onRetry: () -> Unit
 ) {
     Card(
@@ -1218,25 +768,15 @@ private fun HomeSearchEmptyCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Searched ${selectedSource.label}. Try another song title, artist, or switch sources.",
+                text = "Searched Y Music. Try another song title or artist.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (selectedSource != HomeMusicSource.BOTH) {
-                    Button(
-                        onClick = onSearchBoth,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(stringResource(R.string.home_search_try_both))
-                    }
-                }
-                OutlinedButton(
-                    onClick = onRetry,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Retry")
-                }
+            OutlinedButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Retry")
             }
         }
     }

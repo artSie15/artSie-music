@@ -1,0 +1,7 @@
+hide the back button inside the settings modal and sub screen,
+don't show the listen together inside the settings modal,
+use system sound effects on as default, and the equalizer will hide only show when system sound effects is off,
+do not auto switch to video mode when playing,
+add clear library button inside the local music sub screen,
+add option to use dynamic artwork color as background wallpaper on top of wallpaper blur slider,
+the Now playing skin and wallpaper settings inside the settings modal is popup change it to be sub screen and use card bg instead of liquid glass,
