@@ -24,6 +24,13 @@ data class DownloadFormatOption(
     val videoOnlyBytes: Long = -1L,
     val companionAudioBytes: Long = -1L
 ) {
+    val isWebmFormat: Boolean
+        get() = ext.equals("webm", ignoreCase = true) ||
+            ext.equals("weba", ignoreCase = true) ||
+            container.equals("webm", ignoreCase = true) ||
+            mimeType.contains("webm", ignoreCase = true) ||
+            codec == AudioCodec.WEBM
+
     val formattedSize: String
         get() = formatDownloadSize(estimatedSizeBytes)
 
@@ -179,13 +186,13 @@ data class DownloadOptionsSheetState(
     val errorMessage: String? = null
 ) {
     val audioFormats: List<DownloadFormatOption>
-        get() = formats.filter { !it.isVideo }
+        get() = formats.filter { !it.isVideo && !it.isWebmFormat }
 
     val videoFormats: List<DownloadFormatOption>
-        get() = formats.filter { it.isVideo }
+        get() = formats.filter { it.isVideo && !it.isWebmFormat }
 
     val selectedFormat: DownloadFormatOption?
-        get() = formats.firstOrNull { it.id == selectedFormatId }
+        get() = formats.firstOrNull { it.id == selectedFormatId && !it.isWebmFormat }
             ?: audioFormats.firstOrNull()
             ?: videoFormats.firstOrNull()
 }

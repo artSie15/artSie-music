@@ -326,6 +326,13 @@
     <string name="download_action_resume">Resume</string>
     <string name="download_action_stop">Stop</string>
     <string name="download_action_remove">Remove</string>
+    <string name="download_remove_dialog_title">Remove download?</string>
+    <string name="download_remove_dialog_message">\"%1$s\" will be removed from your Downloads list.</string>
+    <string name="download_remove_dialog_delete_storage">Also delete file from device storage</string>
+    <string name="download_remove_dialog_delete_warning">This permanently deletes the file from your device and cannot be undone.</string>
+    <string name="download_remove_dialog_confirm_remove">Remove</string>
+    <string name="download_remove_dialog_confirm_delete">Delete</string>
+    <string name="download_remove_dialog_cancel">Cancel</string>
     <string name="cd_download_pause">Pause download %1$s</string>
     <string name="cd_download_resume">Resume download %1$s</string>
     <string name="cd_download_stop">Stop download %1$s</string>

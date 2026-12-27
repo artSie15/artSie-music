@@ -505,7 +505,8 @@ class DownloadManager(
 
     private val activeTrackDownloads = ConcurrentHashMap<String, DownloadControlState>()
     private val activeControllers = ConcurrentHashMap<String, DownloadControlState>()
-    private val activeKeepAliveCount = AtomicInteger(0)
+    private val activeKeepAliveTaskIds = LinkedHashSet<String>()
+    private var foregroundTaskId: String? = null
     private val wakeLockGuard = Any()
     private var downloadWakeLock: PowerManager.WakeLock? = null
     private var downloadWifiLock: WifiManager.WifiLock? = null
@@ -547,9 +548,15 @@ class DownloadManager(
         return File(partialsDir, "${prefix}_${safeTaskFileToken(taskId)}.$cleanExt")
     }
 
-    private fun acquireKeepAlive(title: String?, progress: Int) {
-        val count = activeKeepAliveCount.incrementAndGet()
+    private fun acquireKeepAlive(task: DownloadTask, status: DownloadStatus, progress: Int) {
+        notificationController.ensureInitialized()
+        val isForegroundHost: Boolean
         synchronized(wakeLockGuard) {
+            activeKeepAliveTaskIds.add(task.id)
+            if (foregroundTaskId == null) {
+                foregroundTaskId = task.id
+            }
+            isForegroundHost = foregroundTaskId == task.id
             runCatching {
                 val pm = context.getSystemService(PowerManager::class.java)
                 if (pm != null) {
@@ -583,37 +590,105 @@ class DownloadManager(
                 }
             }
         }
-        DownloadKeepAliveService.startOrUpdate(context, count, title, progress)
-    }
-
-    private fun updateKeepAlive(title: String?, progress: Int) {
-        val count = activeKeepAliveCount.get()
-        if (count > 0) {
-            DownloadKeepAliveService.startOrUpdate(context, count, title, progress)
+        if (isForegroundHost) {
+            notificationController.cancel(task.id)
+            val started = DownloadKeepAliveService.startOrUpdate(context, task, status, progress)
+            if (!started) {
+                synchronized(wakeLockGuard) {
+                    if (foregroundTaskId == task.id) foregroundTaskId = null
+                }
+                notificationController.showOrUpdate(task, statusOverride = status, progressOverride = progress)
+            }
+        } else {
+            notificationController.showOrUpdate(task, statusOverride = status, progressOverride = progress)
         }
     }
 
-    private fun releaseKeepAlive() {
-        val remaining = activeKeepAliveCount.decrementAndGet().coerceAtLeast(0)
-        if (remaining == 0) {
-            activeKeepAliveCount.set(0)
-            synchronized(wakeLockGuard) {
+    private fun updateDownloadNotification(
+        task: DownloadTask,
+        status: DownloadStatus,
+        progress: Int,
+        detailMessage: String? = null
+    ) {
+        val isActive = status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING
+        val isForegroundHost = synchronized(wakeLockGuard) { foregroundTaskId == task.id }
+        if (isActive && isForegroundHost) {
+            notificationController.cancel(task.id)
+            val started = DownloadKeepAliveService.startOrUpdate(context, task, status, progress, detailMessage)
+            if (!started) {
+                synchronized(wakeLockGuard) {
+                    if (foregroundTaskId == task.id) foregroundTaskId = null
+                }
+                notificationController.showOrUpdate(
+                    task = task,
+                    statusOverride = status,
+                    progressOverride = progress,
+                    detailMessage = detailMessage
+                )
+            }
+        } else {
+            notificationController.showOrUpdate(
+                task = task,
+                statusOverride = status,
+                progressOverride = progress,
+                detailMessage = detailMessage
+            )
+        }
+    }
+
+    private fun releaseKeepAlive(taskId: String) {
+        var stopService = false
+        var promoteTask: DownloadTask? = null
+        var promoteStatus: DownloadStatus = DownloadStatus.DOWNLOADING
+        var promoteProgress = 0
+        synchronized(wakeLockGuard) {
+            activeKeepAliveTaskIds.remove(taskId)
+            if (activeKeepAliveTaskIds.isEmpty()) {
+                foregroundTaskId = null
                 runCatching {
                     downloadWakeLock?.let { if (it.isHeld) it.release() }
                 }
                 runCatching {
                     downloadWifiLock?.let { if (it.isHeld) it.release() }
                 }
+                stopService = true
+            } else if (foregroundTaskId == taskId) {
+                val nextTaskId = activeKeepAliveTaskIds.first()
+                foregroundTaskId = nextTaskId
+                val nextCtrl = activeControllers[nextTaskId]
+                val nextTask = nextCtrl?.currentTask
+                if (nextTask != null) {
+                    promoteTask = nextTask
+                    promoteStatus = nextTask.status
+                    promoteProgress = nextCtrl.lastProgress
+                } else {
+                    foregroundTaskId = null
+                    stopService = true
+                }
             }
-            DownloadKeepAliveService.stop(context)
-        } else {
-            val any = activeControllers.values.firstOrNull { !it.paused.get() && !it.stopped.get() }
-            DownloadKeepAliveService.startOrUpdate(
-                context,
-                remaining,
-                any?.currentTask?.title,
-                any?.lastProgress ?: -1
-            )
+        }
+        when {
+            stopService -> DownloadKeepAliveService.stop(context)
+            promoteTask != null -> {
+                val taskToPromote = promoteTask!!
+                notificationController.cancel(taskToPromote.id)
+                val started = DownloadKeepAliveService.startOrUpdate(
+                    context = context,
+                    task = taskToPromote,
+                    status = promoteStatus,
+                    progress = promoteProgress
+                )
+                if (!started) {
+                    synchronized(wakeLockGuard) {
+                        if (foregroundTaskId == taskToPromote.id) foregroundTaskId = null
+                    }
+                    notificationController.showOrUpdate(
+                        task = taskToPromote,
+                        statusOverride = promoteStatus,
+                        progressOverride = promoteProgress
+                    )
+                }
+            }
         }
     }
 
@@ -669,6 +744,7 @@ class DownloadManager(
             }
             scope.launch {
                 downloadDao.updateProgress(taskId, pct, DownloadStatus.PAUSED, null)
+                releaseKeepAlive(taskId)
                 val task = snapshotTask ?: downloadDao.getTaskById(taskId)
                 if (task != null) {
                     notificationController.showOrUpdate(
@@ -709,6 +785,7 @@ class DownloadManager(
                     it.copy(partialFilePath = null, partialStreamUrl = null, progressPercent = 0)
                 }
                 downloadDao.updateProgress(taskId, pct, DownloadStatus.STOPPED, null)
+                releaseKeepAlive(taskId)
                 val task = snapshotTask ?: downloadDao.getTaskById(taskId)
                 if (task != null) {
                     notificationController.showOrUpdate(
@@ -727,6 +804,7 @@ class DownloadManager(
                 val task = downloadDao.getTaskById(taskId) ?: return@launch
                 if (task.status != DownloadStatus.COMPLETED) {
                     downloadDao.updateProgress(taskId, task.progressPercent.coerceIn(0, 99), DownloadStatus.STOPPED, null)
+                    releaseKeepAlive(taskId)
                     notificationController.showOrUpdate(
                         task = task,
                         statusOverride = DownloadStatus.STOPPED,
@@ -746,6 +824,7 @@ class DownloadManager(
             controller.job?.cancel()
             activeTrackDownloads.remove(controller.dlKey, controller)
         }
+        releaseKeepAlive(taskId)
         notificationController.cancel(taskId)
         scope.launch {
             cleanupPartialsForTask(taskId)
@@ -910,7 +989,6 @@ class DownloadManager(
         activeControllers[taskId] = control
 
         return scope.launch {
-            acquireKeepAlive(track.title, initialProgress)
             val isPrivate = prefs.downloadLocationMode == DownloadLocationMode.PRIVATE_HIDDEN
             val isPublic = prefs.downloadLocationMode == DownloadLocationMode.PUBLIC_MUSIC_ARTSONG
             val (initialFolder, initialFilename) = DownloadTemplateEngine.renderPathForPrefs(
@@ -958,10 +1036,10 @@ class DownloadManager(
 
             try {
                 downloadDao.upsertTask(currentTask)
-                notificationController.showOrUpdate(
+                acquireKeepAlive(
                     task = currentTask,
-                    statusOverride = DownloadStatus.DOWNLOADING,
-                    progressOverride = currentTask.progressPercent
+                    status = DownloadStatus.DOWNLOADING,
+                    progress = currentTask.progressPercent
                 )
 
                 // SD Card / SAF unmount safety check
@@ -971,6 +1049,7 @@ class DownloadManager(
                     if (root == null || !root.exists() || !root.canWrite()) {
                         val msg = "Storage unmounted or SAF permission unavailable"
                         downloadDao.updateProgress(taskId, initialProgress, DownloadStatus.PAUSED_UNMOUNTED, msg)
+                        releaseKeepAlive(taskId)
                         notificationController.showOrUpdate(
                             task = currentTask,
                             statusOverride = DownloadStatus.PAUSED_UNMOUNTED,
@@ -1000,12 +1079,11 @@ class DownloadManager(
                             downloadDao.updateProgress(taskId, clamped, DownloadStatus.DOWNLOADING, null)
                             if (now - lastNotifMs >= 450L || clamped >= 99) {
                                 lastNotifMs = now
-                                notificationController.showOrUpdate(
+                                updateDownloadNotification(
                                     task = currentTask,
-                                    statusOverride = DownloadStatus.DOWNLOADING,
-                                    progressOverride = clamped
+                                    status = DownloadStatus.DOWNLOADING,
+                                    progress = clamped
                                 )
-                                updateKeepAlive(currentTask.title, clamped)
                             }
                         }
                     }
@@ -1270,6 +1348,7 @@ class DownloadManager(
                         val badge = listOf(extTag, sizeTag).filter { it.isNotBlank() }.joinToString(" • ")
                         if (badge.isNotBlank()) "Downloaded '${track.title}' ($badge)" else "Downloaded track '${track.title}'"
                     }
+                    releaseKeepAlive(taskId)
                     notificationController.showOrUpdate(
                         task = currentTask.copy(progressPercent = 100, status = DownloadStatus.COMPLETED),
                         statusOverride = DownloadStatus.COMPLETED,
@@ -1284,6 +1363,7 @@ class DownloadManager(
                             metaStore.update(taskId) {
                                 it.copy(partialFilePath = null, partialStreamUrl = null, progressPercent = 0)
                             }
+                            releaseKeepAlive(taskId)
                             if (activeControllers.containsKey(taskId)) {
                                 val pct = control.lastProgress.coerceIn(0, 99)
                                 downloadDao.updateProgress(taskId, pct, DownloadStatus.STOPPED, null)
@@ -1304,6 +1384,7 @@ class DownloadManager(
                                 )
                             }
                             downloadDao.updateProgress(taskId, pct, DownloadStatus.PAUSED, null)
+                            releaseKeepAlive(taskId)
                             notificationController.showOrUpdate(
                                 task = currentTask.copy(progressPercent = pct, status = DownloadStatus.PAUSED),
                                 statusOverride = DownloadStatus.PAUSED,
@@ -1331,6 +1412,7 @@ class DownloadManager(
                                 }
                             }
                             downloadDao.updateProgress(taskId, preservedPct, DownloadStatus.FAILED, msg)
+                            releaseKeepAlive(taskId)
                             notificationController.showOrUpdate(
                                 task = currentTask.copy(progressPercent = preservedPct, status = DownloadStatus.FAILED, errorMessage = msg),
                                 statusOverride = DownloadStatus.FAILED,
@@ -1345,7 +1427,7 @@ class DownloadManager(
             } finally {
                 activeControllers.remove(taskId, control)
                 activeTrackDownloads.remove(dlKey, control)
-                releaseKeepAlive()
+                releaseKeepAlive(taskId)
             }
         }
     }

@@ -1251,6 +1251,33 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         container.downloadManager.removeDownload(taskId)
     }
 
+    fun deleteDownloadAndStorage(taskId: String, deletedTrack: Track, savedUri: String?) {
+        container.downloadManager.removeDownload(taskId)
+        viewModelScope.launch {
+            val candidateUris = buildSet {
+                if (deletedTrack.uri.isNotBlank()) add(deletedTrack.uri.trim())
+                if (!savedUri.isNullOrBlank()) add(savedUri.trim())
+            }
+            val matchingLocalTracks = trackDao.getAllTracksSnapshot().filter { existing ->
+                val isLocal = existing.sourceType == SourceType.LOCAL ||
+                    existing.uri.startsWith("file://") ||
+                    existing.uri.startsWith("content://")
+                isLocal && (
+                    existing.uri.trim() in candidateUris ||
+                        (existing.id == deletedTrack.id && deletedTrack.sourceType == SourceType.LOCAL)
+                    )
+            }
+            matchingLocalTracks.forEach { local ->
+                trackDao.deleteTrackById(local.id)
+                playlistDao.removeTrackFromAllPlaylists(local.id)
+                container.recentPlaysStore.removeTrack(local.id)
+                container.onlineArtworkResolver.evictTrackArtworkCache(local.id)
+                container.playbackManager.removeTrackCompletely(local.id)
+            }
+            _statusBanner.value = "Deleted '${deletedTrack.title}' from storage"
+        }
+    }
+
     private fun enqueueAutoDownloadIfMissing(track: Track, playlistName: String? = null) {
         if (track.sourceType == SourceType.LOCAL && (track.uri.startsWith("file://") || track.uri.startsWith("content://"))) {
             return
@@ -2423,7 +2450,11 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         val enrichedTrack = applyPreloadedMetadata(track)
         val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(enrichedTrack)
         val isOnlineWithDynamicFormats = enrichedTrack.isYouTubeMusicTrack || enrichedTrack.isOpenMusicTrack
-        val initialFormats = if (enrichedTrack.isYouTubeMusicTrack) emptyList() else listOf(defaultAudio)
+        val initialFormats = if (enrichedTrack.isYouTubeMusicTrack || defaultAudio.isWebmFormat) {
+            emptyList()
+        } else {
+            listOf(defaultAudio)
+        }
         val sanitizedTitle = DownloadFormatOption.sanitizeBaseFileName(enrichedTrack.title, fallback = "track")
         _downloadSheetState.value = DownloadOptionsSheetState(
             track = enrichedTrack,
@@ -2449,20 +2480,26 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             result.fold(
                 onSuccess = { resolved ->
                     val option = DownloadFormatOption.defaultAudioOptionForTrack(resolved)
+                    val visible = listOf(option).filterNot { it.isWebmFormat }
                     _downloadSheetState.value = current.copy(
                         track = resolved,
                         isLoadingFormats = false,
-                        formats = listOf(option),
-                        selectedFormatId = option.id,
-                        errorMessage = null
+                        formats = visible,
+                        selectedFormatId = visible.firstOrNull()?.id,
+                        errorMessage = if (visible.isEmpty()) "No supported audio format available for this track." else null
                     )
                 },
                 onFailure = { err ->
                     val fallback = DownloadFormatOption.defaultAudioOptionForTrack(current.track)
+                        .takeUnless { it.isWebmFormat }
+                    val fallbackList = current.formats.filterNot { it.isWebmFormat }
+                        .ifEmpty { listOfNotNull(fallback) }
                     _downloadSheetState.value = current.copy(
                         isLoadingFormats = false,
-                        formats = current.formats.ifEmpty { listOf(fallback) },
-                        selectedFormatId = current.selectedFormatId ?: fallback.id,
+                        formats = fallbackList,
+                        selectedFormatId = current.selectedFormatId
+                            ?.takeIf { id -> fallbackList.any { it.id == id } }
+                            ?: fallbackList.firstOrNull()?.id,
                         errorMessage = err.message
                     )
                 }
@@ -2492,10 +2529,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             if (current.track.id != track.id) return@launch
             result.fold(
                 onSuccess = { fetched ->
-                    val merged = if (fetched.any { !it.isVideo }) {
-                        fetched
+                    val visibleFetched = fetched.filterNot { it.isWebmFormat }
+                    val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(track)
+                        .takeUnless { it.isWebmFormat }
+                    val merged = if (visibleFetched.any { !it.isVideo } || defaultAudio == null) {
+                        visibleFetched
                     } else {
-                        listOf(DownloadFormatOption.defaultAudioOptionForTrack(track)) + fetched
+                        listOf(defaultAudio) + visibleFetched
                     }
                     val keepSelected = current.selectedFormatId?.takeIf { id -> merged.any { it.id == id } }
                     val defaultSelected = keepSelected
@@ -2509,12 +2549,17 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     )
                 },
                 onFailure = { err ->
-                    val fallbackAudio = listOf(DownloadFormatOption.defaultAudioOptionForTrack(track))
-                    val existing = current.formats.ifEmpty { fallbackAudio }
+                    val fallbackAudio = DownloadFormatOption.defaultAudioOptionForTrack(track)
+                        .takeUnless { it.isWebmFormat }
+                        ?.let(::listOf)
+                        .orEmpty()
+                    val existing = current.formats.filterNot { it.isWebmFormat }.ifEmpty { fallbackAudio }
                     _downloadSheetState.value = current.copy(
                         isLoadingFormats = false,
                         formats = existing,
-                        selectedFormatId = current.selectedFormatId ?: existing.firstOrNull()?.id,
+                        selectedFormatId = current.selectedFormatId
+                            ?.takeIf { id -> existing.any { it.id == id } }
+                            ?: existing.firstOrNull()?.id,
                         errorMessage = err.message ?: "Could not load video formats right now."
                     )
                 }
@@ -2535,7 +2580,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectDownloadFormat(formatId: String) {
         val current = _downloadSheetState.value ?: return
-        if (current.formats.any { it.id == formatId }) {
+        if (current.formats.any { it.id == formatId && !it.isWebmFormat }) {
             _downloadSheetState.value = current.copy(selectedFormatId = formatId)
         }
     }

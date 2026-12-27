@@ -154,8 +154,10 @@ import com.example.ui.theme.ArtSongTheme
 import com.example.ui.theme.argbLongToOpaqueColor
 import com.example.ui.theme.resolveEffectiveThemePalette
 import com.example.ui.viewmodel.ArtSongViewModel
+import com.example.ui.viewmodel.LibraryTab
 import com.example.ui.viewmodel.SearchSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -172,8 +174,13 @@ enum class TopTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private val openDownloadsRequests = MutableStateFlow(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            consumeNavigationIntent(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -181,6 +188,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: ArtSongViewModel = viewModel()
             val prefs by vm.preferences.collectAsStateWithLifecycle()
+            val openDownloadsCount by openDownloadsRequests.collectAsStateWithLifecycle()
             var nowPlayingExpandedForBars by remember { mutableStateOf(false) }
             val customTextColor = argbLongToOpaqueColor(prefs.customTextColorArgb)
             val customAccentColor = argbLongToOpaqueColor(prefs.customAccentColorArgb)
@@ -217,6 +225,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     ArtSongRootApp(
                         vm = vm,
+                        openDownloadsRequestCount = openDownloadsCount,
                         onKeepScreenOnChanged = { keepOn ->
                             if (keepOn) {
                                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -232,11 +241,29 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeNavigationIntent(intent)
+    }
+
+    private fun consumeNavigationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_DOWNLOADS_TAB, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_DOWNLOADS_TAB)
+            openDownloadsRequests.value += 1
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_DOWNLOADS_TAB = "com.example.extra.OPEN_DOWNLOADS_TAB"
+    }
 }
 
 @Composable
 fun ArtSongRootApp(
     vm: ArtSongViewModel,
+    openDownloadsRequestCount: Int = 0,
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onNowPlayingBarStyleChanged: (Boolean) -> Unit = {}
 ) {
@@ -319,9 +346,28 @@ fun ArtSongRootApp(
     var showDiscordSignIn by remember { mutableStateOf(false) }
     var showMusicSources by remember { mutableStateOf(false) }
     var activePlaylistDetail by remember { mutableStateOf<Playlist?>(null) }
+    var requestedLibraryTab by remember { mutableStateOf<LibraryTab?>(null) }
+    var requestedLibraryTabToken by remember { mutableIntStateOf(0) }
+    var lastHandledOpenDownloadsCount by rememberSaveable { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(openDownloadsRequestCount) {
+        if (openDownloadsRequestCount > 0 && openDownloadsRequestCount != lastHandledOpenDownloadsCount) {
+            lastHandledOpenDownloadsCount = openDownloadsRequestCount
+            if (sheetController.isExpanded) {
+                sheetController.close(reduceAnimation = prefs.reduceAnimation)
+            }
+            activePlaylistDetail = null
+            showPipelineInspector = false
+            showMusicSources = false
+            vm.dismissDownloadOptions()
+            currentTab = TopTab.LIBRARY
+            requestedLibraryTab = LibraryTab.DOWNLOADS
+            requestedLibraryTabToken += 1
+        }
+    }
 
     val playInBackground: (Track, List<Track>, String) -> Unit = { track, list, _ ->
         vm.playTrack(track, list)
@@ -1089,7 +1135,12 @@ fun ArtSongRootApp(
                                                 onPauseDownload = { dl -> vm.pauseDownload(dl.id) },
                                                 onResumeDownload = { dl -> vm.resumeDownload(dl.id) },
                                                 onStopDownload = { dl -> vm.stopDownload(dl.id) },
-                                                onRemoveDownload = { dl -> vm.removeDownload(dl.id) }
+                                                onRemoveDownload = { dl -> vm.removeDownload(dl.id) },
+                                                onDeleteDownloadFromStorage = { dl, targetTrack, savedUri ->
+                                                    vm.deleteDownloadAndStorage(dl.id, targetTrack, savedUri)
+                                                },
+                                                requestedTab = requestedLibraryTab,
+                                                requestedTabToken = requestedLibraryTabToken
                                             )
 
                                             TopTab.SEARCH -> SearchScreen(

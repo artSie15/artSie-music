@@ -690,6 +690,10 @@ private fun tryDeleteDirectFile(context: Context, track: Track): Boolean {
             deletedAny = true
         } else if (file.delete()) {
             deletedAny = true
+            val metaSidecar = File("${file.absolutePath}.meta.txt")
+            if (metaSidecar.exists()) {
+                runCatching { metaSidecar.delete() }
+            }
             runCatching {
                 MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
             }

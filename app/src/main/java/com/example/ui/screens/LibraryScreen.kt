@@ -77,6 +77,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -95,6 +96,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +115,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,6 +141,7 @@ import com.example.ui.components.TagEditorDialog
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.autoDismissKeyboardOnTapOutside
 import com.example.ui.components.executeDeleteFromMobile
+import com.example.ui.components.isTrackDeletableFromMobile
 import com.example.ui.components.resolveFolderDisplayName
 import com.example.ui.components.trackFocusedInputBounds
 import com.example.ui.theme.LocalThemePalette
@@ -383,10 +387,14 @@ fun LibraryScreen(
     onResumeDownload: (DownloadTask) -> Unit = {},
     onStopDownload: (DownloadTask) -> Unit = {},
     onRemoveDownload: (DownloadTask) -> Unit = {},
+    onDeleteDownloadFromStorage: (DownloadTask, Track, String?) -> Unit = { dl, _, _ -> onRemoveDownload(dl) },
+    requestedTab: LibraryTab? = null,
+    requestedTabToken: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LibraryTab.TRACKS) }
+    val tabsRowState = rememberLazyListState()
     var hiResOnly by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var editingTrack by remember { mutableStateOf<Track?>(null) }
@@ -394,10 +402,23 @@ fun LibraryScreen(
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var openedFolderPath by remember { mutableStateOf<String?>(null) }
     var openedCachedFolder by remember { mutableStateOf(false) }
+    LaunchedEffect(requestedTabToken) {
+        if (requestedTabToken > 0 && requestedTab != null) {
+            openedFolderPath = null
+            openedCachedFolder = false
+            activeTab = requestedTab
+            val idx = LibraryTab.entries.indexOf(requestedTab)
+            if (idx >= 0) {
+                tabsRowState.animateScrollToItem(idx)
+            }
+        }
+    }
     var artworkPickerTrack by remember { mutableStateOf<Track?>(null) }
     var removeLibraryConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var deleteDeviceConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var pendingSystemDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    var removeDownloadConfirmTarget by remember { mutableStateOf<Triple<DownloadTask, Track?, String?>?>(null) }
+    var pendingSystemDeleteDownload by remember { mutableStateOf<Triple<DownloadTask, Track, String?>?>(null) }
     var openedGroupDialog by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
     var removeFolderConfirmEntry by remember { mutableStateOf<LocalAudioFolderEntry?>(null) }
     var showImportMenu by remember { mutableStateOf(false) }
@@ -418,10 +439,17 @@ fun LibraryScreen(
     val deleteIntentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        val target = pendingSystemDeleteTrack
+        val targetTrack = pendingSystemDeleteTrack
         pendingSystemDeleteTrack = null
-        if (target != null && result.resultCode == Activity.RESULT_OK) {
-            onFinalizeDeleteFromMobile(target)
+        val targetDownload = pendingSystemDeleteDownload
+        pendingSystemDeleteDownload = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            if (targetTrack != null) {
+                onFinalizeDeleteFromMobile(targetTrack)
+            }
+            if (targetDownload != null) {
+                onDeleteDownloadFromStorage(targetDownload.first, targetDownload.second, targetDownload.third)
+            }
         }
     }
 
@@ -617,6 +645,7 @@ fun LibraryScreen(
 
         // Tabs
         LazyRow(
+            state = tabsRowState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1800,7 +1829,11 @@ fun LibraryScreen(
                                         DownloadStatus.COMPLETED -> Unit
                                     }
                                     TextButton(
-                                        onClick = { onRemoveDownload(dl) },
+                                        onClick = {
+                                            val metaSavedUri = downloadMetas[dl.id]?.savedUri?.trim()?.takeIf { it.isNotBlank() }
+                                            val deletableTrack = playableTrack?.takeIf { isTrackDeletableFromMobile(it) }
+                                            removeDownloadConfirmTarget = Triple(dl, deletableTrack, metaSavedUri)
+                                        },
                                         colors = ButtonDefaults.textButtonColors(
                                             contentColor = MaterialTheme.colorScheme.error
                                         ),
@@ -2284,6 +2317,108 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteDeviceConfirmTrack = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Remove Download Confirmation Dialog (with optional Delete from Storage)
+    removeDownloadConfirmTarget?.let { (dl, deletableTrack, savedUri) ->
+        var alsoDeleteFromStorage by remember(dl.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { removeDownloadConfirmTarget = null },
+            title = { Text(stringResource(R.string.download_remove_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.download_remove_dialog_message, dl.title),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (deletableTrack != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Checkbox) {
+                                    alsoDeleteFromStorage = !alsoDeleteFromStorage
+                                }
+                                .padding(end = 8.dp)
+                                .testTag("download_remove_delete_storage_row")
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteFromStorage,
+                                onCheckedChange = { alsoDeleteFromStorage = it },
+                                modifier = Modifier.testTag("download_remove_delete_storage_checkbox")
+                            )
+                            Text(
+                                text = stringResource(R.string.download_remove_dialog_delete_storage),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        if (alsoDeleteFromStorage) {
+                            Text(
+                                text = stringResource(R.string.download_remove_dialog_delete_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = if (alsoDeleteFromStorage) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    onClick = {
+                        removeDownloadConfirmTarget = null
+                        if (alsoDeleteFromStorage && deletableTrack != null) {
+                            scope.launch {
+                                executeDeleteFromMobile(
+                                    context = context,
+                                    track = deletableTrack,
+                                    onNeedIntentSender = { sender ->
+                                        pendingSystemDeleteDownload = Triple(dl, deletableTrack, savedUri)
+                                        deleteIntentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                    },
+                                    onDeleted = {
+                                        onDeleteDownloadFromStorage(dl, deletableTrack, savedUri)
+                                    },
+                                    onFailed = { reason ->
+                                        Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                        } else {
+                            onRemoveDownload(dl)
+                        }
+                    },
+                    modifier = Modifier.testTag("download_remove_confirm_btn")
+                ) {
+                    Text(
+                        stringResource(
+                            if (alsoDeleteFromStorage) {
+                                R.string.download_remove_dialog_confirm_delete
+                            } else {
+                                R.string.download_remove_dialog_confirm_remove
+                            }
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { removeDownloadConfirmTarget = null },
+                    modifier = Modifier.testTag("download_remove_cancel_btn")
+                ) {
+                    Text(stringResource(R.string.download_remove_dialog_cancel))
+                }
             }
         )
     }
