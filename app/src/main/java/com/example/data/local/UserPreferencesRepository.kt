@@ -25,6 +25,7 @@ class UserPreferencesRepository(private val context: Context) {
     private val volumeCap100MigratedKey = booleanPreferencesKey("volume_cap_100_migrated_v1")
     private val deepSpaceDefaultMigratedKey = booleanPreferencesKey("deep_space_default_migrated_v1")
     private val systemEqDefaultMigratedKey = booleanPreferencesKey("system_eq_default_migrated_v1")
+    private val defaultSkinMigratedKey = booleanPreferencesKey("default_skin_migrated_v1")
 
     private fun applyMigrations(prefs: Preferences, decoded: UserPreferences): UserPreferences {
         var result = decoded
@@ -36,6 +37,9 @@ class UserPreferencesRepository(private val context: Context) {
         }
         if (prefs[systemEqDefaultMigratedKey] != true && !result.useSystemEqualizer) {
             result = result.copy(useSystemEqualizer = true)
+        }
+        if (prefs[defaultSkinMigratedKey] != true && result.nowPlayingSkin == com.example.data.model.NowPlayingSkin.VINYL) {
+            result = result.copy(nowPlayingSkin = com.example.data.model.NowPlayingSkin.DEFAULT)
         }
         return result
     }
@@ -61,6 +65,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[volumeCap100MigratedKey] = true
             prefs[deepSpaceDefaultMigratedKey] = true
             prefs[systemEqDefaultMigratedKey] = true
+            prefs[defaultSkinMigratedKey] = true
         }
     }
 
@@ -70,6 +75,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[volumeCap100MigratedKey] = true
             prefs[deepSpaceDefaultMigratedKey] = true
             prefs[systemEqDefaultMigratedKey] = true
+            prefs[defaultSkinMigratedKey] = true
         }
     }
 }

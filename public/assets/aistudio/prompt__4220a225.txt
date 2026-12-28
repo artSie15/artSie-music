@@ -1,0 +1,8 @@
+update the Rise and glow lyrics style make it only normal size not random size, but in poster layout there is still one word that grow bigger each lyrics line, and double the lyrics size in poster layout,
+the other lyrics style is not working or it has no effect so upgrade it make it deferent for each style base on ther name,
+set default as default now playing layout, 
+place the poster layout on the 2nd place so the vinyl layout will be the 3rd layout,
+if the offline tracks swipe from left to right the track will moved to Hidden tab and hide from library,
+change the red remove from hidden icon inside the Hidden tab to be remove from storage,
+add this "play title/artist/album/playlist" as voice command,
+update the listen together layout to be like this see photo reference, but no back button and transparent bg so the wallpaper will seetru behind,

@@ -5,8 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -93,9 +95,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -631,38 +635,73 @@ fun ExpandedLyricsDialog(
                                     contentType = { _, _ -> "lyric_line" }
                                 ) { idx, line ->
                                     val isActive = if (tapSyncMode) idx == tapSyncCursor else idx == activeIdx
+                                    val isSpringSlide = animationStyle == LyricsAnimationStyle.SPRING_SLIDE
+                                    val isEditorial = animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE
+                                    val isMinimal = animationStyle == LyricsAnimationStyle.MINIMAL_FOCUS
+                                    val isRiseGlow = animationStyle == LyricsAnimationStyle.KARAOKE_GLOW
+
                                     val scale by animateFloatAsState(
                                         targetValue = when {
-                                            isActive && animationStyle == LyricsAnimationStyle.SPRING_SLIDE && !reduceAnimation ->
-                                                1.03f + beatPulse * 0.025f
-                                            isActive && !reduceAnimation -> 1.015f
+                                            isActive && isSpringSlide && !reduceAnimation ->
+                                                1.045f + beatPulse * 0.03f
+                                            isActive && isRiseGlow && !reduceAnimation -> 1.015f
                                             else -> 1f
                                         },
-                                        animationSpec = spring(),
+                                        animationSpec = if (isSpringSlide) {
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessLow
+                                            )
+                                        } else {
+                                            spring()
+                                        },
                                         label = "lyric_scale"
                                     )
+                                    val slideOffsetX by animateDpAsState(
+                                        targetValue = if (isActive && isSpringSlide && !reduceAnimation) 10.dp else 0.dp,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessLow
+                                        ),
+                                        label = "lyric_slide_x"
+                                    )
                                     val lineTint by animateColorAsState(
-                                        targetValue = if (isActive) {
-                                            lerp(MaterialTheme.colorScheme.primary, Color.White, 0.25f)
-                                        } else {
-                                            Color.White.copy(alpha = 0.72f)
+                                        targetValue = when {
+                                            isActive -> lerp(MaterialTheme.colorScheme.primary, Color.White, 0.25f)
+                                            isMinimal -> Color.White.copy(alpha = 0.56f)
+                                            isEditorial -> Color.White.copy(alpha = 0.62f)
+                                            else -> Color.White.copy(alpha = 0.72f)
                                         },
                                         label = "lyric_color"
                                     )
-                                    val isMinimalFaded = !isActive && animationStyle == LyricsAnimationStyle.MINIMAL_FOCUS && !tapSyncMode
+                                    val inactiveAlpha = when {
+                                        isActive || tapSyncMode -> 1f
+                                        isMinimal -> 0.24f
+                                        isEditorial -> 0.52f
+                                        else -> 0.88f
+                                    }
+                                    val lineFontFamily = if (isEditorial) FontFamily.Serif else FontFamily.Default
 
                                     Surface(
-                                        color = if (isActive) {
-                                            Color.White.copy(alpha = 0.14f)
-                                        } else Color.Transparent,
-                                        border = if (isActive) {
-                                            BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-                                        } else null,
-                                        shape = RoundedCornerShape(12.dp),
+                                        color = when {
+                                            !isActive -> Color.Transparent
+                                            isMinimal -> Color.Transparent
+                                            isEditorial -> Color.White.copy(alpha = 0.06f)
+                                            isSpringSlide -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                            else -> Color.White.copy(alpha = 0.14f)
+                                        },
+                                        border = when {
+                                            !isActive -> null
+                                            isMinimal || isEditorial -> null
+                                            isSpringSlide -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                                        },
+                                        shape = RoundedCornerShape(if (isEditorial) 6.dp else 12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .offset(x = slideOffsetX)
                                             .scale(scale)
-                                            .alpha(if (isMinimalFaded) 0.42f else 1f)
+                                            .alpha(inactiveAlpha)
                                             .clickable {
                                                 if (tapSyncMode) {
                                                     tapSyncCursor = idx
@@ -671,64 +710,86 @@ fun ExpandedLyricsDialog(
                                                 }
                                             }
                                     ) {
-                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                            if (isActive && !tapSyncMode) {
-                                                val nextTs = lines.getOrNull(idx + 1)?.timestampMs
-                                                com.example.ui.components.KaraokeSweepLine(
-                                                    line = line,
-                                                    lineIndex = idx,
-                                                    nextLineTimestampMs = nextTs,
-                                                    effectivePosMs = effectivePos,
-                                                    baseFontSize = 17.sp,
-                                                    spokenColor = Color.White,
-                                                    activeWordColor = lerp(MaterialTheme.colorScheme.primary, palette.teal, 0.35f),
-                                                    upcomingColor = Color.White.copy(alpha = 0.50f),
-                                                    reduceAnimation = reduceAnimation
-                                                )
-                                                // Line cadence progress bar
-                                                val resolvedWords = remember(line.timestampMs, line.text, line.words, nextTs) {
-                                                    com.example.ui.components.resolveKaraokeWords(line, nextTs)
-                                                }
-                                                val firstWordStart = resolvedWords.firstOrNull()?.startMs ?: line.timestampMs
-                                                val lastWordEnd = (resolvedWords.lastOrNull()?.endMs ?: (firstWordStart + 2400L))
-                                                    .coerceAtLeast(firstWordStart + 400L)
-                                                val lineFrac = ((effectivePos - firstWordStart).toFloat() / (lastWordEnd - firstWordStart).toFloat()).coerceIn(0f, 1f)
-                                                Spacer(Modifier.height(4.dp))
-                                                LinearProgressIndicator(
-                                                    progress = { lineFrac },
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            if (isActive && (isEditorial || isSpringSlide) && !tapSyncMode) {
+                                                Box(
                                                     modifier = Modifier
-                                                        .fillMaxWidth(0.55f)
-                                                        .height(2.5.dp)
-                                                        .clip(CircleShape),
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    trackColor = Color.White.copy(alpha = 0.18f)
+                                                        .width(if (isSpringSlide) 4.dp else 2.dp)
+                                                        .height(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isSpringSlide) MaterialTheme.colorScheme.primary
+                                                            else Color.White.copy(alpha = 0.85f)
+                                                        )
                                                 )
-                                            } else {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    if (tapSyncMode) {
-                                                        Text(
-                                                            text = LyricsEngine.formatLrcTimestamp(line.timestampMs),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = palette.teal
+                                                Spacer(Modifier.width(10.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                if (isActive && !tapSyncMode) {
+                                                    val nextTs = lines.getOrNull(idx + 1)?.timestampMs
+                                                    com.example.ui.components.KaraokeSweepLine(
+                                                        line = line,
+                                                        lineIndex = idx,
+                                                        nextLineTimestampMs = nextTs,
+                                                        effectivePosMs = effectivePos,
+                                                        baseFontSize = if (isMinimal) 19.sp else 17.sp,
+                                                        spokenColor = Color.White,
+                                                        activeWordColor = lerp(MaterialTheme.colorScheme.primary, palette.teal, 0.35f),
+                                                        upcomingColor = Color.White.copy(alpha = 0.45f),
+                                                        reduceAnimation = reduceAnimation,
+                                                        animationStyle = animationStyle,
+                                                        isPosterHeroMode = false
+                                                    )
+                                                    if (!isMinimal) {
+                                                        val resolvedWords = remember(line.timestampMs, line.text, line.words, nextTs) {
+                                                            com.example.ui.components.resolveKaraokeWords(line, nextTs)
+                                                        }
+                                                        val firstWordStart = resolvedWords.firstOrNull()?.startMs ?: line.timestampMs
+                                                        val lastWordEnd = (resolvedWords.lastOrNull()?.endMs ?: (firstWordStart + 2400L))
+                                                            .coerceAtLeast(firstWordStart + 400L)
+                                                        val lineFrac = ((effectivePos - firstWordStart).toFloat() / (lastWordEnd - firstWordStart).toFloat()).coerceIn(0f, 1f)
+                                                        Spacer(Modifier.height(4.dp))
+                                                        LinearProgressIndicator(
+                                                            progress = { lineFrac },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth(if (isEditorial) 0.38f else 0.55f)
+                                                                .height(if (isEditorial) 1.5.dp else 2.5.dp)
+                                                                .clip(CircleShape),
+                                                            color = if (isEditorial) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary,
+                                                            trackColor = Color.White.copy(alpha = 0.16f)
                                                         )
                                                     }
+                                                } else {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        if (tapSyncMode) {
+                                                            Text(
+                                                                text = LyricsEngine.formatLrcTimestamp(line.timestampMs),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.teal
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = line.text,
+                                                            style = (if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge)
+                                                                .copy(fontFamily = lineFontFamily),
+                                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                                            color = lineTint
+                                                        )
+                                                    }
+                                                }
+                                                if (autoRomanize && !line.romanizedText.isNullOrBlank()) {
                                                     Text(
-                                                        text = line.text,
-                                                        style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-                                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                                        color = lineTint
+                                                        text = line.romanizedText,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = lineFontFamily),
+                                                        color = palette.teal.copy(alpha = 0.90f)
                                                     )
                                                 }
-                                            }
-                                            if (autoRomanize && !line.romanizedText.isNullOrBlank()) {
-                                                Text(
-                                                    text = line.romanizedText,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = palette.teal.copy(alpha = 0.90f)
-                                                )
                                             }
                                         }
                                     }

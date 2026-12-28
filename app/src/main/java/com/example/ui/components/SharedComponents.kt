@@ -487,6 +487,11 @@ fun TrackRowItem(
     var menuExpanded by remember { mutableStateOf(false) }
     var showSongInfoDialog by remember { mutableStateOf(false) }
 
+    val canDownload = remember(track.id, track.uri, track.sourceType) {
+        track.sourceType != com.example.data.model.SourceType.LOCAL && !isTrackDeletableFromMobile(track)
+    }
+    val effectiveShowQuickDownload = showQuickDownload && canDownload
+
     Surface(
         color = if (isCurrent) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -504,7 +509,7 @@ fun TrackRowItem(
     ) {
         Row(
             modifier = Modifier
-                .padding(start = 12.dp, end = if (showQuickDownload && !isSelectionMode) 2.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = if (effectiveShowQuickDownload && !isSelectionMode) 2.dp else 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isSelectionMode) {
@@ -578,7 +583,7 @@ fun TrackRowItem(
                 }
             }
 
-            if (showQuickDownload && !isSelectionMode) {
+            if (effectiveShowQuickDownload && !isSelectionMode) {
                 IconButton(
                     onClick = onDownload,
                     modifier = Modifier
@@ -669,21 +674,23 @@ fun TrackRowItem(
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
                         onClick = { menuExpanded = false; onAddToQueue() }
                     )
-                    val downloadLabel = when (downloadStatus) {
-                        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> "Downloading…"
-                        DownloadStatus.COMPLETED -> "Download again"
-                        else -> "Download"
+                    if (canDownload) {
+                        val downloadLabel = when (downloadStatus) {
+                            DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> "Downloading…"
+                            DownloadStatus.COMPLETED -> "Download again"
+                            else -> "Download"
+                        }
+                        LiquidGlassDropdownMenuItem(
+                            text = { Text(downloadLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (downloadStatus == DownloadStatus.COMPLETED) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = { menuExpanded = false; onDownload() }
+                        )
                     }
-                    LiquidGlassDropdownMenuItem(
-                        text = { Text(downloadLabel) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (downloadStatus == DownloadStatus.COMPLETED) Icons.Filled.DownloadDone else Icons.Filled.Download,
-                                contentDescription = null
-                            )
-                        },
-                        onClick = { menuExpanded = false; onDownload() }
-                    )
                     LiquidGlassDropdownMenuItem(
                         text = { Text("Edit tags") },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },

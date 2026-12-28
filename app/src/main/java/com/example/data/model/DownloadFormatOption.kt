@@ -186,13 +186,13 @@ data class DownloadOptionsSheetState(
     val errorMessage: String? = null
 ) {
     val audioFormats: List<DownloadFormatOption>
-        get() = formats.filter { !it.isVideo && !it.isWebmFormat }
+        get() = formats.filter { !it.isVideo }
 
     val videoFormats: List<DownloadFormatOption>
-        get() = formats.filter { it.isVideo && !it.isWebmFormat }
+        get() = formats.filter { it.isVideo }
 
     val selectedFormat: DownloadFormatOption?
-        get() = formats.firstOrNull { it.id == selectedFormatId && !it.isWebmFormat }
+        get() = formats.firstOrNull { it.id == selectedFormatId }
             ?: audioFormats.firstOrNull()
             ?: videoFormats.firstOrNull()
 }

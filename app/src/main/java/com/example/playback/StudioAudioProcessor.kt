@@ -446,18 +446,30 @@ object StudioBassTelemetry {
  * Supports both PCM_16BIT and PCM_FLOAT so ExoPlayer can adjust EQ live with zero glitches.
  */
 internal object AtmosSpatialMath {
-    const val LOW_SPLIT_HZ = 180.0
-    const val WARMTH_HZ = 90.0
-    const val WARMTH_GAIN_DB = 1.2
-    const val AIR_HZ = 8500.0
-    const val AIR_GAIN_DB = 1.9
+    const val LOW_SPLIT_HZ = 220.0
+    const val SUB_BASS_HZ = 55.0
+    const val SUB_BASS_GAIN_DB = 3.5
+    const val WARMTH_HZ = 100.0
+    const val WARMTH_GAIN_DB = 6.0
+    const val AIR_HZ = 8800.0
+    const val AIR_GAIN_DB = 2.6
     const val REFLECTION_DAMP_HZ = 5200.0
-    const val LOW_SIDE_FOCUS = 0.55
-    const val HIGH_MID_BLEND = 0.92
-    const val HIGH_SIDE_WIDTH = 1.56
-    const val CROSS_REFLECTION_GAIN = 0.14
+    const val LOW_SIDE_FOCUS = 0.50
+    const val HIGH_MID_BLEND = 0.96
+    const val HIGH_SIDE_WIDTH = 1.62
+    const val CROSS_REFLECTION_GAIN = 0.16
     const val SELF_REFLECTION_CANCEL = 0.05
-    const val HEADROOM_TRIM = 0.8511 // -1.4 dB prevents clipping on loud masters
+    const val HEADROOM_TRIM = 1.22 // +1.7 dB louder with soft-knee limiting
+
+    private fun softLimit(sample: Double): Double {
+        val threshold = 0.85
+        val headroom = 1.0 - threshold
+        return when {
+            sample > threshold -> threshold + headroom * tanh((sample - threshold) / headroom)
+            sample < -threshold -> -threshold + headroom * tanh((sample + threshold) / headroom)
+            else -> sample
+        }
+    }
 
     fun delayLengthSamples(sampleRateHz: Int, delayMs: Double, minSamples: Int, maxSamples: Int): Int {
         return ((sampleRateHz.coerceAtLeast(8000) * delayMs) / 1000.0).toInt().coerceIn(minSamples, maxSamples)
@@ -475,10 +487,14 @@ internal object AtmosSpatialMath {
     ): Pair<Double, Double> {
         val lowSide = (lowL - lowR) * 0.5 * LOW_SIDE_FOCUS
         val hiMid = (hiL + hiR) * 0.5 * HIGH_MID_BLEND
-        val outL = ((warmedLowMid + lowSide) + (hiMid + airedHiSide) +
-            dampedRefFromR * CROSS_REFLECTION_GAIN - dampedRefFromL * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
-        val outR = ((warmedLowMid - lowSide) + (hiMid - airedHiSide) +
-            dampedRefFromL * CROSS_REFLECTION_GAIN - dampedRefFromR * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
+        val outL = softLimit(
+            ((warmedLowMid + lowSide) + (hiMid + airedHiSide) +
+                dampedRefFromR * CROSS_REFLECTION_GAIN - dampedRefFromL * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
+        )
+        val outR = softLimit(
+            ((warmedLowMid - lowSide) + (hiMid - airedHiSide) +
+                dampedRefFromL * CROSS_REFLECTION_GAIN - dampedRefFromR * SELF_REFLECTION_CANCEL) * HEADROOM_TRIM
+        )
         return outL to outR
     }
 }
@@ -622,6 +638,7 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private val bassAnalyzerFilter = Biquad()
     private val midWaveFilter = Biquad()
     private val atmosLowSplit = Biquad()
+    private val atmosSubBassShelf = Biquad()
     private val atmosWarmthShelf = Biquad()
     private val atmosSideAirShelf = Biquad()
     private val atmosReverbDampL = Biquad()
@@ -763,12 +780,14 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private fun configureAtmosStage(sampleRateHz: Int) {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8000.0)
         atmosLowSplit.ensureChannels(2)
+        atmosSubBassShelf.ensureChannels(1)
         atmosWarmthShelf.ensureChannels(1)
         atmosSideAirShelf.ensureChannels(1)
         atmosReverbDampL.ensureChannels(1)
         atmosReverbDampR.ensureChannels(1)
 
         atmosLowSplit.configureLowPass(sr, AtmosSpatialMath.LOW_SPLIT_HZ, q = 0.7071)
+        atmosSubBassShelf.configureLowShelf(sr, AtmosSpatialMath.SUB_BASS_HZ, AtmosSpatialMath.SUB_BASS_GAIN_DB)
         atmosWarmthShelf.configureLowShelf(sr, AtmosSpatialMath.WARMTH_HZ, AtmosSpatialMath.WARMTH_GAIN_DB)
         atmosSideAirShelf.configureHighShelf(sr, AtmosSpatialMath.AIR_HZ, AtmosSpatialMath.AIR_GAIN_DB)
         atmosReverbDampL.configureLowPass(sr, AtmosSpatialMath.REFLECTION_DAMP_HZ, q = 0.7071)
@@ -790,6 +809,7 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         bassAnalyzerFilter.resetState()
         midWaveFilter.resetState()
         atmosLowSplit.resetState()
+        atmosSubBassShelf.resetState()
         atmosWarmthShelf.resetState()
         atmosSideAirShelf.resetState()
         atmosReverbDampL.resetState()
@@ -944,7 +964,8 @@ class StudioAudioProcessor : BaseAudioProcessor() {
                 val lowR = atmosLowSplit.process(1, r)
                 val hiL = l - lowL
                 val hiR = r - lowR
-                val warmedLowMid = atmosWarmthShelf.process(0, (lowL + lowR) * 0.5)
+                val lowMid = (lowL + lowR) * 0.5
+                val warmedLowMid = atmosWarmthShelf.process(0, atmosSubBassShelf.process(0, lowMid))
                 val airedHiSide = atmosSideAirShelf.process(0, (hiL - hiR) * 0.5 * AtmosSpatialMath.HIGH_SIDE_WIDTH)
                 val dampedRefFromL = atmosReverbDampL.process(0, atmosDelayBufL[atmosDelayPosL])
                 val dampedRefFromR = atmosReverbDampR.process(0, atmosDelayBufR[atmosDelayPosR])

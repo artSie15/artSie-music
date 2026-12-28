@@ -1446,7 +1446,9 @@ class DownloadManager(
         val excludedUrls = LinkedHashSet<String>()
         val excludedClients = LinkedHashSet<String>()
         val preferredContainer = options.preferredContainer ?: options.extensionOverride
-        val preferredBitrateKbps = options.preferredBitrateKbps.takeIf { it > 0 } ?: track.bitrateKbps
+        val preferredBitrateKbps = options.preferredBitrateKbps.takeIf { it > 0 }
+            ?: prefs.downloadQuality.maxAudioBitrateKbps
+            ?: track.bitrateKbps
 
         val initialQueue = ArrayDeque<DownloadFormatOption>()
         val initialSeedUrl = resumeStreamUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }

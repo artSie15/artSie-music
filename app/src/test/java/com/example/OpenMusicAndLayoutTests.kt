@@ -546,13 +546,111 @@ class OpenMusicAndLayoutTests {
         )
         assertEquals(monoL, monoR, 1e-9)
 
-        // Stereo difference gets widened cleanly with headroom trim (no clipping above 1.0)
+        // Stereo difference gets widened cleanly with soft-knee limiting (no clipping above 1.0)
         val (stL, stR) = com.example.playback.AtmosSpatialMath.mixStereoAtmosFrame(
             lowL = 0.1, lowR = 0.1, warmedLowMid = 0.1,
             hiL = 0.7, hiR = -0.3, airedHiSide = 0.78,
             dampedRefFromL = 0.2, dampedRefFromR = -0.1
         )
         assertTrue(stL > stR)
-        assertTrue(kotlin.math.abs(stL) <= 1.05 && kotlin.math.abs(stR) <= 1.05)
+        assertTrue(kotlin.math.abs(stL) <= 1.0 && kotlin.math.abs(stR) <= 1.0)
+        // Louder bass/warmth tuning produces stronger mono output than unity passthrough
+        assertTrue(monoL > 0.6)
+        assertTrue(com.example.playback.AtmosSpatialMath.WARMTH_GAIN_DB >= 5.0)
+        assertTrue(com.example.playback.AtmosSpatialMath.HEADROOM_TRIM > 1.0)
+    }
+
+    @Test
+    fun opusAndWebmFormatsStayVisibleAndSelectable() {
+        val track = Track(
+            id = "ytm_test",
+            title = "Opus Track",
+            artist = "Artist",
+            uri = "ytm://play/test",
+            sourceType = SourceType.STREAMING,
+            codec = AudioCodec.OPUS
+        )
+        val webmOpt = com.example.data.model.DownloadFormatOption(
+            id = "audio_webm_160_251",
+            isVideo = false,
+            label = "160K",
+            container = "WEBM",
+            bitrateKbps = 160,
+            mimeType = "audio/webm",
+            ext = "webm",
+            codec = AudioCodec.OPUS,
+            codecLabel = "Opus"
+        )
+        val sheet = com.example.data.model.DownloadOptionsSheetState(
+            track = track,
+            customFileName = "Opus Track",
+            formats = listOf(webmOpt),
+            selectedFormatId = webmOpt.id
+        )
+        assertEquals(1, sheet.audioFormats.size)
+        assertEquals(webmOpt.id, sheet.selectedFormat?.id)
+    }
+
+    @Test
+    fun streamQualityBitrateCapAndDownloadTemplatesWork() {
+        val opus160 = kotlinx.serialization.json.buildJsonObject {
+            put("mimeType", kotlinx.serialization.json.JsonPrimitive("audio/webm; codecs=\"opus\""))
+            put("bitrate", kotlinx.serialization.json.JsonPrimitive(160_000))
+            put("averageBitrate", kotlinx.serialization.json.JsonPrimitive(150_000))
+            put("url", kotlinx.serialization.json.JsonPrimitive("https://example.com/160"))
+        }
+        val aac128 = kotlinx.serialization.json.buildJsonObject {
+            put("mimeType", kotlinx.serialization.json.JsonPrimitive("audio/mp4; codecs=\"mp4a.40.2\""))
+            put("bitrate", kotlinx.serialization.json.JsonPrimitive(128_000))
+            put("averageBitrate", kotlinx.serialization.json.JsonPrimitive(128_000))
+            put("url", kotlinx.serialization.json.JsonPrimitive("https://example.com/128"))
+        }
+        val opus64 = kotlinx.serialization.json.buildJsonObject {
+            put("mimeType", kotlinx.serialization.json.JsonPrimitive("audio/webm; codecs=\"opus\""))
+            put("bitrate", kotlinx.serialization.json.JsonPrimitive(64_000))
+            put("averageBitrate", kotlinx.serialization.json.JsonPrimitive(64_000))
+            put("url", kotlinx.serialization.json.JsonPrimitive("https://example.com/64"))
+        }
+        val candidates = listOf(opus64, aac128, opus160)
+        // Lossless (null cap) picks highest Opus
+        assertEquals(
+            "https://example.com/160",
+            com.example.data.remote.InnerTubeClient.selectAudioStreamCandidates(candidates, null)
+                .first()["url"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        )
+        // Standard (140 kbps cap) picks 128 kbps instead of 150 kbps
+        assertEquals(
+            "https://example.com/128",
+            com.example.data.remote.InnerTubeClient.selectAudioStreamCandidates(
+                candidates,
+                com.example.data.model.DownloadQuality.STANDARD.maxAudioBitrateKbps
+            ).first()["url"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        )
+
+        val prefs = UserPreferences(
+            downloadPathTemplate = "{artist}/{album}/{title}",
+            downloadPlaylistTemplate = "Mix/{playlist}/{tracknumber} - {title}"
+        )
+        val track = Track(
+            id = "t1",
+            title = "Skyline",
+            artist = "Nova",
+            albumArtist = "Nova",
+            album = "Horizon",
+            trackNumber = 3,
+            uri = "https://example.com/t1.opus",
+            codec = AudioCodec.OPUS
+        )
+        val (singleDir, singleFile) = com.example.data.repository.DownloadTemplateEngine.renderPathForPrefs(
+            prefs = prefs, track = track, playlistName = null, extensionOverride = "opus"
+        )
+        assertEquals("Nova/Horizon", singleDir)
+        assertEquals("Skyline.opus", singleFile)
+
+        val (plDir, plFile) = com.example.data.repository.DownloadTemplateEngine.renderPathForPrefs(
+            prefs = prefs, track = track, playlistName = "Chill", extensionOverride = "webm"
+        )
+        assertEquals("Mix/Chill", plDir)
+        assertEquals("03 - Skyline.webm", plFile)
     }
 }

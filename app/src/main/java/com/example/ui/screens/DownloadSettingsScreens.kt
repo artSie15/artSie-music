@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import com.example.R
+import com.example.data.model.AppMode
 import com.example.data.model.AudioCodec
 import com.example.data.model.DownloadLocationMode
 import com.example.data.model.DownloadQuality
@@ -394,44 +395,46 @@ fun DownloadsSettingsHubScreen(
                 testTag = "downloads_row_playlist_template",
                 onClick = onOpenPlaylistTemplate
             )
-            DownloadsCardDivider()
+            if (prefs.appMode == AppMode.ONLINE_AND_LOCAL) {
+                DownloadsCardDivider()
 
-            DownloadsHubRow(
-                icon = Icons.AutoMirrored.Filled.QueueMusic,
-                title = stringResource(R.string.downloads_keep_playlists_updated_title),
-                subtitle = stringResource(R.string.downloads_keep_playlists_updated_desc),
-                testTag = "downloads_row_keep_playlists_updated",
-                onClick = { onUpdatePrefs { it.copy(keepPlaylistsUpdated = !it.keepPlaylistsUpdated) } },
-                trailingContent = {
-                    Switch(
-                        checked = prefs.keepPlaylistsUpdated,
-                        onCheckedChange = { checked ->
-                            onUpdatePrefs { it.copy(keepPlaylistsUpdated = checked) }
-                        },
-                        colors = switchColors,
-                        modifier = Modifier.testTag("downloads_keep_playlists_switch")
-                    )
-                }
-            )
-            DownloadsCardDivider()
+                DownloadsHubRow(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    title = stringResource(R.string.downloads_keep_playlists_updated_title),
+                    subtitle = stringResource(R.string.downloads_keep_playlists_updated_desc),
+                    testTag = "downloads_row_keep_playlists_updated",
+                    onClick = { onUpdatePrefs { it.copy(keepPlaylistsUpdated = !it.keepPlaylistsUpdated) } },
+                    trailingContent = {
+                        Switch(
+                            checked = prefs.keepPlaylistsUpdated,
+                            onCheckedChange = { checked ->
+                                onUpdatePrefs { it.copy(keepPlaylistsUpdated = checked) }
+                            },
+                            colors = switchColors,
+                            modifier = Modifier.testTag("downloads_keep_playlists_switch")
+                        )
+                    }
+                )
+                DownloadsCardDivider()
 
-            DownloadsHubRow(
-                icon = Icons.Filled.FavoriteBorder,
-                title = stringResource(R.string.downloads_liked_songs_title),
-                subtitle = stringResource(R.string.downloads_liked_songs_desc),
-                testTag = "downloads_row_liked_songs",
-                onClick = { onUpdatePrefs { it.copy(downloadLikedSongs = !it.downloadLikedSongs) } },
-                trailingContent = {
-                    Switch(
-                        checked = prefs.downloadLikedSongs,
-                        onCheckedChange = { checked ->
-                            onUpdatePrefs { it.copy(downloadLikedSongs = checked) }
-                        },
-                        colors = switchColors,
-                        modifier = Modifier.testTag("downloads_liked_songs_switch")
-                    )
-                }
-            )
+                DownloadsHubRow(
+                    icon = Icons.Filled.FavoriteBorder,
+                    title = stringResource(R.string.downloads_liked_songs_title),
+                    subtitle = stringResource(R.string.downloads_liked_songs_desc),
+                    testTag = "downloads_row_liked_songs",
+                    onClick = { onUpdatePrefs { it.copy(downloadLikedSongs = !it.downloadLikedSongs) } },
+                    trailingContent = {
+                        Switch(
+                            checked = prefs.downloadLikedSongs,
+                            onCheckedChange = { checked ->
+                                onUpdatePrefs { it.copy(downloadLikedSongs = checked) }
+                            },
+                            colors = switchColors,
+                            modifier = Modifier.testTag("downloads_liked_songs_switch")
+                        )
+                    }
+                )
+            }
         }
     }
 }

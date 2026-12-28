@@ -682,7 +682,8 @@ fun PosterLyricsColumn(
     onSeekToMs: (Long) -> Unit,
     isPlaying: Boolean = true,
     reduceAnimation: Boolean = false,
-    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 42.sp,
+    animationStyle: com.example.data.model.LyricsAnimationStyle = com.example.data.model.LyricsAnimationStyle.KARAOKE_GLOW,
+    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 84.sp,
     modifier: Modifier = Modifier
 ) {
     val livePosMs = if (positionFlow != null) {
@@ -733,17 +734,37 @@ fun PosterLyricsColumn(
                 overflow = TextOverflow.Ellipsis
             )
         } else {
-            com.example.ui.components.TwoLineKaraokeLyricsView(
-                lines = lines,
-                effectivePosMs = effectivePosMs,
-                accentColor = accentColor,
-                textColor = Color.White,
-                reduceAnimation = reduceAnimation,
-                baseFontSize = baseLyricFontSize,
-                onLineClick = onSeekToMs,
-                onOpenFullLyrics = onOpenFullLyrics,
-                modifier = Modifier.fillMaxWidth()
-            )
+            androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val activeWords = remember(lines, activeIdx) {
+                    val text = lines.getOrNull(activeIdx)?.text.orEmpty()
+                    text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                }
+                val longestWordChars = remember(activeWords) {
+                    activeWords.maxOfOrNull { it.length } ?: 1
+                }
+                // Keep the doubled poster size whenever it fits cleanly; shrink only if a very long word would clip
+                val availableWidthSp = maxWidth.value * 0.96f
+                val maxSafeBaseForLongestWord = if (longestWordChars > 0) {
+                    (availableWidthSp / (longestWordChars * 0.72f * 1.25f)).coerceAtLeast(28f)
+                } else {
+                    baseLyricFontSize.value
+                }
+                val fittedBaseFontSize = minOf(baseLyricFontSize.value, maxSafeBaseForLongestWord).sp
+
+                com.example.ui.components.TwoLineKaraokeLyricsView(
+                    lines = lines,
+                    effectivePosMs = effectivePosMs,
+                    accentColor = accentColor,
+                    textColor = Color.White,
+                    reduceAnimation = reduceAnimation,
+                    baseFontSize = fittedBaseFontSize,
+                    animationStyle = animationStyle,
+                    isPosterHeroMode = true,
+                    onLineClick = onSeekToMs,
+                    onOpenFullLyrics = onOpenFullLyrics,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

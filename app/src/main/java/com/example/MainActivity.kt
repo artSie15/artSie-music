@@ -347,6 +347,16 @@ fun ArtSongRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
+    LaunchedEffect(prefs.appMode) {
+        if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY &&
+            (currentTab == TopTab.HOME || currentTab == TopTab.SEARCH)
+        ) {
+            vm.closeBrowseDetail()
+            vm.clearHomeSearch()
+            currentTab = TopTab.LIBRARY
+        }
+    }
+
     LaunchedEffect(openDownloadsRequestCount) {
         if (openDownloadsRequestCount > 0 && openDownloadsRequestCount != lastHandledOpenDownloadsCount) {
             lastHandledOpenDownloadsCount = openDownloadsRequestCount
@@ -645,7 +655,13 @@ fun ArtSongRootApp(
         activePlaylistDetail == null &&
         browseDetailState is BrowseDetailUiState.Hidden
     ) {
-        BackHandler { currentTab = TopTab.HOME }
+        BackHandler {
+            currentTab = if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY) {
+                TopTab.LIBRARY
+            } else {
+                TopTab.HOME
+            }
+        }
     }
 
     val density = LocalDensity.current
@@ -812,7 +828,11 @@ fun ArtSongRootApp(
                         bottomBar = {
                             if (!useSideRail) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                            val navTabsLeading = listOf(TopTab.HOME, TopTab.LIBRARY)
+                                            val navTabsLeading = if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY) {
+                                                listOf(TopTab.LIBRARY)
+                                            } else {
+                                                listOf(TopTab.HOME, TopTab.LIBRARY)
+                                            }
                                             val navTabsTrailing = listOf(TopTab.PARTY, TopTab.SETTINGS)
                                             val navBarItemColors = if (prefs.wallpaperEnabled) {
                                                 NavigationBarItemDefaults.colors(
@@ -911,7 +931,11 @@ fun ArtSongRootApp(
                                         .padding(innerPadding)
                                 ) {
                                     if (useSideRail) {
-                                        val railTabsLeading = listOf(TopTab.HOME, TopTab.LIBRARY)
+                                        val railTabsLeading = if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY) {
+                                            listOf(TopTab.LIBRARY)
+                                        } else {
+                                            listOf(TopTab.HOME, TopTab.LIBRARY)
+                                        }
                                         val railTabsTrailing = listOf(TopTab.PARTY, TopTab.SETTINGS)
                                         val navRailItemColors = if (prefs.wallpaperEnabled) {
                                             NavigationRailItemDefaults.colors(
@@ -1150,7 +1174,13 @@ fun ArtSongRootApp(
                                                 onDownload = { t -> vm.downloadTrack(t) },
                                                 onHideTrack = vm::hideTrack,
                                                 onPrewarmVisibleTracks = vm::prewarmVisibleTracks,
-                                                onBack = { currentTab = TopTab.HOME }
+                                                onBack = {
+                                                    currentTab = if (prefs.appMode == com.example.data.model.AppMode.LOCAL_ONLY) {
+                                                        TopTab.LIBRARY
+                                                    } else {
+                                                        TopTab.HOME
+                                                    }
+                                                }
                                             )
 
                                             TopTab.PARTY -> PartyScreen(
@@ -1158,6 +1188,13 @@ fun ArtSongRootApp(
                                                 queue = playbackState.queue,
                                                 currentIndex = playbackState.currentIndex,
                                                 canUndoQueue = playbackState.canUndoQueueChange,
+                                                authState = googleAuthState,
+                                                serverUrl = prefs.partyServerUrl,
+                                                onSignInGoogle = { showGoogleSignIn = true },
+                                                onSignOutGoogle = vm::signOutGoogle,
+                                                onUpdateServerUrl = { url ->
+                                                    vm.updatePreferences { it.copy(partyServerUrl = url.trim()) }
+                                                },
                                                 onStartParty = vm::startParty,
                                                 onJoinParty = vm::joinParty,
                                                 onLeaveParty = vm::leaveParty,

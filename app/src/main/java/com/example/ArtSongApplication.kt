@@ -78,7 +78,20 @@ class AppContainer(application: Application) {
         logger = logger,
         context = application,
         sharedHttpClient = sharedHttpClient,
-        streamOpeningSeeder = { vid, url -> streamCacheProvider.verifyAndSeedOpening(vid, url) }
+        streamOpeningSeeder = { vid, url -> streamCacheProvider.verifyAndSeedOpening(vid, url) },
+        maxAudioBitrateKbpsProvider = {
+            val prefs = latestPreferences
+            val isUnmeteredOrWifi = runCatching {
+                val cm = application.getSystemService(android.net.ConnectivityManager::class.java)
+                    ?: return@runCatching true
+                val network = cm.activeNetwork ?: return@runCatching true
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching true
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            }.getOrDefault(true)
+            val activeQuality = if (isUnmeteredOrWifi) prefs.wifiStreamQuality else prefs.mobileStreamQuality
+            activeQuality.maxAudioBitrateKbps
+        }
     )
 
     val youTubeMusicRepository = YouTubeMusicRepository(

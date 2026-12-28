@@ -1,0 +1,16 @@
+remove the download option from offline tracks,
+hide this "
+make this features only works on online "keep playlist updates/Download Liked songs" from settings modal.
+
+for App mode when switching to Local it will hide the Online tab,
+improve the Dolby Atmos because the sounds is not that good make it more bassy and loader,
+allow support Opus/webm from online/offline if available,
+
+wired this features if not already wired,
+•Download quality 
+•File and folder template
+•playlist template
+•On wifi
+•On mobile data
+
+test all features if there's still not wired then send the list so i will know what it is.

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HighQuality
@@ -91,9 +92,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -417,6 +421,8 @@ fun LibraryScreen(
     var removeLibraryConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var deleteDeviceConfirmTrack by remember { mutableStateOf<Track?>(null) }
     var pendingSystemDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    var pendingFolderDeleteQueue by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var pendingFolderDeleteMeta by remember { mutableStateOf<Pair<HiddenFolderRecord, List<Track>>?>(null) }
     var removeDownloadConfirmTarget by remember { mutableStateOf<Triple<DownloadTask, Track?, String?>?>(null) }
     var pendingSystemDeleteDownload by remember { mutableStateOf<Triple<DownloadTask, Track, String?>?>(null) }
     var openedGroupDialog by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
@@ -436,6 +442,8 @@ fun LibraryScreen(
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var pendingFolderDeleteAdvanceNonce by remember { mutableStateOf(0) }
     val deleteIntentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -450,11 +458,62 @@ fun LibraryScreen(
             if (targetDownload != null) {
                 onDeleteDownloadFromStorage(targetDownload.first, targetDownload.second, targetDownload.third)
             }
+            val meta = pendingFolderDeleteMeta
+            if (meta != null) {
+                if (pendingFolderDeleteQueue.isEmpty()) {
+                    pendingFolderDeleteMeta = null
+                    onDeleteHiddenFolder(meta.first, meta.second)
+                } else {
+                    pendingFolderDeleteAdvanceNonce += 1
+                }
+            }
+        } else {
+            pendingFolderDeleteQueue = emptyList()
+            pendingFolderDeleteMeta = null
+        }
+    }
+
+    LaunchedEffect(pendingFolderDeleteAdvanceNonce) {
+        if (pendingFolderDeleteAdvanceNonce == 0) return@LaunchedEffect
+        val meta = pendingFolderDeleteMeta ?: return@LaunchedEffect
+        val remaining = pendingFolderDeleteQueue
+        if (remaining.isEmpty()) {
+            pendingFolderDeleteMeta = null
+            onDeleteHiddenFolder(meta.first, meta.second)
+            return@LaunchedEffect
+        }
+        var awaitingNext = false
+        var failedNext = false
+        for ((idx, nextTrack) in remaining.withIndex()) {
+            var paused = false
+            executeDeleteFromMobile(
+                context = context,
+                track = nextTrack,
+                onNeedIntentSender = { sender ->
+                    paused = true
+                    awaitingNext = true
+                    pendingSystemDeleteTrack = nextTrack
+                    pendingFolderDeleteQueue = remaining.drop(idx + 1)
+                    deleteIntentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                },
+                onDeleted = { onFinalizeDeleteFromMobile(nextTrack) },
+                onFailed = { reason ->
+                    failedNext = true
+                    Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                }
+            )
+            if (paused) break
+        }
+        if (!awaitingNext) {
+            pendingFolderDeleteQueue = emptyList()
+            pendingFolderDeleteMeta = null
+            if (!failedNext) {
+                onDeleteHiddenFolder(meta.first, meta.second)
+            }
         }
     }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
 
     val audioTracks = remember(tracks) {
         tracks.filter { !it.hasDirectVideoContainer }
@@ -736,34 +795,39 @@ fun LibraryScreen(
                     ) {
                         items(displayedTracks, key = { it.id }, contentType = { "track_row" }) { track ->
                             val key = "lib_track_${track.id}"
-                            TrackRowItem(
-                                track = track,
-                                isCurrent = track.id == currentTrackId,
-                                sharedKey = key,
-                                isSelectionMode = selectionMode,
-                                isSelected = track.id in selectedTrackIds,
-                                onSelectToggle = { onToggleSelection(track.id) },
-                                onPlay = { onPlayTrack(track, displayedTracks, key) },
-                                onToggleLike = { onToggleLike(track) },
-                                onPlayNext = { onPlayNext(track) },
-                                onAddToQueue = { onAddToQueue(track) },
-                                onDownload = { onDownload(track) },
-                                onEditTags = { editingTrack = track },
-                                onHide = { onHideTrack(track) },
-                                onAddToPlaylist = { playlistPickerTrack = track },
-                                onStartRadio = { onStartRadio(track) },
-                                onChangeArtwork = {
-                                    artworkPickerTrack = track
-                                    artworkPhotoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
-                                onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
-                                onOpenAlbum = { openAlbumForTrack(track) },
-                                onOpenArtist = { openArtistForTrack(track) },
-                                onOpenFolder = { openFolderForTrack(track) }
-                            )
+                            SwipeToHideTrackRow(
+                                enabled = !selectionMode,
+                                onHide = { onHideTrack(track) }
+                            ) {
+                                TrackRowItem(
+                                    track = track,
+                                    isCurrent = track.id == currentTrackId,
+                                    sharedKey = key,
+                                    isSelectionMode = selectionMode,
+                                    isSelected = track.id in selectedTrackIds,
+                                    onSelectToggle = { onToggleSelection(track.id) },
+                                    onPlay = { onPlayTrack(track, displayedTracks, key) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToQueue = { onAddToQueue(track) },
+                                    onDownload = { onDownload(track) },
+                                    onEditTags = { editingTrack = track },
+                                    onHide = { onHideTrack(track) },
+                                    onAddToPlaylist = { playlistPickerTrack = track },
+                                    onStartRadio = { onStartRadio(track) },
+                                    onChangeArtwork = {
+                                        artworkPickerTrack = track
+                                        artworkPhotoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                    onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                    onOpenAlbum = { openAlbumForTrack(track) },
+                                    onOpenArtist = { openArtistForTrack(track) },
+                                    onOpenFolder = { openFolderForTrack(track) }
+                                )
+                            }
                         }
                     }
 
@@ -885,34 +949,39 @@ fun LibraryScreen(
                         }
                         items(videoTracks, key = { it.id }, contentType = { "video_track_row" }) { track ->
                             val key = "lib_video_${track.id}"
-                            TrackRowItem(
-                                track = track,
-                                isCurrent = track.id == currentTrackId,
-                                sharedKey = key,
-                                isSelectionMode = selectionMode,
-                                isSelected = track.id in selectedTrackIds,
-                                onSelectToggle = { onToggleSelection(track.id) },
-                                onPlay = { onPlayTrack(track, videoTracks, key) },
-                                onToggleLike = { onToggleLike(track) },
-                                onPlayNext = { onPlayNext(track) },
-                                onAddToQueue = { onAddToQueue(track) },
-                                onDownload = { onDownload(track) },
-                                onEditTags = { editingTrack = track },
-                                onHide = { onHideTrack(track) },
-                                onAddToPlaylist = { playlistPickerTrack = track },
-                                onStartRadio = { onStartRadio(track) },
-                                onChangeArtwork = {
-                                    artworkPickerTrack = track
-                                    artworkPhotoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
-                                onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
-                                onOpenAlbum = { openAlbumForTrack(track) },
-                                onOpenArtist = { openArtistForTrack(track) },
-                                onOpenFolder = { openFolderForTrack(track) }
-                            )
+                            SwipeToHideTrackRow(
+                                enabled = !selectionMode,
+                                onHide = { onHideTrack(track) }
+                            ) {
+                                TrackRowItem(
+                                    track = track,
+                                    isCurrent = track.id == currentTrackId,
+                                    sharedKey = key,
+                                    isSelectionMode = selectionMode,
+                                    isSelected = track.id in selectedTrackIds,
+                                    onSelectToggle = { onToggleSelection(track.id) },
+                                    onPlay = { onPlayTrack(track, videoTracks, key) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToQueue = { onAddToQueue(track) },
+                                    onDownload = { onDownload(track) },
+                                    onEditTags = { editingTrack = track },
+                                    onHide = { onHideTrack(track) },
+                                    onAddToPlaylist = { playlistPickerTrack = track },
+                                    onStartRadio = { onStartRadio(track) },
+                                    onChangeArtwork = {
+                                        artworkPickerTrack = track
+                                        artworkPhotoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                    onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                    onOpenAlbum = { openAlbumForTrack(track) },
+                                    onOpenArtist = { openArtistForTrack(track) },
+                                    onOpenFolder = { openFolderForTrack(track) }
+                                )
+                            }
                         }
                     }
 
@@ -1308,31 +1377,36 @@ fun LibraryScreen(
                             } else {
                                 items(openedFolder.tracks, key = { it.id }, contentType = { "track_row" }) { track ->
                                     val key = "lib_folder_${openedFolder.path}_${track.id}"
-                                    TrackRowItem(
-                                        track = track,
-                                        isCurrent = track.id == currentTrackId,
-                                        sharedKey = key,
-                                        onPlay = { onPlayTrack(track, openedFolder.tracks, key) },
-                                        onToggleLike = { onToggleLike(track) },
-                                        onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) },
-                                        onDownload = { onDownload(track) },
-                                        onEditTags = { editingTrack = track },
-                                        onHide = { onHideTrack(track) },
-                                        onAddToPlaylist = { playlistPickerTrack = track },
-                                        onStartRadio = { onStartRadio(track) },
-                                        onChangeArtwork = {
-                                            artworkPickerTrack = track
-                                            artworkPhotoPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        },
-                                        onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
-                                        onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
-                                        onOpenAlbum = { openAlbumForTrack(track) },
-                                        onOpenArtist = { openArtistForTrack(track) },
-                                        onOpenFolder = { openFolderForTrack(track) }
-                                    )
+                                    SwipeToHideTrackRow(
+                                        enabled = true,
+                                        onHide = { onHideTrack(track) }
+                                    ) {
+                                        TrackRowItem(
+                                            track = track,
+                                            isCurrent = track.id == currentTrackId,
+                                            sharedKey = key,
+                                            onPlay = { onPlayTrack(track, openedFolder.tracks, key) },
+                                            onToggleLike = { onToggleLike(track) },
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onDownload = { onDownload(track) },
+                                            onEditTags = { editingTrack = track },
+                                            onHide = { onHideTrack(track) },
+                                            onAddToPlaylist = { playlistPickerTrack = track },
+                                            onStartRadio = { onStartRadio(track) },
+                                            onChangeArtwork = {
+                                                artworkPickerTrack = track
+                                                artworkPhotoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                            onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                            onOpenAlbum = { openAlbumForTrack(track) },
+                                            onOpenArtist = { openArtistForTrack(track) },
+                                            onOpenFolder = { openFolderForTrack(track) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2033,7 +2107,7 @@ fun LibraryScreen(
                                             modifier = Modifier.testTag("delete_hidden_folder_${folder.displayName}")
                                         ) {
                                             Icon(
-                                                Icons.Filled.Delete,
+                                                Icons.Filled.DeleteForever,
                                                 contentDescription = stringResource(R.string.hidden_delete_cd),
                                                 tint = MaterialTheme.colorScheme.error
                                             )
@@ -2155,7 +2229,7 @@ fun LibraryScreen(
                                         modifier = Modifier.testTag("delete_hidden_track_${track.id}")
                                     ) {
                                         Icon(
-                                            Icons.Filled.Delete,
+                                            Icons.Filled.DeleteForever,
                                             contentDescription = stringResource(R.string.hidden_delete_cd),
                                             tint = MaterialTheme.colorScheme.error
                                         )
@@ -2234,7 +2308,7 @@ fun LibraryScreen(
         )
     }
 
-    // Delete Hidden Folder Confirmation Dialog
+    // Delete Hidden Folder from Storage Confirmation Dialog
     deleteHiddenFolderConfirm?.let { (folder, folderTracks) ->
         AlertDialog(
             onDismissRequest = { deleteHiddenFolderConfirm = null },
@@ -2244,7 +2318,39 @@ fun LibraryScreen(
                 Button(
                     onClick = {
                         deleteHiddenFolderConfirm = null
-                        onDeleteHiddenFolder(folder, folderTracks)
+                        val deletables = folderTracks.filter { isTrackDeletableFromMobile(it) }
+                        if (deletables.isEmpty()) {
+                            onDeleteHiddenFolder(folder, folderTracks)
+                        } else {
+                            scope.launch {
+                                var awaitingSystemPrompt = false
+                                var failedAny = false
+                                for ((idx, t) in deletables.withIndex()) {
+                                    var pausedForPrompt = false
+                                    executeDeleteFromMobile(
+                                        context = context,
+                                        track = t,
+                                        onNeedIntentSender = { sender ->
+                                            pausedForPrompt = true
+                                            awaitingSystemPrompt = true
+                                            pendingSystemDeleteTrack = t
+                                            pendingFolderDeleteMeta = folder to folderTracks
+                                            pendingFolderDeleteQueue = deletables.drop(idx + 1)
+                                            deleteIntentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                        },
+                                        onDeleted = { onFinalizeDeleteFromMobile(t) },
+                                        onFailed = { reason ->
+                                            failedAny = true
+                                            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                    if (pausedForPrompt) break
+                                }
+                                if (!awaitingSystemPrompt && !failedAny) {
+                                    onDeleteHiddenFolder(folder, folderTracks)
+                                }
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -2258,7 +2364,7 @@ fun LibraryScreen(
         )
     }
 
-    // Delete Hidden Track Confirmation Dialog
+    // Delete Hidden Track from Storage Confirmation Dialog
     deleteHiddenTrackConfirm?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteHiddenTrackConfirm = null },
@@ -2268,7 +2374,24 @@ fun LibraryScreen(
                 Button(
                     onClick = {
                         deleteHiddenTrackConfirm = null
-                        onDeleteTrack(target)
+                        if (isTrackDeletableFromMobile(target)) {
+                            scope.launch {
+                                executeDeleteFromMobile(
+                                    context = context,
+                                    track = target,
+                                    onNeedIntentSender = { sender ->
+                                        pendingSystemDeleteTrack = target
+                                        deleteIntentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                    },
+                                    onDeleted = { onFinalizeDeleteFromMobile(target) },
+                                    onFailed = { reason ->
+                                        Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                        } else {
+                            onDeleteTrack(target)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -2927,3 +3050,70 @@ private fun LibraryFastScrollBar(
         }
     }
 }
+
+@Composable
+private fun SwipeToHideTrackRow(
+    enabled: Boolean,
+    onHide: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    if (!enabled) {
+        content()
+        return
+    }
+    val haptic = LocalHapticFeedback.current
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onHide()
+                true
+            } else {
+                false
+            }
+        }
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            val isRevealed = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val bgColor = if (isRevealed) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
+            } else {
+                Color.Transparent
+            }
+            val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                if (isRevealed) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff,
+                        contentDescription = stringResource(R.string.hidden_move_to_hidden_swipe),
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(R.string.hidden_move_to_hidden_swipe),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = contentColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        },
+        content = { content() }
+    )
+}
+

@@ -35,8 +35,8 @@ enum class HomeMusicSource(val label: String) {
 @Serializable
 enum class NowPlayingSkin(val label: String) {
     DEFAULT("Default"),
-    VINYL("Vinyl"),
     POSTER("Poster"),
+    VINYL("Vinyl"),
     SPEAKER("Speaker")
 }
 
@@ -191,7 +191,7 @@ data class UserPreferences(
     val wifiStreamQuality: DownloadQuality = DownloadQuality.LOSSLESS,
     val mobileStreamQuality: DownloadQuality = DownloadQuality.LOSSLESS,
     val dolbyAtmosEnabled: Boolean = false,
-    val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.VINYL,
+    val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.DEFAULT,
     val vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
     val speakerDesign: SpeakerDesign = SpeakerDesign.STUDIO_WOOFER,
     val spinCoverArt: Boolean = true,
@@ -264,6 +264,7 @@ data class UserPreferences(
     val ignoreShortAudioSeconds: Int = 15,
     val songCacheLimitMb: Int = 512,
     val showCachedSongsFolder: Boolean = false,
+    val partyServerUrl: String = "",
     val activeProfileName: String = "Primary Listener"
 ) {
     val normalizedEqBands: List<Float>

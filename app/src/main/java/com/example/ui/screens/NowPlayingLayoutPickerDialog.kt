@@ -403,7 +403,7 @@ fun NowPlayingLayoutPickerDialog(
 
                     Spacer(Modifier.height(if (isLandscape) 12.dp else 16.dp))
 
-                    // Segmented capsule control: Default | Vinyl | Poster | Speaker
+                    // Segmented capsule control: Default | Poster | Vinyl | Speaker
                     Surface(
                         color = PickerSegmentTrackBg,
                         shape = RoundedCornerShape(999.dp),

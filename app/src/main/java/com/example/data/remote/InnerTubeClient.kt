@@ -73,7 +73,8 @@ class InnerTubeClient(
     private val logger: DiagnosticLogger,
     context: Context? = null,
     sharedHttpClient: OkHttpClient? = null,
-    private val streamOpeningSeeder: ((videoId: String?, url: String) -> Boolean)? = null
+    private val streamOpeningSeeder: ((videoId: String?, url: String) -> Boolean)? = null,
+    private val maxAudioBitrateKbpsProvider: (() -> Int?)? = null
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -2941,7 +2942,7 @@ class InnerTubeClient(
         }
 
         // 1. Prefer audio-only adaptive streams with url or signatureCipher
-        val audioCandidates = (adaptive + progressive)
+        val rawAudioCandidates = (adaptive + progressive)
             .mapNotNull { it as? JsonObject }
             .filter { fmt ->
                 val mime = fmt["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2950,12 +2951,10 @@ class InnerTubeClient(
                     !fmt["cipher"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
                 (hasUrl || hasCipher) && mime.startsWith("audio/")
             }
-            .sortedByDescending { fmt ->
-                val br = fmt["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
-                val mime = fmt["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val opusBonus = if (mime.contains("opus", ignoreCase = true)) 15_000 else 0
-                br + opusBonus
-            }
+        val audioCandidates = selectAudioStreamCandidates(
+            candidates = rawAudioCandidates,
+            maxAudioBitrateKbps = maxAudioBitrateKbpsProvider?.invoke()
+        )
 
         for (fmt in audioCandidates.take(6)) {
             val rawUrl = fmt["url"]?.jsonPrimitive?.contentOrNull
@@ -4089,6 +4088,36 @@ class InnerTubeClient(
                 matchesClientTag(url, "MWEB") -> USER_AGENT_MWEB
                 isYouTubeHlsUrl(url) -> USER_AGENT_IOS
                 else -> USER_AGENT_WEB
+            }
+        }
+
+        internal fun selectAudioStreamCandidates(
+            candidates: List<JsonObject>,
+            maxAudioBitrateKbps: Int?
+        ): List<JsonObject> {
+            if (candidates.isEmpty()) return emptyList()
+            val scored: (JsonObject) -> Int = { fmt ->
+                val br = fmt["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+                val mime = fmt["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val opusBonus = if (mime.contains("opus", ignoreCase = true)) 15_000 else 0
+                br + opusBonus
+            }
+            if (maxAudioBitrateKbps == null || maxAudioBitrateKbps <= 0) {
+                return candidates.sortedByDescending(scored)
+            }
+            val maxBps = maxAudioBitrateKbps * 1000
+            val withinCap = candidates.filter { fmt ->
+                val br = fmt["averageBitrate"]?.jsonPrimitive?.intOrNull
+                    ?.takeIf { it > 0 }
+                    ?: fmt["bitrate"]?.jsonPrimitive?.intOrNull
+                    ?: 0
+                br in 1..maxBps
+            }
+            val overCap = candidates.filterNot { it in withinCap }
+            return if (withinCap.isNotEmpty()) {
+                withinCap.sortedByDescending(scored) + overCap.sortedBy { it["bitrate"]?.jsonPrimitive?.intOrNull ?: Int.MAX_VALUE }
+            } else {
+                candidates.sortedBy { it["bitrate"]?.jsonPrimitive?.intOrNull ?: Int.MAX_VALUE }
             }
         }
 

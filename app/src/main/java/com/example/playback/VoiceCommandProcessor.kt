@@ -2,8 +2,16 @@ package com.example.playback
 
 import java.util.Locale
 
+enum class VoicePlayTarget {
+    TITLE,
+    ARTIST,
+    ALBUM,
+    PLAYLIST
+}
+
 sealed interface VoiceCommandAction {
     data class PlayQuery(val query: String) : VoiceCommandAction
+    data class PlayTyped(val targetType: VoicePlayTarget, val query: String) : VoiceCommandAction
     data object PlayCurrentOrResume : VoiceCommandAction
     data class PlayNextQuery(val query: String) : VoiceCommandAction
     data class SearchQuery(val query: String, val sourceKey: String? = null) : VoiceCommandAction
@@ -183,7 +191,27 @@ object VoiceCommandProcessor {
             if (query.isNotBlank()) return VoiceCommandAction.SearchQuery(query)
         }
 
-        // 9. Play <song / artist>
+        // 9. Play explicit title / artist / album / playlist
+        val typedPlayMatch = Regex(
+            """^(?:play|put on|listen to)\s+(?:the\s+|my\s+)?(title|song|track|artist|songs?\s+by|tracks?\s+by|music\s+by|album|playlist)(?:\s+(.+))?$"""
+        ).find(normalized)
+        if (typedPlayMatch != null) {
+            val keyword = typedPlayMatch.groupValues[1]
+            val targetType = when {
+                keyword == "artist" || keyword.endsWith("by") -> VoicePlayTarget.ARTIST
+                keyword == "album" -> VoicePlayTarget.ALBUM
+                keyword == "playlist" -> VoicePlayTarget.PLAYLIST
+                else -> VoicePlayTarget.TITLE
+            }
+            val query = typedPlayMatch.groupValues[2]
+                .replace(Regex("""\s+(?:please|now)$"""), "")
+                .trim()
+            if (query.isNotBlank() && query !in setOf("this", "music", "something")) {
+                return VoiceCommandAction.PlayTyped(targetType, query)
+            }
+        }
+
+        // 10. Play <song / artist / album / playlist>
         val playMatch = Regex("""^(?:play|put on|listen to)\s+(.+)$""").find(normalized)
         if (playMatch != null) {
             val candidate = cleanSongQuery(playMatch.groupValues[1])
@@ -196,13 +224,13 @@ object VoiceCommandProcessor {
 
         return VoiceCommandAction.Unknown(
             raw,
-            "Try Play <song name>, Adjust volume to 60%, Next song, or Pause."
+            "Try Play <title/artist/album/playlist>, Volume 60%, Next song, or Pause."
         )
     }
 
     private fun cleanSongQuery(segment: String): String {
         return segment
-            .replace(Regex("""^(?:the song|this song|song|the track|track|music by)\s+"""), "")
+            .replace(Regex("""^(?:the song|this song|song|the title|title|the track|track|music by|the artist|artist|the album|my album|album|the playlist|my playlist|playlist)\s+"""), "")
             .replace(Regex("""\s+(?:please|now)$"""), "")
             .trim()
     }

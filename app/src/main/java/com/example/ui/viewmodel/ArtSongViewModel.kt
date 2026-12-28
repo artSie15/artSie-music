@@ -13,6 +13,7 @@ import com.example.data.local.GoogleAuthState
 import com.example.data.local.HiddenFolderRecord
 import com.example.data.local.IntegrationsUiState
 import com.example.data.model.AddonServer
+import com.example.data.model.AppMode
 import com.example.data.model.AudioPipelineState
 import com.example.data.model.BrowseCollectionDetail
 import com.example.data.model.BrowseDetailUiState
@@ -776,7 +777,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val saved = container.youTubeMusicRepository.likeOrSaveSong(song)
-            if (saved.isLiked && preferences.value.downloadLikedSongs) {
+            if (saved.isLiked && preferences.value.appMode == AppMode.ONLINE_AND_LOCAL && preferences.value.downloadLikedSongs) {
                 enqueueAutoDownloadIfMissing(saved)
             }
             _statusBanner.value = if (saved.isLiked) "Liked '${song.title}'" else "Removed '${song.title}' from Liked"
@@ -1085,10 +1086,15 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 }
                 refreshStorageStats()
             }
-            if (!prev.downloadLikedSongs && latest.downloadLikedSongs) {
+            if (latest.wifiStreamQuality != prev.wifiStreamQuality ||
+                latest.mobileStreamQuality != prev.mobileStreamQuality
+            ) {
+                container.youTubeMusicRepository.clearStreamCache()
+            }
+            if (latest.appMode == AppMode.ONLINE_AND_LOCAL && !prev.downloadLikedSongs && latest.downloadLikedSongs) {
                 syncLikedSongsDownloads()
             }
-            if (!prev.keepPlaylistsUpdated && latest.keepPlaylistsUpdated) {
+            if (latest.appMode == AppMode.ONLINE_AND_LOCAL && !prev.keepPlaylistsUpdated && latest.keepPlaylistsUpdated) {
                 syncDownloadedPlaylistsIfDue(force = true)
             }
         }
@@ -1156,7 +1162,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun syncLikedSongsDownloads() {
         viewModelScope.launch {
             val prefs = preferences.value
-            if (!prefs.downloadLikedSongs) return@launch
+            if (prefs.appMode != AppMode.ONLINE_AND_LOCAL || !prefs.downloadLikedSongs) return@launch
             if (prefs.downloadWifiOnly && !container.downloadManager.isWifiConnected()) {
                 _statusBanner.value = "Liked songs download waiting for Wi-Fi"
                 return@launch
@@ -1178,7 +1184,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun syncDownloadedPlaylistsIfDue(force: Boolean = false) {
         viewModelScope.launch {
             val prefs = preferences.value
-            if (!prefs.keepPlaylistsUpdated) return@launch
+            if (prefs.appMode != AppMode.ONLINE_AND_LOCAL || !prefs.keepPlaylistsUpdated) return@launch
             val twelveHoursMs = 12L * 60L * 60L * 1000L
             val now = System.currentTimeMillis()
             if (!force && now - prefs.lastPlaylistDownloadSyncMs < twelveHoursMs) return@launch
@@ -1368,6 +1374,24 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         onSetNowPlayingOpen: (Boolean) -> Unit = {}
     ): VoiceCommandOutcome {
         return when (val action = VoiceCommandProcessor.parse(rawText)) {
+            is VoiceCommandAction.PlayTyped -> {
+                val match = findTracksForTypedVoiceQuery(action.targetType, action.query)
+                if (match != null) {
+                    val (chosen, queue, label) = match
+                    playTrack(chosen, queue)
+                    val msg = "Playing $label"
+                    _statusBanner.value = msg
+                    VoiceCommandOutcome(true, msg)
+                } else {
+                    val typeLabel = action.targetType.name.lowercase()
+                    VoiceCommandOutcome(
+                        success = false,
+                        message = "Could not find $typeLabel matching \"${action.query}\".",
+                        unknownQuery = action.query
+                    )
+                }
+            }
+
             is VoiceCommandAction.PlayQuery -> {
                 val match = findTracksForVoiceQuery(action.query)
                 if (match != null) {
@@ -1594,15 +1618,146 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun findTracksForTypedVoiceQuery(
+        targetType: com.example.playback.VoicePlayTarget,
+        query: String
+    ): Triple<Track, List<Track>, String>? {
+        val localPool = (visibleTracks.value + recentlyPlayedTracks.value).distinctBy { it.id }
+        val qLower = query.lowercase()
+        when (targetType) {
+            com.example.playback.VoicePlayTarget.TITLE -> {
+                val localTitleMatches = localPool.filter {
+                    it.title.equals(query, ignoreCase = true) || it.title.lowercase().contains(qLower)
+                }
+                val bestLocal = localTitleMatches.firstOrNull { it.title.equals(query, ignoreCase = true) }
+                    ?: localTitleMatches.firstOrNull()
+                if (bestLocal != null) {
+                    return Triple(bestLocal, localTitleMatches, "${bestLocal.title} — ${bestLocal.artist}")
+                }
+                val homeTracks = (homeFeedState.value as? HomeFeedUiState.Loaded)?.shelves.orEmpty()
+                    .flatMap { it.items }.filter { !it.videoId.isNullOrBlank() }.map { it.toTrack() }.distinctBy { it.id }
+                val homeTitleMatches = homeTracks.filter { it.title.lowercase().contains(qLower) }
+                val bestHome = homeTitleMatches.firstOrNull { it.title.equals(query, ignoreCase = true) }
+                    ?: homeTitleMatches.firstOrNull()
+                if (bestHome != null) {
+                    return Triple(bestHome, homeTitleMatches, "${bestHome.title} — ${bestHome.artist}")
+                }
+                val bundle = container.streamingClient.searchStreaming(query, addonServers.value)
+                if (bundle.tracks.isNotEmpty()) {
+                    _onlineResults.value = bundle.tracks
+                    _onlineSourceNote.value = bundle.sourceNote
+                    val first = bundle.tracks.first()
+                    return Triple(first, bundle.tracks, "${first.title} — ${first.artist}")
+                }
+                return null
+            }
+
+            com.example.playback.VoicePlayTarget.ARTIST -> {
+                val localArtistMatches = localPool.filter {
+                    it.artist.equals(query, ignoreCase = true) || it.artist.lowercase().contains(qLower)
+                }
+                if (localArtistMatches.isNotEmpty()) {
+                    val ordered = localArtistMatches.sortedWith(
+                        compareByDescending<Track> { it.artist.equals(query, ignoreCase = true) }
+                            .thenBy { it.album.lowercase() }
+                            .thenBy { it.trackNumber }
+                    )
+                    val first = ordered.first()
+                    return Triple(first, ordered, "${first.artist}: ${first.title}")
+                }
+                val homeTracks = (homeFeedState.value as? HomeFeedUiState.Loaded)?.shelves.orEmpty()
+                    .flatMap { it.items }.filter { !it.videoId.isNullOrBlank() }.map { it.toTrack() }.distinctBy { it.id }
+                val homeArtistMatches = homeTracks.filter { it.artist.lowercase().contains(qLower) }
+                if (homeArtistMatches.isNotEmpty()) {
+                    val first = homeArtistMatches.first()
+                    return Triple(first, homeArtistMatches, "${first.artist}: ${first.title}")
+                }
+                val bundle = container.streamingClient.searchStreaming(query, addonServers.value)
+                if (bundle.tracks.isNotEmpty()) {
+                    _onlineResults.value = bundle.tracks
+                    _onlineSourceNote.value = bundle.sourceNote
+                    val first = bundle.tracks.first()
+                    return Triple(first, bundle.tracks, "${first.artist}: ${first.title}")
+                }
+                return null
+            }
+
+            com.example.playback.VoicePlayTarget.ALBUM -> {
+                val localAlbumMatches = localPool.filter {
+                    it.album.equals(query, ignoreCase = true) || it.album.lowercase().contains(qLower)
+                }.sortedBy { it.trackNumber }
+                if (localAlbumMatches.isNotEmpty()) {
+                    val first = localAlbumMatches.first()
+                    val albumName = first.album.ifBlank { query }
+                    return Triple(first, localAlbumMatches, "album $albumName")
+                }
+                val homeTracks = (homeFeedState.value as? HomeFeedUiState.Loaded)?.shelves.orEmpty()
+                    .flatMap { it.items }.filter { !it.videoId.isNullOrBlank() }.map { it.toTrack() }.distinctBy { it.id }
+                val homeAlbumMatches = homeTracks.filter { it.album.lowercase().contains(qLower) }
+                    .sortedBy { it.trackNumber }
+                if (homeAlbumMatches.isNotEmpty()) {
+                    val first = homeAlbumMatches.first()
+                    return Triple(first, homeAlbumMatches, "album ${first.album.ifBlank { query }}")
+                }
+                val bundle = container.streamingClient.searchStreaming("$query album", addonServers.value)
+                if (bundle.tracks.isNotEmpty()) {
+                    _onlineResults.value = bundle.tracks
+                    _onlineSourceNote.value = bundle.sourceNote
+                    val first = bundle.tracks.first()
+                    return Triple(first, bundle.tracks, "album $query")
+                }
+                return null
+            }
+
+            com.example.playback.VoicePlayTarget.PLAYLIST -> {
+                val allPlaylists = playlists.value
+                val matchedPlaylist = allPlaylists.firstOrNull { it.name.equals(query, ignoreCase = true) }
+                    ?: allPlaylists.firstOrNull { it.name.lowercase().contains(qLower) }
+                if (matchedPlaylist != null) {
+                    val tracksInPlaylist = playlistTracksMap.value[matchedPlaylist.id].orEmpty()
+                    val first = tracksInPlaylist.firstOrNull()
+                    if (first != null) {
+                        return Triple(first, tracksInPlaylist, "playlist ${matchedPlaylist.name}")
+                    }
+                }
+                return null
+            }
+        }
+    }
+
     private suspend fun findTracksForVoiceQuery(query: String): Pair<Track, List<Track>>? {
         val localPool = (visibleTracks.value + recentlyPlayedTracks.value).distinctBy { it.id }
+        val qLower = query.lowercase()
         val localMatches = localPool.filter { SearchNormalizer.matchesTrack(it, query) }
-        val strongLocal = localMatches.firstOrNull {
+        val strongTitleLocal = localMatches.firstOrNull {
             it.title.equals(query, ignoreCase = true) ||
                 it.title.contains(query, ignoreCase = true)
         }
-        if (strongLocal != null) {
-            return strongLocal to localMatches
+        if (strongTitleLocal != null) {
+            return strongTitleLocal to localMatches
+        }
+
+        val strongArtistLocal = localPool.filter {
+            it.artist.equals(query, ignoreCase = true) || it.artist.lowercase().contains(qLower)
+        }
+        if (strongArtistLocal.isNotEmpty()) {
+            return strongArtistLocal.first() to strongArtistLocal
+        }
+
+        val strongAlbumLocal = localPool.filter {
+            it.album.equals(query, ignoreCase = true) || it.album.lowercase().contains(qLower)
+        }.sortedBy { it.trackNumber }
+        if (strongAlbumLocal.isNotEmpty()) {
+            return strongAlbumLocal.first() to strongAlbumLocal
+        }
+
+        val matchedPlaylist = playlists.value.firstOrNull { it.name.equals(query, ignoreCase = true) }
+            ?: playlists.value.firstOrNull { it.name.lowercase().contains(qLower) }
+        if (matchedPlaylist != null) {
+            val pTracks = playlistTracksMap.value[matchedPlaylist.id].orEmpty()
+            if (pTracks.isNotEmpty()) {
+                return pTracks.first() to pTracks
+            }
         }
 
         val loadedHome = (homeFeedState.value as? HomeFeedUiState.Loaded)?.shelves.orEmpty()
@@ -1651,12 +1806,12 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 val safeArt = OpenMusicFeedHelper.scrubTokenizedUrl(track.artworkUri)
                 val upserted = track.copy(uri = stableUri, artworkUri = safeArt, isLiked = true, likeOrder = order)
                 trackDao.upsertTrack(upserted)
-                if (preferences.value.downloadLikedSongs) {
+                if (preferences.value.appMode == AppMode.ONLINE_AND_LOCAL && preferences.value.downloadLikedSongs) {
                     enqueueAutoDownloadIfMissing(upserted)
                 }
             } else {
                 trackDao.setLiked(track.id, nextLiked, order)
-                if (nextLiked && preferences.value.downloadLikedSongs) {
+                if (nextLiked && preferences.value.appMode == AppMode.ONLINE_AND_LOCAL && preferences.value.downloadLikedSongs) {
                     enqueueAutoDownloadIfMissing(existing ?: track.copy(isLiked = true))
                 }
             }
@@ -2319,10 +2474,17 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openDownloadOptions(track: Track, playlistName: String? = null) {
+        if (track.sourceType == SourceType.LOCAL ||
+            track.uri.startsWith("file://") ||
+            track.uri.startsWith("content://")
+        ) {
+            _statusBanner.value = "This track is already stored offline"
+            return
+        }
         val enrichedTrack = applyPreloadedMetadata(track)
         val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(enrichedTrack)
         val isOnlineWithDynamicFormats = enrichedTrack.isYouTubeMusicTrack || enrichedTrack.isOpenMusicTrack
-        val initialFormats = if (enrichedTrack.isYouTubeMusicTrack || defaultAudio.isWebmFormat) {
+        val initialFormats = if (enrichedTrack.isYouTubeMusicTrack) {
             emptyList()
         } else {
             listOf(defaultAudio)
@@ -2352,20 +2514,18 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             result.fold(
                 onSuccess = { resolved ->
                     val option = DownloadFormatOption.defaultAudioOptionForTrack(resolved)
-                    val visible = listOf(option).filterNot { it.isWebmFormat }
+                    val visible = listOf(option)
                     _downloadSheetState.value = current.copy(
                         track = resolved,
                         isLoadingFormats = false,
                         formats = visible,
                         selectedFormatId = visible.firstOrNull()?.id,
-                        errorMessage = if (visible.isEmpty()) "No supported audio format available for this track." else null
+                        errorMessage = null
                     )
                 },
                 onFailure = { err ->
                     val fallback = DownloadFormatOption.defaultAudioOptionForTrack(current.track)
-                        .takeUnless { it.isWebmFormat }
-                    val fallbackList = current.formats.filterNot { it.isWebmFormat }
-                        .ifEmpty { listOfNotNull(fallback) }
+                    val fallbackList = current.formats.ifEmpty { listOf(fallback) }
                     _downloadSheetState.value = current.copy(
                         isLoadingFormats = false,
                         formats = fallbackList,
@@ -2401,13 +2561,11 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             if (current.track.id != track.id) return@launch
             result.fold(
                 onSuccess = { fetched ->
-                    val visibleFetched = fetched.filterNot { it.isWebmFormat }
                     val defaultAudio = DownloadFormatOption.defaultAudioOptionForTrack(track)
-                        .takeUnless { it.isWebmFormat }
-                    val merged = if (visibleFetched.any { !it.isVideo } || defaultAudio == null) {
-                        visibleFetched
+                    val merged = if (fetched.any { !it.isVideo }) {
+                        fetched
                     } else {
-                        listOf(defaultAudio) + visibleFetched
+                        listOf(defaultAudio) + fetched
                     }
                     val keepSelected = current.selectedFormatId?.takeIf { id -> merged.any { it.id == id } }
                     val defaultSelected = keepSelected
@@ -2421,11 +2579,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     )
                 },
                 onFailure = { err ->
-                    val fallbackAudio = DownloadFormatOption.defaultAudioOptionForTrack(track)
-                        .takeUnless { it.isWebmFormat }
-                        ?.let(::listOf)
-                        .orEmpty()
-                    val existing = current.formats.filterNot { it.isWebmFormat }.ifEmpty { fallbackAudio }
+                    val fallbackAudio = listOf(DownloadFormatOption.defaultAudioOptionForTrack(track))
+                    val existing = current.formats.ifEmpty { fallbackAudio }
                     _downloadSheetState.value = current.copy(
                         isLoadingFormats = false,
                         formats = existing,
@@ -2452,7 +2607,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectDownloadFormat(formatId: String) {
         val current = _downloadSheetState.value ?: return
-        if (current.formats.any { it.id == formatId && !it.isWebmFormat }) {
+        if (current.formats.any { it.id == formatId }) {
             _downloadSheetState.value = current.copy(selectedFormatId = formatId)
         }
     }

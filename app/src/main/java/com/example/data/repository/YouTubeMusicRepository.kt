@@ -478,6 +478,13 @@ class YouTubeMusicRepository(
         markStreamFailed(track, track.uri)
     }
 
+    fun clearStreamCache() {
+        streamCache.clear()
+        resolveAttemptedAtMs.clear()
+        openingBufferedAtMs.clear()
+        _readyStreamVideoIds.value = emptySet()
+    }
+
     private fun ensureVideoCacheLoaded() {
         if (videoCacheLoadedFromDisk) return
         synchronized(videoCacheFile) {

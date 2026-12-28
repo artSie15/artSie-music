@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.LyricLine
 import com.example.data.model.LyricWord
+import com.example.data.model.LyricsAnimationStyle
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
@@ -63,6 +66,8 @@ import kotlin.math.sin
 private val WHITESPACE_REGEX = Regex("\\s+")
 private val RISE_ENTER_EASE = CubicBezierEasing(0.16f, 1.0f, 0.28f, 1.0f)
 private val RISE_EXIT_EASE = CubicBezierEasing(0.32f, 0.0f, 0.22f, 1.0f)
+private val SPRING_OVERSHOOT_EASE = CubicBezierEasing(0.30f, 1.48f, 0.54f, 1.0f)
+private val SPRING_EXIT_EASE = CubicBezierEasing(0.42f, 0.0f, 0.78f, 0.20f)
 private val INTERLUDE_DOT_EASE = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
 private const val LINE_ENTER_DURATION_MS = 620
@@ -94,10 +99,9 @@ private fun getCachedBlurEffect(radiusPx: Float): ComposeRenderEffect? {
 }
 
 /**
- * 5 discrete editorial scale tiers for Rise & Glow kinetic typography,
- * matching the bold hero-word / compact-connector contrast in the video reference.
+ * Legacy constant kept for API compatibility.
  */
-val KARAOKE_WORD_SIZE_TIERS = floatArrayOf(1.78f, 1.28f, 1.00f, 0.82f, 0.68f)
+val KARAOKE_WORD_SIZE_TIERS = floatArrayOf(1.36f, 1.00f, 1.00f, 1.00f, 1.00f)
 
 private val COMMON_CONNECTOR_WORDS = setOf(
     "sa", "ng", "na", "ni", "si", "ay", "ko", "mo", "ka", "pa", "ba", "at", "o",
@@ -105,50 +109,19 @@ private val COMMON_CONNECTOR_WORDS = setOf(
 )
 
 /**
- * Returns one of 5 deterministic editorial size multipliers for a lyric word.
- * Gives punchy content words strong hero presence (1.52x / 1.24x) while keeping
- * tiny connectors & filler words restrained (0.76x / 0.88x) on a shared baseline.
+ * Returns normal uniform size (1.0f) for regular lyrics, and boosts only the single
+ * hero word per line when [isPosterHeroMode] is enabled in the Poster layout.
  */
 fun karaokeWordSizeMultiplier(
     wordText: String,
     lineIndex: Int,
     wordIndex: Int,
-    lineWords: List<String> = emptyList()
+    lineWords: List<String> = emptyList(),
+    isPosterHeroMode: Boolean = false
 ): Float {
-    val clean = wordText.trim { !it.isLetterOrDigit() }
-    val lower = clean.lowercase()
-    val letters = clean.length
-
-    val tierIdx = if (lineWords.isNotEmpty()) {
-        val heroIndex = pickLineHeroWordIndex(lineWords, lineIndex)
-        when {
-            wordIndex == heroIndex -> 0
-            letters <= 2 && lower in COMMON_CONNECTOR_WORDS -> {
-                val roll = abs(stableWordHash(lower, lineIndex, wordIndex)) % 4
-                if (roll == 0) 3 else 4
-            }
-            letters <= 2 -> 3
-            else -> {
-                val h = abs(stableWordHash(lower, lineIndex, wordIndex))
-                val secondaryBoost = wordIndex == lineWords.lastIndex && lineWords.size >= 4 && h % 2 == 0
-                when {
-                    secondaryBoost -> 1
-                    letters <= 4 -> if (h % 3 == 0) 1 else if (h % 3 == 1) 2 else 3
-                    letters <= 6 -> if (h % 3 == 0) 1 else 2
-                    else -> if (h % 2 == 0) 2 else 3
-                }
-            }
-        }
-    } else {
-        when {
-            letters <= 2 && lower in COMMON_CONNECTOR_WORDS -> 4
-            letters <= 2 -> 3
-            letters in 3..4 -> if (abs(stableWordHash(lower, lineIndex, wordIndex)) % 3 == 0) 0 else 2
-            letters <= 6 -> if (abs(stableWordHash(lower, lineIndex, wordIndex)) % 3 == 0) 1 else 2
-            else -> 3
-        }
-    }
-    return KARAOKE_WORD_SIZE_TIERS[tierIdx.coerceIn(0, KARAOKE_WORD_SIZE_TIERS.lastIndex)]
+    if (!isPosterHeroMode || lineWords.isEmpty()) return 1.0f
+    val heroIndex = pickLineHeroWordIndex(lineWords, lineIndex)
+    return if (wordIndex == heroIndex) 1.36f else 1.0f
 }
 
 internal fun pickLineHeroWordIndex(words: List<String>, lineIndex: Int): Int {
@@ -158,7 +131,7 @@ internal fun pickLineHeroWordIndex(words: List<String>, lineIndex: Int): Int {
         clean.length >= 3 && clean !in COMMON_CONNECTOR_WORDS
     }
     val pool = if (contentIndices.isNotEmpty()) contentIndices else words.indices.toList()
-    // Deterministically vary which content word becomes the oversized hero word on each line
+    // Deterministically vary which content word becomes the single bigger hero word on each line
     val seed = abs(stableWordHash(words.joinToString("|"), lineIndex, pool.size))
     return pool[seed % pool.size]
 }
@@ -170,10 +143,6 @@ private fun stableWordHash(word: String, lineIndex: Int, wordIndex: Int): Int {
     return h xor (h ushr 15)
 }
 
-/**
- * Kept for API compatibility; Rise & Glow anchors lyrics cleanly at the bottom-left
- * baseline without random vertical line jumping.
- */
 @Suppress("UNUSED_PARAMETER")
 fun karaokeLineVerticalOffsetFraction(
     lineText: String,
@@ -183,8 +152,6 @@ fun karaokeLineVerticalOffsetFraction(
 
 /**
  * Resolves word-level timing spans for [line].
- * Uses native enhanced LRC [LyricLine.words] when present, otherwise distributes
- * word sweep durations cleanly across the line window weighted by letter count.
  */
 fun resolveKaraokeWords(
     line: LyricLine,
@@ -203,8 +170,6 @@ fun resolveKaraokeWords(
     val fallbackDur = (tokens.size * 380L).coerceIn(1800L, 4600L)
     val rawEnd = nextLineTimestampMs?.takeIf { it > startMs + 500L } ?: (startMs + fallbackDur)
     val gapMs = rawEnd - startMs
-    // Cap synthetic line durations so mid-song instrumental breaks finish singing cleanly
-    // and transition into the 3 breathing dots just like the video reference (00:28 -> 00:34).
     val naturalSpanCap = (tokens.size * 560L + 650L).coerceIn(2200L, 4600L)
     val activeSpanMs = if (gapMs > naturalSpanCap + 2000L) {
         naturalSpanCap
@@ -229,18 +194,11 @@ fun resolveKaraokeWords(
     }
 }
 
-/**
- * Computes per-word karaoke sweep progress in [0f, 1f] for [effectivePosMs].
- */
 fun computeWordSweepProgress(word: LyricWord, effectivePosMs: Long): Float {
     val dur = (word.endMs - word.startMs).coerceAtLeast(1L)
     return ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 }
 
-/**
- * Represents whether playback is currently inside an instrumental intro or mid-song break
- * where the 3 breathing dots should appear.
- */
 data class InstrumentalBreakState(
     val showDots: Boolean = false,
     val dotsAlpha: Float = 0f,
@@ -282,7 +240,6 @@ fun computeInstrumentalBreakState(
     }
     if (effectivePosMs < exitEndMs) {
         val exitP = ((effectivePosMs - exitStartMs).toFloat() / LINE_EXIT_DURATION_MS.toFloat()).coerceIn(0f, 1f)
-        // Crossfade dots gently in during the second half of the line's blur-dissolve exit
         val dotsIn = ((exitP - 0.58f) / 0.42f).coerceIn(0f, 1f)
         return InstrumentalBreakState(
             showDots = dotsIn > 0.01f,
@@ -315,10 +272,16 @@ private fun staggeredWordProgress(
 }
 
 /**
- * Renders a single line of lyrics in the Rise & Glow style:
- * - Dramatic 5-tier editorial word sizing on a shared tight baseline
- * - Feathered left-to-right pure luminous glow sweep with persistent spoken glow
- * - Optical Gaussian blur focus-rack rise entrance and rise + zoom + blur dissolve exit
+ * Renders a single line of synced lyrics with distinct typography, sweep, and motion
+ * tailored to [animationStyle]:
+ * - [LyricsAnimationStyle.KARAOKE_GLOW]: Normal uniform size (one hero word in Poster),
+ *   luminous feathered sweep + Gaussian blur focus-rack rise entrance & dissolve exit.
+ * - [LyricsAnimationStyle.SPRING_SLIDE]: Bouncy horizontal spring slide, solid accent color
+ *   sweep, and lively active-word spring hop (no blur or glow).
+ * - [LyricsAnimationStyle.TYPEWRITER_FADE]: Editorial serif typography, italic active reveal,
+ *   ghosted-to-opaque typewriter fade per word, gentle opacity crossfade (no bounce/blur).
+ * - [LyricsAnimationStyle.MINIMAL_FOCUS]: Ultra-clean calm contrast focus with crisp fade
+ *   transitions and zero glow, sweep gradient, blur, or motion noise.
  */
 @Composable
 fun KaraokeSweepLine(
@@ -333,12 +296,14 @@ fun KaraokeSweepLine(
     reduceAnimation: Boolean = false,
     maxWordsPerFlow: Int = Int.MAX_VALUE,
     horizontalSpacing: Dp = 5.dp,
+    animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
+    isPosterHeroMode: Boolean = false,
     enterProgressProvider: (() -> Float)? = null,
     exitProgressProvider: (() -> Float)? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val isPosterLine = baseFontSize.value >= 24f
+    val isPosterLine = isPosterHeroMode || baseFontSize.value >= 24f
 
     val enterBlurPx = remember(density, isPosterLine) {
         with(density) { (if (isPosterLine) 15.dp else 7.dp).toPx() }
@@ -352,36 +317,100 @@ fun KaraokeSweepLine(
     val exitRisePx = remember(density, isPosterLine) {
         with(density) { (if (isPosterLine) 34.dp else 14.dp).toPx() }
     }
-    val exitZoomDelta = if (isPosterLine) 0.13f else 0.08f
+    val springSlidePx = remember(density, isPosterLine) {
+        with(density) { (if (isPosterLine) 54.dp else 32.dp).toPx() }
+    }
+    val exitZoomDelta = if (isPosterLine) 0.12f else 0.08f
 
     val lineTransitionModifier = Modifier.graphicsLayer {
         clip = false
         when {
             !reduceAnimation && exitProgressProvider != null -> {
-                // Outgoing line rises cleanly upward, gently blooms outward, blurs heavily, and dissolves
                 val raw = exitProgressProvider().coerceIn(0f, 1f)
-                val eased = RISE_EXIT_EASE.transform(raw)
-                val s = 1f + exitZoomDelta * eased
-                translationY = -exitRisePx * eased
-                scaleX = s
-                scaleY = s
-                alpha = (1f - raw).pow(1.25f).coerceIn(0f, 1f)
-                renderEffect = getCachedBlurEffect(exitBlurPx * eased.pow(0.85f))
+                when (animationStyle) {
+                    LyricsAnimationStyle.KARAOKE_GLOW -> {
+                        val eased = RISE_EXIT_EASE.transform(raw)
+                        val s = 1f + exitZoomDelta * eased
+                        translationY = -exitRisePx * eased
+                        translationX = 0f
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - raw).pow(1.25f).coerceIn(0f, 1f)
+                        renderEffect = getCachedBlurEffect(exitBlurPx * eased.pow(0.85f))
+                    }
+                    LyricsAnimationStyle.SPRING_SLIDE -> {
+                        val eased = SPRING_EXIT_EASE.transform(raw)
+                        translationX = -springSlidePx * 1.15f * eased
+                        translationY = -exitRisePx * 0.25f * eased
+                        scaleX = 1f - 0.04f * eased
+                        scaleY = 1f - 0.04f * eased
+                        alpha = (1f - raw * 1.35f).coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                    LyricsAnimationStyle.TYPEWRITER_FADE -> {
+                        translationX = 0f
+                        translationY = -exitRisePx * 0.18f * raw
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = (1f - raw * 1.25f).coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                    LyricsAnimationStyle.MINIMAL_FOCUS -> {
+                        translationX = 0f
+                        translationY = 0f
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = (1f - raw * 1.6f).coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                }
             }
             !reduceAnimation && enterProgressProvider != null -> {
-                // Incoming line rises smoothly up from below, snaps into crisp focus slightly ahead
-                // of the outgoing blur-dissolve tail, and lights up cleanly (matches frame 00:12).
-                val raw = (enterProgressProvider() / 0.72f).coerceIn(0f, 1f)
-                val eased = RISE_ENTER_EASE.transform(raw)
-                val inv = 1f - eased
-                val s = 0.945f + 0.055f * eased
-                translationY = enterRisePx * inv
-                scaleX = s
-                scaleY = s
-                alpha = eased.pow(0.80f).coerceIn(0f, 1f)
-                renderEffect = getCachedBlurEffect(enterBlurPx * inv.pow(1.1f))
+                val rawBase = enterProgressProvider().coerceIn(0f, 1f)
+                when (animationStyle) {
+                    LyricsAnimationStyle.KARAOKE_GLOW -> {
+                        val raw = (rawBase / 0.72f).coerceIn(0f, 1f)
+                        val eased = RISE_ENTER_EASE.transform(raw)
+                        val inv = 1f - eased
+                        val s = 0.945f + 0.055f * eased
+                        translationY = enterRisePx * inv
+                        translationX = 0f
+                        scaleX = s
+                        scaleY = s
+                        alpha = eased.pow(0.80f).coerceIn(0f, 1f)
+                        renderEffect = getCachedBlurEffect(enterBlurPx * inv.pow(1.1f))
+                    }
+                    LyricsAnimationStyle.SPRING_SLIDE -> {
+                        val eased = SPRING_OVERSHOOT_EASE.transform((rawBase / 0.85f).coerceIn(0f, 1f))
+                        val inv = 1f - eased
+                        translationX = springSlidePx * inv
+                        translationY = enterRisePx * 0.2f * inv.coerceAtLeast(0f)
+                        scaleX = (0.94f + 0.06f * eased).coerceIn(0.90f, 1.06f)
+                        scaleY = (0.94f + 0.06f * eased).coerceIn(0.90f, 1.06f)
+                        alpha = (rawBase / 0.45f).coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                    LyricsAnimationStyle.TYPEWRITER_FADE -> {
+                        val eased = RISE_ENTER_EASE.transform(rawBase)
+                        translationX = 0f
+                        translationY = enterRisePx * 0.22f * (1f - eased)
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = eased.coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                    LyricsAnimationStyle.MINIMAL_FOCUS -> {
+                        translationX = 0f
+                        translationY = 0f
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = (rawBase / 0.6f).coerceIn(0f, 1f)
+                        renderEffect = null
+                    }
+                }
             }
             else -> {
+                translationX = 0f
                 translationY = 0f
                 scaleX = 1f
                 scaleY = 1f
@@ -391,11 +420,23 @@ fun KaraokeSweepLine(
         }
     }
 
-    // Offscreen layers created by alpha < 1f or RenderEffect clip strictly to the composable's
-    // own layout bounds. Expand the graphicsLayer box outward (and pull it back in .layout)
-    // so heavy blur halos, rising words, and zoom bloom fade smoothly with zero edge clipping.
-    val verticalBleedDp = if (isPosterLine) 92.dp else 44.dp
-    val horizontalBleedDp = if (isPosterLine) 56.dp else 28.dp
+    // Only expand offscreen layer bleed when blur/zoom/overshoot requires extra room
+    val needsBleed = !reduceAnimation && (
+        animationStyle == LyricsAnimationStyle.KARAOKE_GLOW ||
+            animationStyle == LyricsAnimationStyle.SPRING_SLIDE
+        )
+    val verticalBleedDp = when {
+        !needsBleed -> 0.dp
+        animationStyle == LyricsAnimationStyle.SPRING_SLIDE -> if (isPosterLine) 28.dp else 16.dp
+        isPosterLine -> 92.dp
+        else -> 44.dp
+    }
+    val horizontalBleedDp = when {
+        !needsBleed -> 0.dp
+        animationStyle == LyricsAnimationStyle.SPRING_SLIDE -> if (isPosterLine) 48.dp else 30.dp
+        isPosterLine -> 56.dp
+        else -> 28.dp
+    }
     val verticalBleedPx = remember(density, verticalBleedDp) {
         with(density) { verticalBleedDp.roundToPx() }
     }
@@ -403,42 +444,53 @@ fun KaraokeSweepLine(
         with(density) { horizontalBleedDp.roundToPx() }
     }
 
-    val unclippedTransitionModifier = Modifier
-        .layout { measurable, constraints ->
-            val extraW = horizontalBleedPx * 2
-            val extraH = verticalBleedPx * 2
-            val expandedConstraints = Constraints(
-                minWidth = (constraints.minWidth + extraW).coerceAtLeast(0),
-                maxWidth = if (constraints.hasBoundedWidth) {
-                    (constraints.maxWidth + extraW).coerceAtLeast(constraints.minWidth + extraW)
-                } else {
-                    Constraints.Infinity
-                },
-                minHeight = (constraints.minHeight + extraH).coerceAtLeast(0),
-                maxHeight = if (constraints.hasBoundedHeight) {
-                    (constraints.maxHeight + extraH).coerceAtLeast(constraints.minHeight + extraH)
-                } else {
-                    Constraints.Infinity
+    val unclippedTransitionModifier = if (needsBleed) {
+        Modifier
+            .layout { measurable, constraints ->
+                val extraW = horizontalBleedPx * 2
+                val extraH = verticalBleedPx * 2
+                val expandedConstraints = Constraints(
+                    minWidth = (constraints.minWidth + extraW).coerceAtLeast(0),
+                    maxWidth = if (constraints.hasBoundedWidth) {
+                        (constraints.maxWidth + extraW).coerceAtLeast(constraints.minWidth + extraW)
+                    } else {
+                        Constraints.Infinity
+                    },
+                    minHeight = (constraints.minHeight + extraH).coerceAtLeast(0),
+                    maxHeight = if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight + extraH).coerceAtLeast(constraints.minHeight + extraH)
+                    } else {
+                        Constraints.Infinity
+                    }
+                )
+                val placeable = measurable.measure(expandedConstraints)
+                val reportedW = (placeable.width - extraW).coerceAtLeast(0)
+                val reportedH = (placeable.height - extraH).coerceAtLeast(0)
+                layout(reportedW, reportedH) {
+                    placeable.place(-horizontalBleedPx, -verticalBleedPx)
                 }
-            )
-            val placeable = measurable.measure(expandedConstraints)
-            val reportedW = (placeable.width - extraW).coerceAtLeast(0)
-            val reportedH = (placeable.height - extraH).coerceAtLeast(0)
-            layout(reportedW, reportedH) {
-                placeable.place(-horizontalBleedPx, -verticalBleedPx)
             }
-        }
-        .then(lineTransitionModifier)
-        .padding(horizontal = horizontalBleedDp, vertical = verticalBleedDp)
+            .then(lineTransitionModifier)
+            .padding(horizontal = horizontalBleedDp, vertical = verticalBleedDp)
+    } else {
+        lineTransitionModifier
+    }
 
     val words = remember(line.timestampMs, line.text, line.words, nextLineTimestampMs, maxWordsPerFlow) {
         resolveKaraokeWords(line, nextLineTimestampMs).take(maxWordsPerFlow)
     }
+    val styleFontFamily = if (animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE) {
+        FontFamily.Serif
+    } else {
+        FontFamily.Default
+    }
+
     if (words.isEmpty()) {
-        val fallbackStyle = remember(baseFontSize, spokenColor) {
+        val fallbackStyle = remember(baseFontSize, spokenColor, styleFontFamily) {
             TextStyle(
                 color = spokenColor,
                 fontSize = baseFontSize,
+                fontFamily = styleFontFamily,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -454,33 +506,45 @@ fun KaraokeSweepLine(
     }
 
     val wordTextList = remember(words) { words.map { it.text } }
-    val effectiveSpacing = if (isPosterLine && horizontalSpacing == 5.dp) 8.dp else horizontalSpacing
-    val wordVerticalGap = if (isPosterLine) 0.dp else 1.dp
+    val effectiveSpacing = if (isPosterLine && horizontalSpacing == 5.dp) {
+        (baseFontSize.value * 0.16f).coerceIn(6f, 12f).dp
+    } else {
+        horizontalSpacing
+    }
+    val wordVerticalGap = if (isPosterLine) 2.dp else 1.dp
 
     val liftPx = remember(density, isPosterLine) {
-        with(density) { (if (isPosterLine) 3.4.dp else 1.8.dp).toPx() }
+        with(density) { (if (isPosterLine) 3.8.dp else 1.8.dp).toPx() }
     }
     val wordEnterRisePx = remember(density, isPosterLine) {
-        with(density) { (if (isPosterLine) 12.dp else 6.dp).toPx() }
+        with(density) { (if (isPosterLine) 14.dp else 6.dp).toPx() }
     }
 
-    val activeGlowShadow = remember(activeWordColor, isPosterLine) {
-        Shadow(
-            color = activeWordColor.copy(alpha = 0.62f),
-            offset = Offset.Zero,
-            blurRadius = if (isPosterLine) 30f else 18f
-        )
+    val activeGlowShadow = remember(activeWordColor, isPosterLine, animationStyle) {
+        if (animationStyle == LyricsAnimationStyle.KARAOKE_GLOW) {
+            Shadow(
+                color = activeWordColor.copy(alpha = 0.62f),
+                offset = Offset.Zero,
+                blurRadius = if (isPosterLine) 30f else 18f
+            )
+        } else {
+            null
+        }
     }
-    val spokenGlowShadow = remember(spokenColor, isPosterLine) {
-        Shadow(
-            color = spokenColor.copy(alpha = 0.36f),
-            offset = Offset.Zero,
-            blurRadius = if (isPosterLine) 18f else 10f
-        )
+    val spokenGlowShadow = remember(spokenColor, isPosterLine, animationStyle) {
+        if (animationStyle == LyricsAnimationStyle.KARAOKE_GLOW) {
+            Shadow(
+                color = spokenColor.copy(alpha = 0.34f),
+                offset = Offset.Zero,
+                blurRadius = if (isPosterLine) 18f else 10f
+            )
+        } else {
+            null
+        }
     }
 
-    val heroIndex = remember(wordTextList, lineIndex) {
-        pickLineHeroWordIndex(wordTextList, lineIndex)
+    val heroIndex = remember(wordTextList, lineIndex, isPosterHeroMode) {
+        if (isPosterHeroMode) pickLineHeroWordIndex(wordTextList, lineIndex) else -1
     }
 
     FlowRow(
@@ -490,39 +554,47 @@ fun KaraokeSweepLine(
     ) {
         val totalWords = words.size
         words.forEachIndexed { wordIdx, word ->
-            val mult = remember(word.text, lineIndex, wordIdx, wordTextList) {
-                karaokeWordSizeMultiplier(word.text, lineIndex, wordIdx, wordTextList)
+            val mult = remember(word.text, lineIndex, wordIdx, wordTextList, isPosterHeroMode) {
+                karaokeWordSizeMultiplier(
+                    wordText = word.text,
+                    lineIndex = lineIndex,
+                    wordIndex = wordIdx,
+                    lineWords = wordTextList,
+                    isPosterHeroMode = isPosterHeroMode
+                )
             }
-            val isHeroWord = wordIdx == heroIndex
+            val isHeroWord = isPosterHeroMode && wordIdx == heroIndex
             val staticWordSize = remember(baseFontSize, mult) {
                 (baseFontSize.value * mult).sp
             }
-            val staticWeight = remember(mult) {
-                when {
-                    mult >= 1.40f -> FontWeight.ExtraBold
-                    mult >= 1.15f -> FontWeight.Bold
-                    mult >= 0.95f -> FontWeight.SemiBold
-                    else -> FontWeight.Medium
+            val staticWeight = remember(isHeroWord, animationStyle) {
+                when (animationStyle) {
+                    LyricsAnimationStyle.TYPEWRITER_FADE -> if (isHeroWord) FontWeight.Bold else FontWeight.Medium
+                    LyricsAnimationStyle.MINIMAL_FOCUS -> if (isHeroWord) FontWeight.SemiBold else FontWeight.Normal
+                    LyricsAnimationStyle.SPRING_SLIDE -> if (isHeroWord) FontWeight.ExtraBold else FontWeight.Bold
+                    LyricsAnimationStyle.KARAOKE_GLOW -> if (isHeroWord) FontWeight.ExtraBold else FontWeight.SemiBold
                 }
             }
-            val staticTracking = remember(mult) {
+            val staticTracking = remember(isHeroWord, animationStyle) {
                 when {
-                    mult >= 1.40f -> (-1.0).sp
-                    mult >= 1.15f -> (-0.5).sp
+                    animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE -> 0.4.sp
+                    isHeroWord -> (-1.0).sp
                     else -> (-0.25).sp
                 }
             }
             val progress = computeWordSweepProgress(word, effectivePosMs)
 
-            RiseGlowWord(
+            StyledLyricWord(
                 text = word.text,
                 fontSize = staticWordSize,
                 fontWeight = staticWeight,
+                fontFamily = styleFontFamily,
                 letterSpacing = staticTracking,
                 progress = progress,
                 wordIndex = wordIdx,
                 wordCount = totalWords,
                 isHeroWord = isHeroWord,
+                animationStyle = animationStyle,
                 spokenColor = spokenColor,
                 activeWordColor = activeWordColor,
                 upcomingColor = upcomingColor,
@@ -540,20 +612,22 @@ fun KaraokeSweepLine(
 }
 
 @Composable
-private fun RiseGlowWord(
+private fun StyledLyricWord(
     text: String,
     fontSize: TextUnit,
     fontWeight: FontWeight,
+    fontFamily: FontFamily,
     letterSpacing: TextUnit,
     progress: Float,
     wordIndex: Int,
     wordCount: Int,
     isHeroWord: Boolean,
+    animationStyle: LyricsAnimationStyle,
     spokenColor: Color,
     activeWordColor: Color,
     upcomingColor: Color,
-    activeShadow: Shadow,
-    spokenShadow: Shadow,
+    activeShadow: Shadow?,
+    spokenShadow: Shadow?,
     liftPx: Float,
     wordEnterRisePx: Float,
     reduceAnimation: Boolean,
@@ -568,31 +642,43 @@ private fun RiseGlowWord(
         0f
     }
     val settleMix = if (!reduceAnimation) p.pow(0.88f) else 0f
-    val tightLineHeight = remember(fontSize) { (fontSize.value * 1.00f).sp }
+    val tightLineHeight = remember(fontSize) { (fontSize.value * 1.02f).sp }
 
-    val upcomingStyle = remember(fontSize, fontWeight, letterSpacing, tightLineHeight, upcomingColor) {
+    val upcomingStyle = remember(fontSize, fontWeight, fontFamily, letterSpacing, tightLineHeight, upcomingColor, animationStyle) {
         TextStyle(
             fontSize = fontSize,
-            fontWeight = fontWeight,
+            fontWeight = if (animationStyle == LyricsAnimationStyle.MINIMAL_FOCUS) FontWeight.Normal else fontWeight,
+            fontFamily = fontFamily,
             letterSpacing = letterSpacing,
             lineHeight = tightLineHeight,
-            color = upcomingColor
+            color = if (animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE) {
+                upcomingColor.copy(alpha = upcomingColor.alpha * 0.28f)
+            } else {
+                upcomingColor
+            }
         )
     }
-    val spokenStyle = remember(fontSize, fontWeight, letterSpacing, tightLineHeight, spokenColor, spokenShadow) {
+    val spokenStyle = remember(fontSize, fontWeight, fontFamily, letterSpacing, tightLineHeight, spokenColor, spokenShadow, animationStyle) {
         TextStyle(
             fontSize = fontSize,
-            fontWeight = fontWeight,
+            fontWeight = if (animationStyle == LyricsAnimationStyle.MINIMAL_FOCUS) FontWeight.SemiBold else fontWeight,
+            fontFamily = fontFamily,
             letterSpacing = letterSpacing,
             lineHeight = tightLineHeight,
             color = spokenColor,
             shadow = spokenShadow
         )
     }
-    val activeStyle = remember(fontSize, fontWeight, letterSpacing, tightLineHeight, activeWordColor, activeShadow) {
+    val activeStyle = remember(fontSize, fontWeight, fontFamily, letterSpacing, tightLineHeight, activeWordColor, activeShadow, animationStyle) {
         TextStyle(
             fontSize = fontSize,
-            fontWeight = fontWeight,
+            fontWeight = when (animationStyle) {
+                LyricsAnimationStyle.SPRING_SLIDE -> FontWeight.ExtraBold
+                LyricsAnimationStyle.MINIMAL_FOCUS -> FontWeight.SemiBold
+                else -> fontWeight
+            },
+            fontFamily = fontFamily,
+            fontStyle = if (animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE) FontStyle.Italic else FontStyle.Normal,
             letterSpacing = letterSpacing,
             lineHeight = tightLineHeight,
             color = activeWordColor,
@@ -602,26 +688,60 @@ private fun RiseGlowWord(
 
     Box(
         modifier = modifier.graphicsLayer {
-            // Anchor growth near the shared baseline so the hero word blooms upward & rightward cleanly
             transformOrigin = TransformOrigin(if (wordIndex == 0) 0.06f else 0.45f, 0.84f)
-            var s = 1f + (if (isHeroWord) 0.060f else 0.015f) * settleMix
+            var s = 1f
             var ty = 0f
 
-            if (!reduceAnimation && arcPulse > 0f) {
-                s += (if (isHeroWord) 0.185f else 0.072f) * arcPulse
-                ty -= (if (isHeroWord) liftPx * 1.45f else liftPx) * arcPulse
-            }
-
-            // Gentle staggered vertical wave rise during line entrance
-            if (!reduceAnimation && enterProgressProvider != null && exitProgressProvider == null) {
-                val wp = staggeredWordProgress(
-                    globalProgress = enterProgressProvider(),
-                    wordIndex = wordIndex,
-                    wordCount = wordCount,
-                    window = 0.70f,
-                    easing = RISE_ENTER_EASE
-                )
-                ty += wordEnterRisePx * (1f - wp)
+            if (!reduceAnimation) {
+                when (animationStyle) {
+                    LyricsAnimationStyle.KARAOKE_GLOW -> {
+                        s = 1f + (if (isHeroWord) 0.08f else 0.015f) * settleMix
+                        if (arcPulse > 0f) {
+                            s += (if (isHeroWord) 0.16f else 0.06f) * arcPulse
+                            ty -= (if (isHeroWord) liftPx * 1.4f else liftPx * 0.9f) * arcPulse
+                        }
+                        if (enterProgressProvider != null && exitProgressProvider == null) {
+                            val wp = staggeredWordProgress(
+                                globalProgress = enterProgressProvider(),
+                                wordIndex = wordIndex,
+                                wordCount = wordCount,
+                                window = 0.70f,
+                                easing = RISE_ENTER_EASE
+                            )
+                            ty += wordEnterRisePx * (1f - wp)
+                        }
+                    }
+                    LyricsAnimationStyle.SPRING_SLIDE -> {
+                        s = 1f + (if (isHeroWord) 0.10f else 0.03f) * settleMix
+                        if (arcPulse > 0f) {
+                            s += (if (isHeroWord) 0.22f else 0.13f) * arcPulse
+                            ty -= (if (isHeroWord) liftPx * 2.3f else liftPx * 1.9f) * arcPulse
+                        }
+                        if (enterProgressProvider != null && exitProgressProvider == null) {
+                            val wp = staggeredWordProgress(
+                                globalProgress = enterProgressProvider(),
+                                wordIndex = wordIndex,
+                                wordCount = wordCount,
+                                window = 0.62f,
+                                easing = SPRING_OVERSHOOT_EASE
+                            )
+                            translationX = wordEnterRisePx * 2.0f * (1f - wp)
+                        } else {
+                            translationX = 0f
+                        }
+                    }
+                    LyricsAnimationStyle.TYPEWRITER_FADE -> {
+                        // Crisp editorial reveal: only hero word subtly settles in poster mode
+                        s = if (isHeroWord) 1f + 0.05f * settleMix else 1f
+                        ty = 0f
+                        translationX = 0f
+                    }
+                    LyricsAnimationStyle.MINIMAL_FOCUS -> {
+                        s = if (isHeroWord) 1f + 0.04f * settleMix else 1f
+                        ty = 0f
+                        translationX = 0f
+                    }
+                }
             }
 
             translationY = ty
@@ -647,15 +767,75 @@ private fun RiseGlowWord(
                     softWrap = false
                 )
             }
-            else -> {
-                // Base unlit word softly visible ahead of the luminous sweep front
+            animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE -> {
+                // Smooth typewriter opacity fade-in (word appears out of faint ghosted print)
                 Text(
                     text = text,
                     style = upcomingStyle,
                     maxLines = 1,
                     softWrap = false
                 )
-                // Feathered left-to-right pure white luminous glow sweep
+                Text(
+                    text = text,
+                    style = activeStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = p.pow(0.75f).coerceIn(0f, 1f)
+                    }
+                )
+            }
+            animationStyle == LyricsAnimationStyle.MINIMAL_FOCUS -> {
+                // Ultra-clean instant color/weight focus with zero feathered sweep gradient
+                Text(
+                    text = text,
+                    style = activeStyle,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            animationStyle == LyricsAnimationStyle.SPRING_SLIDE -> {
+                // Crisp sharp left-to-right color wipe (no wide dreamy feather)
+                Text(
+                    text = text,
+                    style = upcomingStyle,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = text,
+                    style = activeStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val w = size.width.coerceAtLeast(1f)
+                            val feather = (w * 0.14f).coerceIn(6f, 18f)
+                            val edge = p * (w + feather)
+                            val solidStop = ((edge - feather) / w).coerceIn(0f, 0.98f)
+                            val fadeStop = (edge / w).coerceIn(solidStop + 0.01f, 1f)
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.0f to Color.Black,
+                                    solidStop to Color.Black,
+                                    fadeStop to Color.Transparent,
+                                    1.0f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                )
+            }
+            else -> {
+                // KARAOKE_GLOW: feathered left-to-right pure luminous glow sweep
+                Text(
+                    text = text,
+                    style = upcomingStyle,
+                    maxLines = 1,
+                    softWrap = false
+                )
                 Text(
                     text = text,
                     style = activeStyle,
@@ -705,10 +885,10 @@ private fun InstrumentalBreathingDots(
     modifier: Modifier = Modifier
 ) {
     val dotDiameter = remember(baseFontSize) {
-        (baseFontSize.value * 0.34f).coerceIn(7f, 14f).dp
+        (baseFontSize.value * 0.24f).coerceIn(7f, 14f).dp
     }
     val dotSpacing = remember(baseFontSize) {
-        (baseFontSize.value * 0.22f).coerceIn(5f, 10f).dp
+        (baseFontSize.value * 0.16f).coerceIn(5f, 10f).dp
     }
     val density = LocalDensity.current
     val bobPx = remember(density, dotDiameter) {
@@ -758,11 +938,8 @@ private fun InstrumentalBreathingDots(
 }
 
 /**
- * Displays synced Now Playing lyrics in the exact "Rise & Glow" style:
- * - Grounded bottom-left alignment with dramatic 5-tier editorial word sizing
- * - Overlapping rise + zoom + Gaussian blur dissolve exit and rise + focus entrance
- * - Feathered left-to-right pure white luminous glow sweep with persistent spoken glow
- * - Three breathing white dots during both instrumental intros and mid-song breaks
+ * Displays synced Now Playing lyrics using the selected [animationStyle].
+ * When [isPosterHeroMode] is true, one hero word per lyric line grows bigger.
  */
 @Composable
 fun TwoLineKaraokeLyricsView(
@@ -772,6 +949,8 @@ fun TwoLineKaraokeLyricsView(
     textColor: Color,
     reduceAnimation: Boolean,
     baseFontSize: TextUnit = 14.sp,
+    animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
+    isPosterHeroMode: Boolean = false,
     onLineClick: ((Long) -> Unit)? = null,
     onOpenFullLyrics: () -> Unit,
     modifier: Modifier = Modifier
@@ -793,14 +972,30 @@ fun TwoLineKaraokeLyricsView(
     val slideAnim = remember { Animatable(1f) }
     val density = LocalDensity.current
 
-    val isPosterScale = baseFontSize.value >= 24f
-    val floatAmpPx = remember(density, isPosterScale) {
-        if (isPosterScale) with(density) { 1.4.dp.toPx() } else 0f
+    val isPosterScale = isPosterHeroMode || baseFontSize.value >= 24f
+    val floatAmpPx = remember(density, isPosterScale, animationStyle) {
+        if (isPosterScale && animationStyle == LyricsAnimationStyle.KARAOKE_GLOW) {
+            with(density) { 1.4.dp.toPx() }
+        } else {
+            0f
+        }
     }
 
-    LaunchedEffect(activeIdx, lines, hideCurrentDuringInterlude) {
+    val enterDurationMs = when (animationStyle) {
+        LyricsAnimationStyle.SPRING_SLIDE -> 520
+        LyricsAnimationStyle.TYPEWRITER_FADE -> 440
+        LyricsAnimationStyle.MINIMAL_FOCUS -> 260
+        LyricsAnimationStyle.KARAOKE_GLOW -> LINE_ENTER_DURATION_MS
+    }
+    val exitDurationMs = when (animationStyle) {
+        LyricsAnimationStyle.SPRING_SLIDE -> 540
+        LyricsAnimationStyle.TYPEWRITER_FADE -> 460
+        LyricsAnimationStyle.MINIMAL_FOCUS -> 260
+        LyricsAnimationStyle.KARAOKE_GLOW -> LINE_EXIT_DURATION_MS.toInt()
+    }
+
+    LaunchedEffect(activeIdx, lines, hideCurrentDuringInterlude, animationStyle) {
         if (hideCurrentDuringInterlude) {
-            // Track break state so the very next lyric line enters with a fresh rise+focus animation
             outgoingLine = null
             wasInBreak = true
             displayedIdx = activeIdx
@@ -815,7 +1010,7 @@ fun TwoLineKaraokeLyricsView(
             slideAnim.snapTo(0f)
             slideAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = LINE_ENTER_DURATION_MS, easing = LinearEasing)
+                animationSpec = tween(durationMillis = enterDurationMs, easing = LinearEasing)
             )
             return@LaunchedEffect
         }
@@ -827,10 +1022,7 @@ fun TwoLineKaraokeLyricsView(
             slideAnim.snapTo(0f)
             slideAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = LINE_EXIT_DURATION_MS.toInt(),
-                    easing = LinearEasing
-                )
+                animationSpec = tween(durationMillis = exitDurationMs, easing = LinearEasing)
             )
             outgoingLine = null
         } else {
@@ -840,7 +1032,7 @@ fun TwoLineKaraokeLyricsView(
             if (!reduceAnimation) {
                 slideAnim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 480, easing = LinearEasing)
+                    animationSpec = tween(durationMillis = enterDurationMs.coerceAtMost(480), easing = LinearEasing)
                 )
             }
         }
@@ -853,9 +1045,25 @@ fun TwoLineKaraokeLyricsView(
     val transitionProvider: () -> Float = remember(slideAnim) { { slideAnim.value } }
     val showEnterTransition = !reduceAnimation && !hideCurrentDuringInterlude && (outPair != null || slideAnim.value < 0.999f)
 
-    // Keep luminous glow pure white/text-tinted like the video reference (no muddy tint shift)
-    val glowTextColor = textColor
-    val upcomingGlowColor = textColor.copy(alpha = 0.34f)
+    val spokenColor = when (animationStyle) {
+        LyricsAnimationStyle.SPRING_SLIDE -> textColor
+        LyricsAnimationStyle.TYPEWRITER_FADE -> textColor
+        LyricsAnimationStyle.MINIMAL_FOCUS -> textColor
+        LyricsAnimationStyle.KARAOKE_GLOW -> textColor
+    }
+    val activeWordColor = when (animationStyle) {
+        LyricsAnimationStyle.SPRING_SLIDE -> accentColor
+        LyricsAnimationStyle.TYPEWRITER_FADE -> textColor
+        LyricsAnimationStyle.MINIMAL_FOCUS -> accentColor
+        LyricsAnimationStyle.KARAOKE_GLOW -> textColor
+    }
+    val upcomingColor = when (animationStyle) {
+        LyricsAnimationStyle.SPRING_SLIDE -> textColor.copy(alpha = 0.40f)
+        LyricsAnimationStyle.TYPEWRITER_FADE -> textColor.copy(alpha = 0.30f)
+        LyricsAnimationStyle.MINIMAL_FOCUS -> textColor.copy(alpha = 0.38f)
+        LyricsAnimationStyle.KARAOKE_GLOW -> textColor.copy(alpha = 0.34f)
+    }
+
     val subtleFloatY = if (!reduceAnimation && floatAmpPx > 0f) {
         sin((effectivePosMs / 1000f) * 1.15f) * floatAmpPx
     } else {
@@ -869,7 +1077,6 @@ fun TwoLineKaraokeLyricsView(
             .padding(vertical = 2.dp),
         contentAlignment = Alignment.BottomStart
     ) {
-        // Outgoing line during a normal forward transition: overlaps simultaneously, rises up, zooms, blurs, dissolves
         if (!hideCurrentDuringInterlude && outPair != null) {
             val (outIdx, outLine) = outPair
             Box(
@@ -883,16 +1090,17 @@ fun TwoLineKaraokeLyricsView(
                     nextLineTimestampMs = currentLine?.timestampMs,
                     effectivePosMs = Long.MAX_VALUE / 2,
                     baseFontSize = baseFontSize,
-                    spokenColor = glowTextColor,
-                    activeWordColor = glowTextColor,
-                    upcomingColor = upcomingGlowColor,
+                    spokenColor = spokenColor,
+                    activeWordColor = activeWordColor,
+                    upcomingColor = upcomingColor,
                     reduceAnimation = reduceAnimation,
+                    animationStyle = animationStyle,
+                    isPosterHeroMode = isPosterHeroMode,
                     exitProgressProvider = transitionProvider
                 )
             }
         }
 
-        // Line dissolving out at the start of a mid-song instrumental break (e.g., 00:29 in video)
         if (breakState.isInExitWindow && currentLine != null) {
             val exitProvider: () -> Float = { breakState.exitingLineProgress }
             Box(
@@ -906,16 +1114,17 @@ fun TwoLineKaraokeLyricsView(
                     nextLineTimestampMs = lines.getOrNull(activeIdx + 1)?.timestampMs,
                     effectivePosMs = Long.MAX_VALUE / 2,
                     baseFontSize = baseFontSize,
-                    spokenColor = glowTextColor,
-                    activeWordColor = glowTextColor,
-                    upcomingColor = upcomingGlowColor,
+                    spokenColor = spokenColor,
+                    activeWordColor = activeWordColor,
+                    upcomingColor = upcomingColor,
                     reduceAnimation = reduceAnimation,
+                    animationStyle = animationStyle,
+                    isPosterHeroMode = isPosterHeroMode,
                     exitProgressProvider = exitProvider
                 )
             }
         }
 
-        // Active glowing phrase anchored cleanly at bottom-left
         if (!hideCurrentDuringInterlude && currentLine != null) {
             Box(
                 modifier = Modifier
@@ -933,20 +1142,21 @@ fun TwoLineKaraokeLyricsView(
                     nextLineTimestampMs = currentNextTs,
                     effectivePosMs = effectivePosMs,
                     baseFontSize = baseFontSize,
-                    spokenColor = glowTextColor,
-                    activeWordColor = glowTextColor,
-                    upcomingColor = upcomingGlowColor,
+                    spokenColor = spokenColor,
+                    activeWordColor = activeWordColor,
+                    upcomingColor = upcomingColor,
                     reduceAnimation = reduceAnimation,
+                    animationStyle = animationStyle,
+                    isPosterHeroMode = isPosterHeroMode,
                     enterProgressProvider = if (showEnterTransition) transitionProvider else null
                 )
             }
         }
 
-        // Three breathing white dots for instrumental intros & mid-song interludes
         if (breakState.showDots) {
             InstrumentalBreathingDots(
                 effectivePosMs = effectivePosMs,
-                dotColor = glowTextColor,
+                dotColor = activeWordColor,
                 baseFontSize = baseFontSize,
                 reduceAnimation = reduceAnimation,
                 dotsAlpha = breakState.dotsAlpha,

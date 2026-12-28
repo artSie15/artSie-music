@@ -1911,6 +1911,7 @@ private fun DefaultNowPlayingSkin(
                     secondaryAccentColor = palette.glow,
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
+                    lyricsAnimationStyle = prefs.lyricsAnimationStyle,
                     isCompact = true,
                     showVolumeSlider = prefs.showNowPlayingVolumeSlider,
                     onOpenMoreMenu = onOpenMoreMenu,
@@ -2030,6 +2031,7 @@ private fun DefaultNowPlayingSkin(
                     secondaryAccentColor = palette.glow,
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
+                    lyricsAnimationStyle = prefs.lyricsAnimationStyle,
                     isCompact = false,
                     showVolumeSlider = prefs.showNowPlayingVolumeSlider,
                     onOpenMoreMenu = onOpenMoreMenu,
@@ -2060,6 +2062,7 @@ private fun DefaultControlsBody(
     secondaryAccentColor: Color = accentColor,
     foregroundTint: Color,
     reduceAnimation: Boolean,
+    lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
     isCompact: Boolean,
     showVolumeSlider: Boolean,
     onOpenMoreMenu: () -> Unit,
@@ -2140,6 +2143,7 @@ private fun DefaultControlsBody(
             positionFlow = positionFlow,
             isPlaying = playbackState.isPlaying,
             reduceAnimation = reduceAnimation,
+            animationStyle = lyricsAnimationStyle,
             fallbackLabel = "Lyrics & Rhythm",
             accentColor = accentColor,
             textColor = foregroundTint,
@@ -2430,6 +2434,7 @@ private fun VinylNowPlayingSkin(
                                 positionFlow = positionFlow,
                                 isPlaying = playbackState.isPlaying,
                                 reduceAnimation = prefs.reduceAnimation,
+                                animationStyle = prefs.lyricsAnimationStyle,
                                 fallbackLabel = "Lyrics not available",
                                 accentColor = foregroundTint,
                                 textColor = foregroundTint,
@@ -2647,6 +2652,7 @@ private fun VinylNowPlayingSkin(
                                 positionFlow = positionFlow,
                                 isPlaying = playbackState.isPlaying,
                                 reduceAnimation = prefs.reduceAnimation,
+                                animationStyle = prefs.lyricsAnimationStyle,
                                 fallbackLabel = "Lyrics not available",
                                 accentColor = foregroundTint,
                                 textColor = foregroundTint,
@@ -2928,6 +2934,7 @@ private fun SpeakerNowPlayingSkin(
                                 positionFlow = positionFlow,
                                 isPlaying = playbackState.isPlaying,
                                 reduceAnimation = prefs.reduceAnimation,
+                                animationStyle = prefs.lyricsAnimationStyle,
                                 fallbackLabel = "Lyrics not available",
                                 accentColor = foregroundTint,
                                 textColor = foregroundTint,
@@ -3204,6 +3211,7 @@ private fun SpeakerNowPlayingSkin(
                             positionFlow = positionFlow,
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
+                            animationStyle = prefs.lyricsAnimationStyle,
                             fallbackLabel = "Lyrics not available",
                             accentColor = foregroundTint,
                             textColor = foregroundTint,
@@ -3526,7 +3534,8 @@ private fun PosterNowPlayingSkin(
                         onSeekToMs = onSeekToMs,
                         isPlaying = playbackState.isPlaying,
                         reduceAnimation = prefs.reduceAnimation,
-                        baseLyricFontSize = 35.sp,
+                        animationStyle = prefs.lyricsAnimationStyle,
+                        baseLyricFontSize = 70.sp,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3731,7 +3740,8 @@ private fun PosterNowPlayingSkin(
                             onSeekToMs = onSeekToMs,
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
-                            baseLyricFontSize = 33.sp,
+                            animationStyle = prefs.lyricsAnimationStyle,
+                            baseLyricFontSize = 66.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -4329,7 +4339,9 @@ private fun NowPlayingMoreMenuOverlay(
                     onClick = onSearchCoverArt
                 )
                 MenuActionRow(icon = Icons.Filled.Share, title = "Share", onClick = onShare)
-                MenuActionRow(icon = Icons.Filled.Download, title = "Download", onClick = onDownload)
+                if (!isStoredOnDevice && track.sourceType != SourceType.LOCAL) {
+                    MenuActionRow(icon = Icons.Filled.Download, title = "Download", onClick = onDownload)
+                }
                 MenuActionRow(icon = Icons.AutoMirrored.Filled.QueueMusic, title = "Queue", onClick = onOpenQueue)
                 MenuActionRow(icon = Icons.Filled.Shuffle, title = "Toggle shuffle", onClick = onToggleShuffle)
                 MenuActionRow(icon = Icons.Filled.Repeat, title = "Cycle repeat", onClick = onCycleRepeat)
@@ -4575,6 +4587,7 @@ private fun QuickLyricsRhythmPill(
     positionFlow: StateFlow<Long>? = null,
     isPlaying: Boolean,
     reduceAnimation: Boolean,
+    animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
     fallbackLabel: String,
     accentColor: Color,
     textColor: Color,
@@ -4596,6 +4609,8 @@ private fun QuickLyricsRhythmPill(
             textColor = textColor,
             reduceAnimation = reduceAnimation,
             baseFontSize = 16.sp,
+            animationStyle = animationStyle,
+            isPosterHeroMode = false,
             onOpenFullLyrics = onClick,
             modifier = Modifier.fillMaxWidth()
         )
