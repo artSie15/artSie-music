@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -419,7 +421,7 @@ fun KaraokeSweepLine(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val isPosterLine = isPosterHeroMode || baseFontSize.value >= 24f
+    val isPosterLine = isPosterHeroMode
 
     val enterBlurPx = remember(density, isPosterLine) {
         with(density) { (if (isPosterLine) 15.dp else 7.dp).toPx() }
@@ -1056,6 +1058,7 @@ fun TwoLineKaraokeLyricsView(
     baseFontSize: TextUnit = 14.sp,
     animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
     isPosterHeroMode: Boolean = false,
+    maxVisibleLines: Int = 1,
     onLineClick: ((Long) -> Unit)? = null,
     onOpenFullLyrics: () -> Unit,
     modifier: Modifier = Modifier
@@ -1158,88 +1161,137 @@ fun TwoLineKaraokeLyricsView(
         LyricsAnimationStyle.KARAOKE_GLOW -> textColor.copy(alpha = 0.34f)
     }
 
-    Box(
+    val showTwoLines = maxVisibleLines >= 2
+    val density = LocalDensity.current
+    val nextLineSlideUpPx = remember(density, baseFontSize) {
+        with(density) { (baseFontSize.value * 1.35f).dp.toPx() }
+    }
+    val nextLineFontSize = remember(baseFontSize, showTwoLines) {
+        if (showTwoLines) (baseFontSize.value * 0.62f).coerceIn(13f, 28f).sp else baseFontSize
+    }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clickable { onOpenFullLyrics() }
             .padding(vertical = 2.dp),
-        contentAlignment = Alignment.BottomStart
+        verticalArrangement = Arrangement.spacedBy(if (showTwoLines) 6.dp else 0.dp)
     ) {
-        if (!hideCurrentDuringInterlude && outPair != null) {
-            val (outIdx, outLine) = outPair
-            Box(modifier = Modifier.fillMaxWidth()) {
-                KaraokeSweepLine(
-                    line = outLine,
-                    lineIndex = outIdx,
-                    nextLineTimestampMs = currentLine?.timestampMs,
-                    effectivePosMs = Long.MAX_VALUE / 2,
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.BottomStart
+        ) {
+            if (!hideCurrentDuringInterlude && outPair != null) {
+                val (outIdx, outLine) = outPair
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    KaraokeSweepLine(
+                        line = outLine,
+                        lineIndex = outIdx,
+                        nextLineTimestampMs = currentLine?.timestampMs,
+                        effectivePosMs = Long.MAX_VALUE / 2,
+                        baseFontSize = baseFontSize,
+                        spokenColor = spokenColor,
+                        activeWordColor = activeWordColor,
+                        upcomingColor = upcomingColor,
+                        reduceAnimation = reduceAnimation,
+                        animationStyle = animationStyle,
+                        isPosterHeroMode = isPosterHeroMode,
+                        exitProgressProvider = transitionProvider
+                    )
+                }
+            }
+
+            if (breakState.isInExitWindow && currentLine != null) {
+                val exitProvider: () -> Float = { breakState.exitingLineProgress }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    KaraokeSweepLine(
+                        line = currentLine,
+                        lineIndex = activeIdx,
+                        nextLineTimestampMs = lines.getOrNull(activeIdx + 1)?.timestampMs,
+                        effectivePosMs = Long.MAX_VALUE / 2,
+                        baseFontSize = baseFontSize,
+                        spokenColor = spokenColor,
+                        activeWordColor = activeWordColor,
+                        upcomingColor = upcomingColor,
+                        reduceAnimation = reduceAnimation,
+                        animationStyle = animationStyle,
+                        isPosterHeroMode = isPosterHeroMode,
+                        exitProgressProvider = exitProvider
+                    )
+                }
+            }
+
+            if (!hideCurrentDuringInterlude && currentLine != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            if (showTwoLines && outPair != null && !reduceAnimation) {
+                                val t = slideAnim.value.coerceIn(0f, 1f)
+                                val eased = 1f - (1f - t) * (1f - t)
+                                translationY = (1f - eased) * nextLineSlideUpPx
+                            }
+                        }
+                        .then(
+                            if (onLineClick != null) {
+                                Modifier.clickable { onLineClick(currentLine.timestampMs) }
+                            } else Modifier
+                        )
+                ) {
+                    KaraokeSweepLine(
+                        line = currentLine,
+                        lineIndex = displayedIdx,
+                        nextLineTimestampMs = currentNextTs,
+                        effectivePosMs = effectivePosMs,
+                        baseFontSize = baseFontSize,
+                        spokenColor = spokenColor,
+                        activeWordColor = activeWordColor,
+                        upcomingColor = upcomingColor,
+                        reduceAnimation = reduceAnimation,
+                        animationStyle = animationStyle,
+                        isPosterHeroMode = isPosterHeroMode,
+                        enterProgressProvider = if (showEnterTransition && !showTwoLines) transitionProvider else null
+                    )
+                }
+            }
+
+            if (breakState.showDots) {
+                InstrumentalBreathingDots(
+                    effectivePosMs = effectivePosMs,
+                    dotColor = activeWordColor,
                     baseFontSize = baseFontSize,
-                    spokenColor = spokenColor,
-                    activeWordColor = activeWordColor,
-                    upcomingColor = upcomingColor,
                     reduceAnimation = reduceAnimation,
-                    animationStyle = animationStyle,
-                    isPosterHeroMode = isPosterHeroMode,
-                    exitProgressProvider = transitionProvider
+                    dotsAlpha = breakState.dotsAlpha,
+                    modifier = Modifier.padding(vertical = 8.dp)
                 )
             }
         }
 
-        if (breakState.isInExitWindow && currentLine != null) {
-            val exitProvider: () -> Float = { breakState.exitingLineProgress }
-            Box(modifier = Modifier.fillMaxWidth()) {
-                KaraokeSweepLine(
-                    line = currentLine,
-                    lineIndex = activeIdx,
-                    nextLineTimestampMs = lines.getOrNull(activeIdx + 1)?.timestampMs,
-                    effectivePosMs = Long.MAX_VALUE / 2,
-                    baseFontSize = baseFontSize,
-                    spokenColor = spokenColor,
-                    activeWordColor = activeWordColor,
-                    upcomingColor = upcomingColor,
-                    reduceAnimation = reduceAnimation,
-                    animationStyle = animationStyle,
-                    isPosterHeroMode = isPosterHeroMode,
-                    exitProgressProvider = exitProvider
-                )
-            }
-        }
-
-        if (!hideCurrentDuringInterlude && currentLine != null) {
-            Box(
+        if (showTwoLines && !hideCurrentDuringInterlude && nextLine != null) {
+            Text(
+                text = nextLine.text,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = nextLineFontSize,
+                    lineHeight = (nextLineFontSize.value * 1.22f).sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = upcomingColor.copy(alpha = 0.56f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        if (outPair != null && !reduceAnimation) {
+                            val t = slideAnim.value.coerceIn(0f, 1f)
+                            alpha = t
+                            translationY = (1f - t) * 18f
+                        }
+                    }
                     .then(
                         if (onLineClick != null) {
-                            Modifier.clickable { onLineClick(currentLine.timestampMs) }
+                            Modifier.clickable { onLineClick(nextLine.timestampMs) }
                         } else Modifier
                     )
-            ) {
-                KaraokeSweepLine(
-                    line = currentLine,
-                    lineIndex = displayedIdx,
-                    nextLineTimestampMs = currentNextTs,
-                    effectivePosMs = effectivePosMs,
-                    baseFontSize = baseFontSize,
-                    spokenColor = spokenColor,
-                    activeWordColor = activeWordColor,
-                    upcomingColor = upcomingColor,
-                    reduceAnimation = reduceAnimation,
-                    animationStyle = animationStyle,
-                    isPosterHeroMode = isPosterHeroMode,
-                    enterProgressProvider = if (showEnterTransition) transitionProvider else null
-                )
-            }
-        }
-
-        if (breakState.showDots) {
-            InstrumentalBreathingDots(
-                effectivePosMs = effectivePosMs,
-                dotColor = activeWordColor,
-                baseFontSize = baseFontSize,
-                reduceAnimation = reduceAnimation,
-                dotsAlpha = breakState.dotsAlpha,
-                modifier = Modifier.padding(vertical = 8.dp)
             )
         }
     }

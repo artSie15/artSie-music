@@ -683,7 +683,9 @@ fun PosterLyricsColumn(
     isPlaying: Boolean = true,
     reduceAnimation: Boolean = false,
     animationStyle: com.example.data.model.LyricsAnimationStyle = com.example.data.model.LyricsAnimationStyle.KARAOKE_GLOW,
-    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 48.sp,
+    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 42.sp,
+    lyricsPosition: com.example.data.model.PosterLyricsPosition = com.example.data.model.PosterLyricsPosition.BOTTOM,
+    maxVisibleLines: Int = 2,
     modifier: Modifier = Modifier
 ) {
     val livePosMs = if (positionFlow != null) {
@@ -703,11 +705,16 @@ fun PosterLyricsColumn(
         lines.indexOfLast { it.timestampMs <= effectivePosMs }.coerceAtLeast(0)
     }
 
+    val verticalPos = when (lyricsPosition) {
+        com.example.data.model.PosterLyricsPosition.TOP -> Alignment.Top
+        com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterVertically
+        com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.Bottom
+    }
     Column(
         modifier = modifier
             .clickable { onOpenFullLyrics() }
             .testTag("poster_skin"),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+        verticalArrangement = Arrangement.spacedBy(8.dp, verticalPos),
         horizontalAlignment = Alignment.Start
     ) {
         if (lines.isEmpty()) {
@@ -750,7 +757,8 @@ fun PosterLyricsColumn(
                     } else -1
                 }
                 val availableWidth = maxWidth.value * 0.94f
-                val maxSafeBaseForWidth = remember(activeWords, heroIdx, availableWidth, baseLyricFontSize) {
+                val minFloor = baseLyricFontSize.value.coerceAtMost(18f)
+                val maxSafeBaseForWidth = remember(activeWords, heroIdx, availableWidth, baseLyricFontSize, minFloor) {
                     if (activeWords.isEmpty()) {
                         baseLyricFontSize.value
                     } else {
@@ -759,16 +767,17 @@ fun PosterLyricsColumn(
                             val mult = if (idx == heroIdx) 1.36f else 1.0f
                             chars * 0.64f * mult
                         }.coerceAtLeast(1f)
-                        (availableWidth / widestWordFactor).coerceAtLeast(22f)
+                        (availableWidth / widestWordFactor).coerceAtLeast(minFloor)
                     }
                 }
-                val maxSafeBaseForHeight = remember(activeWords, heroIdx, availableWidth, maxHeight, constraints.hasBoundedHeight, baseLyricFontSize) {
+                val maxSafeBaseForHeight = remember(activeWords, heroIdx, availableWidth, maxHeight, constraints.hasBoundedHeight, baseLyricFontSize, minFloor, maxVisibleLines) {
                     if (!constraints.hasBoundedHeight || maxHeight.value <= 0f || activeWords.isEmpty()) {
                         baseLyricFontSize.value
                     } else {
-                        val targetH = maxHeight.value * 0.92f
+                        val heightFraction = if (maxVisibleLines >= 2) 0.72f else 0.92f
+                        val targetH = maxHeight.value * heightFraction
                         var candidate = minOf(baseLyricFontSize.value, maxSafeBaseForWidth)
-                        while (candidate > 22f) {
+                        while (candidate > minFloor) {
                             var lineWidthUsed = 0f
                             var lineCount = 1
                             val spacePx = (candidate * 0.16f).coerceIn(6f, 12f)
@@ -793,7 +802,7 @@ fun PosterLyricsColumn(
                             if (totalH <= targetH && lineCount <= 4) break
                             candidate -= 2f
                         }
-                        candidate.coerceAtLeast(22f)
+                        candidate.coerceAtLeast(minFloor)
                     }
                 }
                 val fittedBaseFontSize = minOf(
@@ -811,6 +820,7 @@ fun PosterLyricsColumn(
                     baseFontSize = fittedBaseFontSize,
                     animationStyle = animationStyle,
                     isPosterHeroMode = true,
+                    maxVisibleLines = maxVisibleLines,
                     onLineClick = onSeekToMs,
                     onOpenFullLyrics = onOpenFullLyrics,
                     modifier = Modifier.fillMaxWidth()

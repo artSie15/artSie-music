@@ -6,7 +6,10 @@ import android.hardware.usb.UsbManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.os.Build
+import java.util.Locale
 import com.example.data.local.DacProfileDao
 import com.example.data.model.AudioCodec
 import com.example.data.model.AudioPipelineState
@@ -237,16 +240,14 @@ class AudioPipelineEngine(
         val targetRate = effectiveSampleRate.coerceAtMost(device.maxSampleRateHz)
         val targetBits = effectiveBitDepth.coerceAtMost(device.maxBitDepth)
         val isRateMatched = targetRate == effectiveSampleRate && targetBits == effectiveBitDepth
-        val dspActive = prefs.hasActiveStudioDsp
-        val isBitPerfect = prefs.bitPerfectMode &&
-            !dspActive &&
-            effectiveCodec.isLossless &&
-            isRateMatched &&
-            (device.supportsBitPerfectDirect || prefs.directUsbDacEnabled && device.isUsbDac)
-
         val rateChanged = (targetRate != lastSampleRateHz || targetBits != lastBitDepth)
         lastSampleRateHz = targetRate
         lastBitDepth = targetBits
+
+        val dspActive = prefs.hasActiveStudioDsp
+        val isDirectPcmPath = !dspActive && isRateMatched && prefs.bitPerfectMode
+        val isBitPerfect = isDirectPcmPath &&
+            (effectiveCodec.isLossless || device.typeLabel.contains("Wired") || device.isUsbDac)
 
         val badge = when {
             upgraded -> QualityBadge.LOSSLESS_UPGRADED
@@ -261,7 +262,9 @@ class AudioPipelineEngine(
             bitDepth = targetBits,
             bitPerfect = isBitPerfect,
             usbDac = device.isUsbDac,
-            upgraded = upgraded
+            upgraded = upgraded,
+            directPcm = isDirectPcmPath,
+            dspActive = dspActive
         )
 
         val lookAhead = upcomingTracks.take(prefs.losslessLookAheadCount.coerceIn(1, 3)).map { next ->
@@ -275,8 +278,12 @@ class AudioPipelineEngine(
             )
         }
 
-        val khzStr = if (targetRate % 1000 == 0) "${targetRate / 1000} kHz" else "${targetRate / 1000f} kHz"
-        val sourceSpec = "${effectiveCodec.label} • ${effectiveBitDepth}-bit / ${effectiveSampleRate / 1000} kHz"
+        val formatRateKhz = { hz: Int ->
+            if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format(Locale.US, "%.1f kHz", hz / 1000f)
+        }
+        val inRateStr = formatRateKhz(effectiveSampleRate)
+        val outRateStr = formatRateKhz(targetRate)
+        val sourceSpec = "${effectiveCodec.label} • ${effectiveBitDepth}-bit / $inRateStr"
 
         val systemSpatializerActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
             runCatching {
@@ -318,10 +325,76 @@ class AudioPipelineEngine(
             "ReplayGain + Limiter"
         }
 
+        val sourceLabel = when {
+            track.sourceType.name == "LOCAL" -> "Local Storage"
+            track.isOpenMusicTrack -> track.onlineSourceDisplayName ?: "Open Audio"
+            track.isYouTubeMusicTrack -> "Online Stream"
+            else -> track.sourceType.name.lowercase().replaceFirstChar { it.uppercase() }
+        }
+        val formatLabel = when (effectiveCodec) {
+            AudioCodec.M4A -> "AAC"
+            else -> effectiveCodec.label
+        }
+        val bitDepthLabel = if (effectiveCodec.isLossless && effectiveBitDepth > 0) "${effectiveBitDepth}-bit" else "—"
+        val bitrateLabel = if (track.bitrateKbps > 0) "${track.bitrateKbps} kbps" else "—"
+        val channelsCount = track.channels.coerceAtLeast(1)
+        val channelsLabel = when (channelsCount) {
+            1 -> "Mono"
+            2 -> "Stereo"
+            else -> "${channelsCount} ch"
+        }
+        val pcmDataRateLabel = if (effectiveCodec.isLossless && effectiveBitDepth > 0 && effectiveSampleRate > 0) {
+            val kbps = (effectiveSampleRate.toLong() * effectiveBitDepth * channelsCount) / 1000L
+            "$kbps kbps"
+        } else {
+            "—"
+        }
+
+        val decoderName = resolveSystemDecoderName(effectiveCodec, effectiveSampleRate, channelsCount)
+        val routeShort = when {
+            device.isUsbDac -> "USB DAC"
+            device.typeLabel.contains("Wired") -> "Wired"
+            device.typeLabel.contains("Bluetooth") || device.typeLabel.contains("LE Audio") -> "Bluetooth"
+            else -> "Speaker"
+        }
+        val deviceShortName = when {
+            device.isUsbDac -> device.name
+            device.typeLabel.contains("Wired") -> "h2w"
+            device.typeLabel.contains("Bluetooth") || device.typeLabel.contains("LE Audio") -> device.name
+            else -> "speaker"
+        }
+        val outputApi = when {
+            device.isUsbDac && prefs.directUsbDacEnabled -> "Direct USB"
+            isDirectPcmPath -> "Direct PCM"
+            else -> "AudioTrack"
+        }
+        val bitExactLabel = when {
+            isDirectPcmPath -> "Yes — $outputApi to $deviceShortName"
+            dspActive -> "No — DSP Active"
+            !isRateMatched -> "No — Resampled"
+            else -> "No — Mixer Path"
+        }
+        val fidelityPillLabel = when {
+            isDirectPcmPath -> outputApi
+            dspActive -> "Studio DSP"
+            !isRateMatched -> "Resampled"
+            else -> "Standard"
+        }
+        val fidelityCaption = when {
+            isDirectPcmPath -> "Direct path to DAC • Matched rate & depth"
+            dspActive -> "Signal shaped by active DSP • $dspSpec"
+            !isRateMatched -> "Sample rate matched to output device ($outRateStr)"
+            else -> "Standard Android audio mixer path"
+        }
+        val decodedPcmBits = if (effectiveCodec.isLossless) effectiveBitDepth else 16
+        val activePcmBits = if (effectiveCodec.isLossless) targetBits else 16
+        val decodedPcmSpec = "${decodedPcmBits}-bit / $inRateStr / $channelsLabel"
+        val activeDacOutputSpec = "${activePcmBits}-bit PCM / $outRateStr / $channelsLabel"
+
         _pipelineState.value = AudioPipelineState(
             sourceStage = PipelineStage(
                 stageName = "Source",
-                detail = track.sourceType.name.lowercase().replaceFirstChar { it.uppercase() },
+                detail = sourceLabel,
                 spec = sourceSpec
             ),
             decoderStage = PipelineStage(
@@ -338,23 +411,78 @@ class AudioPipelineEngine(
             outputStage = PipelineStage(
                 stageName = "Output",
                 detail = device.name,
-                spec = "${targetBits}-bit / $khzStr"
+                spec = "${targetBits}-bit / $outRateStr"
             ),
             badge = badge,
             fidelityScore = fidelityScore,
+            fidelityPillLabel = fidelityPillLabel,
+            fidelityCaption = fidelityCaption,
             usbDacConnected = device.isUsbDac,
             usbDacName = device.takeIf { it.isUsbDac }?.name,
             activeSampleRateHz = targetRate,
-            activeBitDepth = targetBits,
+            activeBitDepth = activePcmBits,
             leadInActive = rateChanged && prefs.leadInSilenceMs > 0,
-            lookAheadQueue = lookAhead
+            lookAheadQueue = lookAhead,
+            sourceLabel = sourceLabel,
+            formatLabel = formatLabel,
+            bitDepthLabel = bitDepthLabel,
+            sampleRateLabel = inRateStr,
+            bitrateLabel = bitrateLabel,
+            pcmDataRateLabel = pcmDataRateLabel,
+            channelsLabel = channelsLabel,
+            decoderName = decoderName,
+            resamplerIoRate = "$inRateStr → $outRateStr",
+            resamplerType = if (isRateMatched) "None" else "Sinc Linear",
+            resamplerCutoff = if (isRateMatched) "—" else formatRateKhz((minOf(effectiveSampleRate, targetRate) * 0.45f).toInt()),
+            resamplerQuality = if (isRateMatched) "Passthrough" else "High",
+            dspPcmFormat = if (dspActive) "Float32" else "Bypassed",
+            dspSampleRate = outRateStr,
+            dspProcessing = if (dspActive) dspSpec else "Bypassed",
+            outputApi = outputApi,
+            bitExactLabel = bitExactLabel,
+            outputDeviceName = deviceShortName,
+            outputRoute = routeShort,
+            outputTransport = outputApi,
+            decodedPcmSpec = decodedPcmSpec,
+            activeDacOutputSpec = activeDacOutputSpec
         )
 
         logger.log(
             "AudioPipeline",
-            "Path: ${track.title} -> ${badge.label} (Score $fidelityScore) | ${targetBits}b/$khzStr on ${device.name}"
+            "Path: ${track.title} -> ${badge.label} (Score $fidelityScore) | ${targetBits}b/$outRateStr on ${device.name}"
         )
         return rateChanged
+    }
+
+    private fun resolveSystemDecoderName(
+        codec: AudioCodec,
+        sampleRateHz: Int,
+        channels: Int
+    ): String {
+        val mime = when (codec) {
+            AudioCodec.M4A, AudioCodec.ALAC -> if (codec == AudioCodec.ALAC) "audio/alac" else MediaFormat.MIMETYPE_AUDIO_AAC
+            AudioCodec.MP3 -> MediaFormat.MIMETYPE_AUDIO_MPEG
+            AudioCodec.FLAC -> MediaFormat.MIMETYPE_AUDIO_FLAC
+            AudioCodec.OPUS -> MediaFormat.MIMETYPE_AUDIO_OPUS
+            AudioCodec.WEBM -> MediaFormat.MIMETYPE_AUDIO_OPUS
+            AudioCodec.WAV, AudioCodec.AIFF -> MediaFormat.MIMETYPE_AUDIO_RAW
+            AudioCodec.HLS -> MediaFormat.MIMETYPE_AUDIO_AAC
+            AudioCodec.UNKNOWN -> MediaFormat.MIMETYPE_AUDIO_AAC
+        }
+        val probed = runCatching {
+            val format = MediaFormat.createAudioFormat(mime, sampleRateHz.coerceAtLeast(8000), channels.coerceAtLeast(1))
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
+        }.getOrNull()
+        if (!probed.isNullOrBlank()) return probed
+        return when (codec) {
+            AudioCodec.M4A, AudioCodec.HLS -> "c2.android.aac.decoder"
+            AudioCodec.FLAC -> "c2.android.flac.decoder"
+            AudioCodec.MP3 -> "c2.android.mp3.decoder"
+            AudioCodec.OPUS, AudioCodec.WEBM -> "c2.android.opus.decoder"
+            AudioCodec.WAV, AudioCodec.AIFF -> "c2.android.raw.decoder"
+            AudioCodec.ALAC -> "media3.alac.decoder"
+            AudioCodec.UNKNOWN -> "c2.android.aac.decoder"
+        }
     }
 
     fun clearLeadInFlag() {
@@ -367,20 +495,25 @@ class AudioPipelineEngine(
         bitDepth: Int,
         bitPerfect: Boolean,
         usbDac: Boolean,
-        upgraded: Boolean
+        upgraded: Boolean,
+        directPcm: Boolean = false,
+        dspActive: Boolean = false
     ): Int {
+        if (directPcm && !dspActive && (codec.isLossless || bitPerfect)) return 100
         var score = when {
-            codec.isLossless -> 80f
-            codec == AudioCodec.OPUS -> 66f
-            codec == AudioCodec.M4A -> 62f
-            else -> 54f
+            codec.isLossless -> 84f
+            codec == AudioCodec.OPUS -> 74f
+            codec == AudioCodec.M4A -> 72f
+            else -> 64f
         }
+        if (directPcm) score += 22f
         if (bitDepth >= 24) score += 7f
         if (sampleRateHz >= 88200) score += 5f
         if (sampleRateHz >= 192000) score += 3f
-        if (bitPerfect) score += 4f
-        if (usbDac) score += 3f
-        if (upgraded) score += 2f
+        if (bitPerfect) score += 8f
+        if (usbDac) score += 4f
+        if (upgraded) score += 3f
+        if (dspActive) score -= 8f
         return score.roundToInt().coerceIn(40, 100)
     }
 

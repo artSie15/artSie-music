@@ -5,6 +5,7 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -137,6 +138,7 @@ import com.example.ui.components.rememberVoiceSessionHost
 import com.example.ui.components.unscaleRectFromCenteredContainer
 import com.example.ui.screens.AudioPipelineInspectorDialog
 import com.example.ui.screens.DiscordSignInWebViewDialog
+import com.example.ui.screens.AudioOutputBottomSheet
 import com.example.ui.screens.DownloadOptionsSheet
 import com.example.ui.screens.GoogleSignInWebViewDialog
 import com.example.ui.screens.HomeScreen
@@ -175,6 +177,7 @@ enum class TopTab(
 
 class MainActivity : ComponentActivity() {
     private val openDownloadsRequests = MutableStateFlow(0)
+    private val externalAudioUriRequests = MutableStateFlow<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -189,6 +192,7 @@ class MainActivity : ComponentActivity() {
             val vm: ArtSongViewModel = viewModel()
             val prefs by vm.preferences.collectAsStateWithLifecycle()
             val openDownloadsCount by openDownloadsRequests.collectAsStateWithLifecycle()
+            val pendingExternalAudioUri by externalAudioUriRequests.collectAsStateWithLifecycle()
             var nowPlayingExpandedForBars by remember { mutableStateOf(false) }
             val customTextColor = argbLongToOpaqueColor(prefs.customTextColorArgb)
             val customAccentColor = argbLongToOpaqueColor(prefs.customAccentColorArgb)
@@ -226,6 +230,8 @@ class MainActivity : ComponentActivity() {
                     ArtSongRootApp(
                         vm = vm,
                         openDownloadsRequestCount = openDownloadsCount,
+                        externalAudioUri = pendingExternalAudioUri,
+                        onExternalAudioUriConsumed = { externalAudioUriRequests.value = null },
                         onKeepScreenOnChanged = { keepOn ->
                             if (keepOn) {
                                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -249,9 +255,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeNavigationIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_OPEN_DOWNLOADS_TAB, false) == true) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN_DOWNLOADS_TAB, false)) {
             intent.removeExtra(EXTRA_OPEN_DOWNLOADS_TAB)
             openDownloadsRequests.value += 1
+        }
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            val dataUri = intent.data!!
+            if ((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        dataUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            externalAudioUriRequests.value = dataUri
+            intent.action = Intent.ACTION_MAIN
         }
     }
 
@@ -264,6 +284,8 @@ class MainActivity : ComponentActivity() {
 fun ArtSongRootApp(
     vm: ArtSongViewModel,
     openDownloadsRequestCount: Int = 0,
+    externalAudioUri: Uri? = null,
+    onExternalAudioUriConsumed: () -> Unit = {},
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onNowPlayingBarStyleChanged: (Boolean) -> Unit = {}
 ) {
@@ -340,6 +362,7 @@ fun ArtSongRootApp(
         onExpandedChanged = vm::setNowPlayingOpen
     )
     var activeSharedKey by remember { mutableStateOf<String?>(null) }
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
     var showPipelineInspector by remember { mutableStateOf(false) }
     var showGoogleSignIn by remember { mutableStateOf(false) }
     var showSpotifySignIn by remember { mutableStateOf(false) }
@@ -369,11 +392,20 @@ fun ArtSongRootApp(
                 sheetController.close(reduceAnimation = prefs.reduceAnimation)
             }
             activePlaylistDetail = null
+            showAudioOutputSheet = false
             showPipelineInspector = false
             vm.dismissDownloadOptions()
             currentTab = TopTab.LIBRARY
             requestedLibraryTab = LibraryTab.DOWNLOADS
             requestedLibraryTabToken += 1
+        }
+    }
+
+    LaunchedEffect(externalAudioUri) {
+        val uri = externalAudioUri ?: return@LaunchedEffect
+        onExternalAudioUriConsumed()
+        vm.playExternalAudioUri(uri) {
+            sheetController.open(reduceAnimation = prefs.reduceAnimation)
         }
     }
 
@@ -741,7 +773,7 @@ fun ArtSongRootApp(
             ) {
                 val rootBackdropLayer = rememberGraphicsLayer()
                 var rootBackdropCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                val shouldCaptureRootBackdrop = (showPipelineInspector || downloadSheetState != null) &&
+                val shouldCaptureRootBackdrop = (showPipelineInspector || showAudioOutputSheet || downloadSheetState != null) &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 Box(
                     modifier = Modifier
@@ -1462,6 +1494,20 @@ fun ArtSongRootApp(
                         onToggleVideoMode = vm::toggleVideoMode,
                         onSelectVideoQuality = vm::selectVideoQuality,
                         onOpenPipelineInspector = { showPipelineInspector = true },
+                        onOpenAudioOutput = {
+                            vm.refreshAudioDevices()
+                            showAudioOutputSheet = true
+                        },
+                        onOpenVoiceCommand = launchVoiceWithPermission,
+                        onUpdatePosterLyricsOptions = { fontSizeSp, position, lineCount ->
+                            vm.updatePreferences {
+                                it.copy(
+                                    posterLyricsFontSizeSp = fontSizeSp,
+                                    posterLyricsPosition = position,
+                                    posterLyricsLineCount = lineCount
+                                )
+                            }
+                        },
                         onToggleRomanize = { enabled ->
                             vm.updatePreferences { it.copy(autoRomanizeLyrics = enabled) }
                             playbackState.currentTrack?.let { vm.loadLyrics(it) }
@@ -1541,6 +1587,53 @@ fun ArtSongRootApp(
                     }
                 )
                 AnimatedVisibility(
+                    visible = showAudioOutputSheet,
+                    enter = fadeIn(tween(if (prefs.reduceAnimation) 0 else 180)) +
+                        slideInVertically(tween(if (prefs.reduceAnimation) 0 else 240)) { it / 2 },
+                    exit = fadeOut(tween(if (prefs.reduceAnimation) 0 else 150)) +
+                        slideOutVertically(tween(if (prefs.reduceAnimation) 0 else 180)) { it / 2 },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    AudioOutputBottomSheet(
+                        availableOutputs = availableOutputs,
+                        activeOutput = activeOutput,
+                        pipelineState = pipelineState,
+                        volumePercent = playbackState.volumePercent,
+                        spatialAudioEnabled = prefs.spatialAudioEnabled,
+                        onSelectOutput = vm::selectOutputDevice,
+                        onOpenCastPicker = {
+                            val openedMediaOutput = runCatching {
+                                val panelIntent = Intent("com.android.settings.panel.action.MEDIA_OUTPUT")
+                                    .putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
+                                context.startActivity(panelIntent)
+                            }.isSuccess
+                            if (!openedMediaOutput) {
+                                val openedBt = runCatching {
+                                    context.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+                                }.isSuccess
+                                if (!openedBt) {
+                                    Toast.makeText(context, "Cast picker unavailable on this device", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onOpenListenTogether = {
+                            showAudioOutputSheet = false
+                            sheetController.close(reduceAnimation = prefs.reduceAnimation)
+                            currentTab = TopTab.PARTY
+                        },
+                        onToggleSpatialAudio = {
+                            vm.updatePreferences { it.copy(spatialAudioEnabled = !it.spatialAudioEnabled) }
+                        },
+                        onSetVolumePercent = vm::setVolumePercent,
+                        onOpenAudioPipeline = {
+                            showAudioOutputSheet = false
+                            showPipelineInspector = true
+                        },
+                        onDismiss = { showAudioOutputSheet = false }
+                    )
+                }
+
+                AnimatedVisibility(
                     visible = showPipelineInspector,
                     enter = fadeIn(tween(if (prefs.reduceAnimation) 0 else 160)),
                     exit = fadeOut(tween(if (prefs.reduceAnimation) 0 else 140)),
@@ -1556,6 +1649,11 @@ fun ArtSongRootApp(
                         backdropCoordsProvider = { rootBackdropCoords },
                         accentTint = MaterialTheme.colorScheme.primary,
                         reduceAnimation = prefs.reduceAnimation,
+                        onOpenAudioSettings = {
+                            showPipelineInspector = false
+                            sheetController.close(reduceAnimation = prefs.reduceAnimation)
+                            currentTab = TopTab.SETTINGS
+                        },
                         onDismiss = { showPipelineInspector = false }
                     )
                 }

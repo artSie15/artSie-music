@@ -273,15 +273,16 @@ class LocalLibraryScanner(
             if (ext.isBlank() && mime.isNotBlank()) {
                 ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty().lowercase()
             }
-            val isVideo = forceVideo || ext in videoExtensions || mime.startsWith("video/")
+            val isDeclaredVideo = forceVideo || ext in videoExtensions || (mime.startsWith("video/") && ext != "webm")
             val fileName = when {
                 rawName.contains('.') -> rawName
                 ext.isNotBlank() -> "$rawName.$ext"
-                isVideo -> "$rawName.mp4"
+                isDeclaredVideo -> "$rawName.mp4"
                 else -> "$rawName.m4a"
             }
             val resolvedExt = fileName.substringAfterLast('.', "").lowercase()
-            if (!isVideo && resolvedExt !in supportedExtensions && !mime.startsWith("audio/") && mime != "application/ogg") {
+            val isWebmContainer = resolvedExt == "webm" || mime.equals("video/webm", ignoreCase = true) || mime.equals("audio/webm", ignoreCase = true)
+            if (!isDeclaredVideo && !isWebmContainer && resolvedExt !in supportedExtensions && !mime.startsWith("audio/") && mime != "application/ogg") {
                 continue
             }
 
@@ -302,8 +303,10 @@ class LocalLibraryScanner(
                 embeddedCacheTarget = if (preservedArtwork == null) {
                     java.io.File(artworkCacheDir, "emb_$trackId.jpg")
                 } else null,
-                isVideo = isVideo
+                isVideo = isDeclaredVideo,
+                checkVideoTrack = isWebmContainer
             )
+            val isVideo = isDeclaredVideo || (isWebmContainer && spec.hasVideoTrack)
             val resolvedArt = preservedArtwork
                 ?: spec.extractedArtworkUri
                 ?: findCachedArtworkUri(artworkCacheDir, trackId)
@@ -348,7 +351,8 @@ class LocalLibraryScanner(
                     lyricsOffsetMs = existing?.lyricsOffsetMs ?: 0L,
                     playCount = existing?.playCount ?: 0,
                     lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-                    skipCount = existing?.skipCount ?: 0
+                    skipCount = existing?.skipCount ?: 0,
+                    videoStreamUrl = if (isWebmContainer && spec.hasVideoTrack) uri.toString() else existing?.videoStreamUrl
                 )
             )
         }
@@ -358,6 +362,69 @@ class LocalLibraryScanner(
         }
         logger.log("Scanner", "Manually imported ${discovered.size} file(s) into '$defaultFolderLabel' (skippedHidden=$skippedHidden)")
         ImportMediaResult(discovered.size, skippedHidden)
+    }
+
+    suspend fun importOrBuildExternalAudioTrack(uri: Uri): Track? = withContext(Dispatchers.IO) {
+        val uriStr = uri.toString()
+        val allExisting = trackDao.getAllTracksSnapshot()
+        val existingMatch = allExisting.firstOrNull { it.uri == uriStr }
+        if (existingMatch != null) return@withContext existingMatch
+
+        val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+        val rawName = doc?.name?.takeIf { it.isNotBlank() }
+            ?: queryDisplayName(uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "Audio File"
+        val mime = runCatching {
+            doc?.type?.takeIf { it.isNotBlank() } ?: context.contentResolver.getType(uri)
+        }.getOrNull().orEmpty()
+        var ext = rawName.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank() && mime.isNotBlank()) {
+            ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty().lowercase()
+        }
+        val fileName = when {
+            rawName.contains('.') -> rawName
+            ext.isNotBlank() -> "$rawName.$ext"
+            else -> "$rawName.m4a"
+        }
+        val resolvedExt = fileName.substringAfterLast('.', "").lowercase()
+        val isWebmContainer = resolvedExt == "webm" || mime.equals("audio/webm", ignoreCase = true) || mime.equals("video/webm", ignoreCase = true)
+        val trackId = "ext_${uriStr.hashCode()}"
+        val artworkCacheDir = java.io.File(context.filesDir, "artwork_cache").apply { mkdirs() }
+        val spec = probeAudioSpec(
+            uri = uri,
+            embeddedCacheTarget = java.io.File(artworkCacheDir, "emb_$trackId.jpg"),
+            isVideo = false,
+            checkVideoTrack = isWebmContainer
+        )
+        val codecInput = if (resolvedExt.isNotBlank()) resolvedExt else mime
+        val initialCodec = AudioCodec.fromExtensionOrMime(codecInput)
+        val codec = spec.detectedMime?.takeIf { it.isNotBlank() }
+            ?.let { AudioCodec.fromExtensionOrMime(it) }
+            ?.takeIf { it != AudioCodec.UNKNOWN && (initialCodec == AudioCodec.UNKNOWN || initialCodec == AudioCodec.WEBM) }
+            ?: initialCodec
+        val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { fileName }
+        Track(
+            id = trackId,
+            title = spec.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+            artist = spec.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
+            albumArtist = spec.albumArtist?.takeIf { it.isNotBlank() }
+                ?: spec.artist?.takeIf { it.isNotBlank() }
+                ?: "Unknown Artist",
+            album = spec.album?.takeIf { it.isNotBlank() } ?: "External Audio",
+            durationMs = spec.durationMs,
+            uri = uriStr,
+            artworkUri = spec.extractedArtworkUri ?: findCachedArtworkUri(artworkCacheDir, trackId),
+            folderPath = "External Audio",
+            fileName = fileName,
+            sourceType = SourceType.LOCAL,
+            codec = codec,
+            sampleRateHz = spec.sampleRateHz,
+            bitDepth = spec.bitDepth,
+            bitrateKbps = spec.bitrateKbps,
+            channels = spec.channels,
+            videoStreamUrl = if (isWebmContainer && spec.hasVideoTrack) uriStr else null
+        )
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -457,12 +524,14 @@ class LocalLibraryScanner(
                     val preservedArtwork = existing?.artworkUri
                         ?.takeIf { isValidPreservedArtworkUri(it) }
                         ?: findPreferredCachedArtworkUri(artworkCacheDir, trackId)
+                    val isWebmContainer = ext == "webm"
                     val spec = probeAudioSpec(
                         uri = child.uri,
                         embeddedCacheTarget = if (preservedArtwork == null) {
                             java.io.File(artworkCacheDir, "emb_$trackId.jpg")
                         } else null,
-                        isVideo = ext in videoExtensions
+                        isVideo = ext in videoExtensions,
+                        checkVideoTrack = isWebmContainer
                     )
                     if (shouldSkipForDuration(spec.durationMs, options.ignoreShortAudioSeconds)) {
                         continue
@@ -503,7 +572,8 @@ class LocalLibraryScanner(
                             lyricsOffsetMs = existing?.lyricsOffsetMs ?: 0L,
                             playCount = existing?.playCount ?: 0,
                             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-                            skipCount = existing?.skipCount ?: 0
+                            skipCount = existing?.skipCount ?: 0,
+                            videoStreamUrl = if (isWebmContainer && spec.hasVideoTrack) child.uri.toString() else existing?.videoStreamUrl
                         )
                     )
                 }
@@ -565,13 +635,15 @@ class LocalLibraryScanner(
         val bitrateKbps: Int = 1411,
         val channels: Int = 2,
         val extractedArtworkUri: String? = null,
-        val detectedMime: String? = null
+        val detectedMime: String? = null,
+        val hasVideoTrack: Boolean = false
     )
 
     private fun probeAudioSpec(
         uri: Uri,
         embeddedCacheTarget: java.io.File? = null,
-        isVideo: Boolean = false
+        isVideo: Boolean = false,
+        checkVideoTrack: Boolean = false
     ): ProbedAudioSpec {
         var title: String? = null
         var artist: String? = null
@@ -584,6 +656,7 @@ class LocalLibraryScanner(
         var channels = 2
         var extractedArtworkUri: String? = null
         var detectedMime: String? = null
+        var hasVideoTrack = false
 
         val retriever = MediaMetadataRetriever()
         runCatching {
@@ -629,14 +702,18 @@ class LocalLibraryScanner(
         }
         runCatching { retriever.release() }
 
-        if (sampleRate == 44100 || isVideo || detectedMime == null) {
+        if (sampleRate == 44100 || isVideo || checkVideoTrack || detectedMime == null) {
             val extractor = MediaExtractor()
             runCatching {
                 extractor.setDataSource(context, uri, null)
+                var foundAudio = false
                 for (i in 0 until extractor.trackCount) {
                     val format = extractor.getTrackFormat(i)
                     val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                    if (mime.startsWith("audio/")) {
+                    if (mime.startsWith("video/") && !mime.contains("image")) {
+                        hasVideoTrack = true
+                    } else if (mime.startsWith("audio/") && !foundAudio) {
+                        foundAudio = true
                         detectedMime = mime
                         if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -657,6 +734,8 @@ class LocalLibraryScanner(
                                 else -> 16
                             }
                         }
+                    }
+                    if (foundAudio && (!checkVideoTrack || hasVideoTrack)) {
                         break
                     }
                 }
@@ -664,7 +743,7 @@ class LocalLibraryScanner(
             runCatching { extractor.release() }
         }
 
-        return ProbedAudioSpec(title, artist, albumArtist, album, durationMs, sampleRate, bitDepth, bitrateKbps, channels, extractedArtworkUri, detectedMime)
+        return ProbedAudioSpec(title, artist, albumArtist, album, durationMs, sampleRate, bitDepth, bitrateKbps, channels, extractedArtworkUri, detectedMime, hasVideoTrack)
     }
 
     /**

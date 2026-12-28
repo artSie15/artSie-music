@@ -1837,7 +1837,11 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectOutputDevice(device: DetectedOutputDevice) {
         container.audioPipeline.selectOutputDevice(device)
-        container.audioPipeline.refreshDevices()
+        container.audioPipeline.planPath(
+            track = container.playbackManager.uiState.value.currentTrack,
+            upcomingTracks = emptyList(),
+            prefs = preferences.value
+        )
     }
 
     fun refreshAudioDevices() = container.audioPipeline.refreshDevices()
@@ -2108,6 +2112,21 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                 }
                 else -> "No supported media files found in selection"
             }
+        }
+    }
+
+    fun playExternalAudioUri(uri: Uri, onReadyToOpenPlayer: () -> Unit = {}) {
+        viewModelScope.launch {
+            val track = container.scanner.importOrBuildExternalAudioTrack(uri)
+            if (track == null) {
+                _statusBanner.value = "Unable to open audio file"
+                return@launch
+            }
+            val queue = visibleTracks.value.filter { !it.isHidden }
+                .takeIf { list -> list.any { it.id == track.id } }
+                ?: listOf(track)
+            container.playbackManager.playTrack(track, queue)
+            onReadyToOpenPlayer()
         }
     }
 

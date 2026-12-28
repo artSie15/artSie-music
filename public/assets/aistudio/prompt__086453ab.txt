@@ -1,0 +1,13 @@
+in the now playing layout selection at the poster Layout add option to edit lyrics size, option to choose lyrics position top/center/button, option to show 1 or 2 lyrics lines, when 2 lines is used the next lines will move onto the position of current lines when it's done, this will only apply on poster layout.
+
+in the default/vinyl/speaker layout double the size of the lyrics,
+
+when i open the audio files in my storage this app not show up as a music player selection to play that audio,
+
+the video mode button is showing up even if the tracks is audio only when the files format is webm and it shows on video tab,
+
+add voice command mic button to all now playing layout,
+
+in offline tab when swipe from right to left the tracks will add to the Queue,
+
+when click to open the 🎧 button inside the now playing it will show up this features, and if click the audio pipeline it will show the audio pipeline too just like this video reference, make sure its 99% same as the video reference 

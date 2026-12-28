@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -236,7 +237,7 @@ fun buildLocalFolderEntries(
     )
 }
 
-private val KNOWN_VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "mov", "3gp", "webm")
+private val KNOWN_VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "mov", "3gp")
 
 private fun String.hasVideoExtensionSuffix(): Boolean {
     val clean = substringBefore('?').substringBefore('#').lowercase()
@@ -816,7 +817,8 @@ fun LibraryScreen(
                             val key = "lib_track_${track.id}"
                             SwipeToHideTrackRow(
                                 enabled = !selectionMode,
-                                onHide = { onHideTrack(track) }
+                                onHide = { onHideTrack(track) },
+                                onAddToQueue = { onAddToQueue(track) }
                             ) {
                                 TrackRowItem(
                                     track = track,
@@ -970,7 +972,8 @@ fun LibraryScreen(
                             val key = "lib_video_${track.id}"
                             SwipeToHideTrackRow(
                                 enabled = !selectionMode,
-                                onHide = { onHideTrack(track) }
+                                onHide = { onHideTrack(track) },
+                                onAddToQueue = { onAddToQueue(track) }
                             ) {
                                 TrackRowItem(
                                     track = track,
@@ -1422,7 +1425,8 @@ fun LibraryScreen(
                                     val key = "lib_folder_${openedFolder.path}_${track.id}"
                                     SwipeToHideTrackRow(
                                         enabled = true,
-                                        onHide = { onHideTrack(track) }
+                                        onHide = { onHideTrack(track) },
+                                        onAddToQueue = { onAddToQueue(track) }
                                     ) {
                                         TrackRowItem(
                                             track = track,
@@ -3318,6 +3322,7 @@ private fun LibraryFastScrollBar(
 private fun SwipeToHideTrackRow(
     enabled: Boolean,
     onHide: () -> Unit,
+    onAddToQueue: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     if (!enabled) {
@@ -3327,27 +3332,40 @@ private fun SwipeToHideTrackRow(
     val haptic = LocalHapticFeedback.current
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.StartToEnd) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onHide()
-                true
-            } else {
-                false
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onHide()
+                    true
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (onAddToQueue != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onAddToQueue()
+                    }
+                    false
+                }
+                else -> false
             }
         }
     )
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = false,
+        enableDismissFromEndToStart = onAddToQueue != null,
         backgroundContent = {
-            val isRevealed = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            val bgColor = if (isRevealed) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
-            } else {
-                Color.Transparent
+            val dir = dismissState.dismissDirection
+            val isHide = dir == SwipeToDismissBoxValue.StartToEnd
+            val isQueue = dir == SwipeToDismissBoxValue.EndToStart && onAddToQueue != null
+            val bgColor = when {
+                isHide -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
+                isQueue -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                else -> Color.Transparent
             }
-            val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            val contentColor = when {
+                isQueue -> MaterialTheme.colorScheme.onPrimaryContainer
+                else -> MaterialTheme.colorScheme.onSecondaryContainer
+            }
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3356,9 +3374,9 @@ private fun SwipeToHideTrackRow(
                     .background(bgColor)
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
+                horizontalArrangement = if (isQueue) Arrangement.End else Arrangement.Start
             ) {
-                if (isRevealed) {
+                if (isHide) {
                     Icon(
                         imageVector = Icons.Filled.VisibilityOff,
                         contentDescription = stringResource(R.string.hidden_move_to_hidden_swipe),
@@ -3372,6 +3390,21 @@ private fun SwipeToHideTrackRow(
                         color = contentColor,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
+                    )
+                } else if (isQueue) {
+                    Text(
+                        text = stringResource(R.string.swipe_add_to_queue),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = contentColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = stringResource(R.string.swipe_add_to_queue),
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

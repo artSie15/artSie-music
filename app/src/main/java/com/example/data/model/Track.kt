@@ -126,9 +126,12 @@ data class Track(
             val isLocalScheme = cleanUri.startsWith("file://") ||
                 cleanUri.startsWith("content://") ||
                 cleanUri.startsWith("/")
+            val isVerifiedWebmVideo = (uriExt == "webm" || fileExt == "webm") &&
+                videoStreamUrl?.trim()?.equals(uri.trim(), ignoreCase = true) == true
             return if (isLocalScheme) {
                 uriExt in LOCAL_VIDEO_EXTENSIONS ||
-                    (fileExt in LOCAL_VIDEO_EXTENSIONS && codec != AudioCodec.OPUS)
+                    (fileExt in LOCAL_VIDEO_EXTENSIONS && codec != AudioCodec.OPUS) ||
+                    isVerifiedWebmVideo
             } else {
                 uriExt in STREAM_VIDEO_EXTENSIONS
             }
@@ -221,7 +224,7 @@ data class Track(
         }
 
     companion object {
-        private val LOCAL_VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "mov", "3gp", "webm")
+        private val LOCAL_VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "mov", "3gp")
         private val STREAM_VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "mov", "3gp")
         private val VIDEO_ONLY_ITAG_REGEX = Regex("""(?:[?&]itag=|/itag/)(?:18|22|37|38|43|44|45|46|59|78)(?:[&/]|$)""")
     }

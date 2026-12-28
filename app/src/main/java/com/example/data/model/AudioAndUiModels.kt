@@ -41,6 +41,13 @@ enum class NowPlayingSkin(val label: String) {
 }
 
 @Serializable
+enum class PosterLyricsPosition(val label: String) {
+    TOP("Top"),
+    CENTER("Center"),
+    BOTTOM("Bottom")
+}
+
+@Serializable
 enum class SpeakerDesign(val label: String, val subtitle: String) {
     STUDIO_WOOFER("Studio Woofer", "Ambient cone & bolted bezel"),
     CARBON_KEVLAR("Carbon Kevlar", "Woven yellow Kevlar & brass"),
@@ -192,6 +199,9 @@ data class UserPreferences(
     val mobileStreamQuality: DownloadQuality = DownloadQuality.LOSSLESS,
     val dolbyAtmosEnabled: Boolean = false,
     val nowPlayingSkin: NowPlayingSkin = NowPlayingSkin.DEFAULT,
+    val posterLyricsFontSizeSp: Float = 42f,
+    val posterLyricsPosition: PosterLyricsPosition = PosterLyricsPosition.BOTTOM,
+    val posterLyricsLineCount: Int = 2,
     val vinylFinish: VinylFinish = VinylFinish.CLASSIC_BLACK,
     val speakerDesign: SpeakerDesign = SpeakerDesign.STUDIO_WOOFER,
     val spinCoverArt: Boolean = true,
@@ -321,12 +331,37 @@ data class AudioPipelineState(
     val outputStage: PipelineStage = PipelineStage("Output", "Device Speaker", "24b/48kHz"),
     val badge: QualityBadge = QualityBadge.ORIGINAL_QUALITY,
     val fidelityScore: Int = 92,
+    val fidelityPillLabel: String = "Direct PCM",
+    val fidelityCaption: String = "Direct path to DAC • Matched rate & depth",
     val usbDacConnected: Boolean = false,
     val usbDacName: String? = null,
     val activeSampleRateHz: Int = 48000,
     val activeBitDepth: Int = 24,
     val leadInActive: Boolean = false,
-    val lookAheadQueue: List<LookAheadEntry> = emptyList()
+    val lookAheadQueue: List<LookAheadEntry> = emptyList(),
+    // Detailed signal-path telemetry matching the Audio Pipeline dialog
+    val sourceLabel: String = "Idle",
+    val formatLabel: String = "—",
+    val bitDepthLabel: String = "—",
+    val sampleRateLabel: String = "—",
+    val bitrateLabel: String = "—",
+    val pcmDataRateLabel: String = "—",
+    val channelsLabel: String = "Stereo",
+    val decoderName: String = "Standby",
+    val resamplerIoRate: String = "48 kHz → 48 kHz",
+    val resamplerType: String = "None",
+    val resamplerCutoff: String = "—",
+    val resamplerQuality: String = "Passthrough",
+    val dspPcmFormat: String = "Bypassed",
+    val dspSampleRate: String = "48 kHz",
+    val dspProcessing: String = "Bypassed",
+    val outputApi: String = "Direct PCM",
+    val bitExactLabel: String = "Yes — Direct PCM",
+    val outputDeviceName: String = "speaker",
+    val outputRoute: String = "Built-in Speaker",
+    val outputTransport: String = "Direct PCM",
+    val decodedPcmSpec: String = "16-bit / 48 kHz / Stereo",
+    val activeDacOutputSpec: String = "16-bit PCM / 48 kHz / Stereo"
 )
 
 @Serializable

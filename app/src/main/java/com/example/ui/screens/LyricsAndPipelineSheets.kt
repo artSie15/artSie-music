@@ -38,19 +38,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import android.widget.Toast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1071,19 +1082,33 @@ fun AudioPipelineInspectorDialog(
     backdropCoordsProvider: (() -> LayoutCoordinates?)? = null,
     accentTint: Color? = null,
     reduceAnimation: Boolean = false,
+    onOpenAudioSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    val palette = LocalThemePalette.current
-    val glassAccent = accentTint ?: palette.accent
-    val glassTextButtonColors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.90f))
+    val greenAccent = Color(0xFF58C472)
+    val greenPillText = Color(0xFF7BE092)
+    val mutedLabel = Color(0xFF9EA5B0)
+    val sectionHeaderColor = Color(0xFF98A0AB)
+    val dividerColor = Color.White.copy(alpha = 0.09f)
+
+    val scoreColor = when {
+        pipelineState.fidelityScore >= 85 -> greenAccent
+        pipelineState.fidelityScore >= 65 -> Color(0xFFE9B949)
+        else -> Color(0xFFEB7566)
+    }
+
+    val outputIcon = when {
+        activeOutput.isUsbDac -> Icons.Filled.Usb
+        activeOutput.typeLabel.contains("Wired", ignoreCase = true) -> Icons.Filled.Headphones
+        else -> Icons.Filled.Speaker
+    }
 
     BackHandler { onDismiss() }
 
-    // Transparent unblurred outer background so the screen behind stays sharp; Liquid Glass applies only to the card
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
+            .background(Color.Black.copy(alpha = 0.56f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1091,239 +1116,415 @@ fun AudioPipelineInspectorDialog(
             ),
         contentAlignment = Alignment.Center
     ) {
-        LiquidGlassCard(
-            cornerRadius = 26.dp,
-            backdropLayer = backdropLayer,
-            backdropCoordsProvider = backdropCoordsProvider,
-            blurRadiusDp = 4.2.dp,
-            fallbackBlurRadiusDp = 5.5.dp,
-            waveAmpDp = 1.95.dp,
-            accentTint = glassAccent,
-            isLightOverride = false,
-            reduceAnimation = reduceAnimation,
-            shadowElevation = 22.dp,
+        Surface(
+            color = Color(0xFF1F2227).copy(alpha = 0.96f),
+            shape = RoundedCornerShape(28.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 500.dp)
-                .heightIn(max = 680.dp)
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 460.dp)
+                .heightIn(max = 660.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
+                .testTag("pipeline_inspector_dialog")
         ) {
             CompositionLocalProvider(LocalContentColor provides Color.White) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(top = 22.dp, bottom = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Audio Pipeline",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
-                        QualityBadgePill(badge = pipelineState.badge, fidelityScore = pipelineState.fidelityScore)
-                    }
+                    // Centered Header
+                    Text(
+                        text = stringResource(R.string.audio_pipeline_title),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 21.sp
+                        ),
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.audio_pipeline_subtitle),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = mutedLabel,
+                        textAlign = TextAlign.Center
+                    )
 
+                    Spacer(Modifier.height(16.dp))
+
+                    // Scrollable body
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(max = 460.dp)
-                            .testTag("pipeline_inspector_dialog"),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 18.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
+                        // Fidelity Card
                         item {
-                            Text(
-                                "Fidelity Score: ${pipelineState.fidelityScore}/100" +
-                                    if (pipelineState.leadInActive) " • DAC Lead-In Active" else "",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.teal
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { pipelineState.fidelityScore / 100f },
-                                modifier = Modifier.fillMaxWidth(),
-                                trackColor = Color.White.copy(alpha = 0.18f)
-                            )
-                        }
-
-                        val stages = listOf(
-                            pipelineState.sourceStage,
-                            pipelineState.decoderStage,
-                            pipelineState.dspStage,
-                            pipelineState.outputStage
-                        )
-                        itemsIndexed(
-                            items = stages,
-                            key = { idx, _ -> "pipeline_stage_$idx" },
-                            contentType = { _, _ -> "pipeline_stage" }
-                        ) { idx, stage ->
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color.White.copy(alpha = 0.06f)
-                                ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (stage.isBypassed) {
-                                        palette.teal.copy(alpha = 0.65f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.16f)
-                                    }
-                                ),
-                                shape = RoundedCornerShape(14.dp),
+                            Surface(
+                                color = Color.White.copy(alpha = 0.06f),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    // Circular Fidelity Gauge
+                                    Box(
+                                        modifier = Modifier.size(68.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val strokePx = 6.dp.toPx()
+                                            val inset = strokePx / 2f
+                                            val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                                            val arcTopLeft = Offset(inset, inset)
+                                            drawArc(
+                                                color = Color.White.copy(alpha = 0.14f),
+                                                startAngle = -90f,
+                                                sweepAngle = 360f,
+                                                useCenter = false,
+                                                topLeft = arcTopLeft,
+                                                size = arcSize,
+                                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                            )
+                                            val sweep = (pipelineState.fidelityScore.coerceIn(0, 100) / 100f) * 360f
+                                            drawArc(
+                                                color = scoreColor,
+                                                startAngle = -90f,
+                                                sweepAngle = sweep,
+                                                useCenter = false,
+                                                topLeft = arcTopLeft,
+                                                size = arcSize,
+                                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "${pipelineState.fidelityScore}",
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 18.sp
+                                                ),
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = "/100",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = mutedLabel
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.width(16.dp))
+
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         Text(
-                                            stage.stageName.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.22f)
+                                            text = stringResource(R.string.audio_pipeline_fidelity_label),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                letterSpacing = 1.2.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 10.5.sp
+                                            ),
+                                            color = mutedLabel
                                         )
                                         Text(
-                                            stage.detail,
-                                            style = MaterialTheme.typography.titleMedium,
+                                            text = pipelineState.badge.label,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 18.sp
+                                            ),
                                             color = Color.White
                                         )
-                                        Text(
-                                            stage.spec,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White.copy(alpha = 0.72f)
-                                        )
-                                    }
-                                    if (idx < stages.lastIndex) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.ArrowForward,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.70f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (pipelineState.lookAheadQueue.isNotEmpty()) {
-                            item {
-                                Text(
-                                    "3-Track Lossless Look-Ahead",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    pipelineState.lookAheadQueue.forEach { entry ->
                                         Surface(
-                                            color = Color.White.copy(alpha = 0.07f),
-                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
+                                            color = scoreColor.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, scoreColor.copy(alpha = 0.42f)),
+                                            shape = RoundedCornerShape(999.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        entry.title,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = Color.White
-                                                    )
-                                                    Text(
-                                                        if (entry.upgradedFromLossy) "Upgraded Lossy → ${entry.formatBadge}" else entry.formatBadge,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = palette.teal
-                                                    )
-                                                }
-                                                Icon(
-                                                    Icons.Filled.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = palette.teal,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
+                                            Text(
+                                                text = pipelineState.fidelityPillLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 11.sp
+                                                ),
+                                                color = if (pipelineState.fidelityScore >= 85) greenPillText else scoreColor,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
                                         }
                                     }
                                 }
                             }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            Text(
+                                text = pipelineState.fidelityCaption,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = mutedLabel,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+
+                            Spacer(Modifier.height(16.dp))
                         }
 
+                        // 1. TRACK INFO
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "Audio Output & USB DAC",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White
+                            PipelineTimelineSection(
+                                icon = Icons.Filled.AudioFile,
+                                header = stringResource(R.string.audio_pipeline_section_track_info),
+                                headerColor = sectionHeaderColor,
+                                labelColor = mutedLabel,
+                                dividerColor = dividerColor,
+                                showConnectorBelow = true,
+                                rows = listOf(
+                                    "Source:" to pipelineState.sourceLabel,
+                                    "Format:" to pipelineState.formatLabel,
+                                    "Bit Depth:" to pipelineState.bitDepthLabel,
+                                    "Sample Rate:" to pipelineState.sampleRateLabel,
+                                    "Bitrate:" to pipelineState.bitrateLabel,
+                                    "PCM Data Rate:" to pipelineState.pcmDataRateLabel,
+                                    "Channels:" to pipelineState.channelsLabel
                                 )
-                                TextButton(onClick = onRefreshDevices, colors = glassTextButtonColors) {
-                                    Text("Refresh")
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                availableOutputs.forEach { dev ->
-                                    val selected = dev.id == activeOutput.id
-                                    Surface(
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                        } else {
-                                            Color.White.copy(alpha = 0.06f)
-                                        },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                            } else {
-                                                Color.White.copy(alpha = 0.14f)
-                                            }
-                                        ),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onSelectOutput(dev) }
-                                    ) {
-                                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            if (dev.isUsbDac) {
-                                                Icon(Icons.Filled.Usb, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(8.dp))
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(dev.name, style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                                                Text(
-                                                    "${dev.typeLabel} • Max ${dev.maxBitDepth}-bit / ${dev.maxSampleRateHz / 1000} kHz",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color.White.copy(alpha = 0.72f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            )
+                        }
+
+                        // 2. DECODER
+                        item {
+                            PipelineTimelineSection(
+                                icon = Icons.Filled.Memory,
+                                header = stringResource(R.string.audio_pipeline_section_decoder),
+                                headerColor = sectionHeaderColor,
+                                labelColor = mutedLabel,
+                                dividerColor = dividerColor,
+                                showConnectorBelow = true,
+                                rows = listOf(
+                                    "Decoder Name:" to pipelineState.decoderName
+                                )
+                            )
+                        }
+
+                        // 3. RESAMPLER
+                        item {
+                            PipelineTimelineSection(
+                                icon = Icons.Filled.Tune,
+                                header = stringResource(R.string.audio_pipeline_section_resampler),
+                                headerColor = sectionHeaderColor,
+                                labelColor = mutedLabel,
+                                dividerColor = dividerColor,
+                                showConnectorBelow = true,
+                                rows = listOf(
+                                    "I/O Rate:" to pipelineState.resamplerIoRate,
+                                    "Type:" to pipelineState.resamplerType,
+                                    "Cutoff:" to pipelineState.resamplerCutoff,
+                                    "Quality:" to pipelineState.resamplerQuality
+                                )
+                            )
+                        }
+
+                        // 4. DSP
+                        item {
+                            PipelineTimelineSection(
+                                icon = Icons.Filled.Equalizer,
+                                header = stringResource(R.string.audio_pipeline_section_dsp),
+                                headerColor = sectionHeaderColor,
+                                labelColor = mutedLabel,
+                                dividerColor = dividerColor,
+                                showConnectorBelow = true,
+                                rows = listOf(
+                                    "PCM Format:" to pipelineState.dspPcmFormat,
+                                    "Sample Rate:" to pipelineState.dspSampleRate,
+                                    "Processing:" to pipelineState.dspProcessing,
+                                    "Output API:" to pipelineState.outputApi,
+                                    "Bit-exact to DAC:" to pipelineState.bitExactLabel
+                                )
+                            )
+                        }
+
+                        // 5. OUTPUT DEVICE
+                        item {
+                            PipelineTimelineSection(
+                                icon = outputIcon,
+                                header = stringResource(R.string.audio_pipeline_section_output_device),
+                                headerColor = sectionHeaderColor,
+                                labelColor = mutedLabel,
+                                dividerColor = dividerColor,
+                                showConnectorBelow = false,
+                                rows = listOf(
+                                    "Device Name:" to pipelineState.outputDeviceName,
+                                    "Route:" to pipelineState.outputRoute,
+                                    "Transport:" to pipelineState.outputTransport,
+                                    "Decoded PCM:" to pipelineState.decodedPcmSpec,
+                                    "Active DAC output:" to pipelineState.activeDacOutputSpec
+                                )
+                            )
                         }
                     }
 
+                    Spacer(Modifier.height(14.dp))
+
+                    // Pinned bottom action buttons: Audio Settings | Done
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Button(onClick = onDismiss) { Text("Close") }
+                        Button(
+                            onClick = {
+                                if (onOpenAudioSettings != null) {
+                                    onOpenAudioSettings()
+                                } else {
+                                    onRefreshDevices()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.12f),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("audio_pipeline_settings_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.audio_pipeline_settings_btn),
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFE6E9EE),
+                                contentColor = Color(0xFF15181C)
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("audio_pipeline_done_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_done),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun PipelineTimelineSection(
+    icon: ImageVector,
+    header: String,
+    headerColor: Color,
+    labelColor: Color,
+    dividerColor: Color,
+    showConnectorBelow: Boolean,
+    rows: List<Pair<String, String>>
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+    ) {
+        // Left timeline node + vertical line
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(32.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = header,
+                    tint = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (showConnectorBelow) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .weight(1f)
+                        .padding(vertical = 4.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+            }
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        // Right section header + key-value rows
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = if (showConnectorBelow) 14.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = header,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.0.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                ),
+                color = headerColor,
+                modifier = Modifier.padding(top = 5.dp, bottom = 3.dp)
+            )
+            rows.forEach { (label, value) ->
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = labelColor, fontWeight = FontWeight.Normal)) {
+                            append(label)
+                            append(" ")
+                        }
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.SemiBold)) {
+                            append(value)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                )
+            }
+            if (showConnectorBelow) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(dividerColor)
+                )
+            }
+        }
+    }
+}
+

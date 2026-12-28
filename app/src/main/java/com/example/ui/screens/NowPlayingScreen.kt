@@ -90,6 +90,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Nightlight
@@ -264,6 +265,9 @@ fun NowPlayingScreen(
     onToggleVideoMode: () -> Unit,
     onSelectVideoQuality: (VideoQualityOption) -> Unit = {},
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
+    onUpdatePosterLyricsOptions: (fontSizeSp: Float, position: com.example.data.model.PosterLyricsPosition, lineCount: Int) -> Unit = { _, _, _ -> },
     onToggleRomanize: (Boolean) -> Unit,
     onSelectLyricsStyle: (LyricsAnimationStyle) -> Unit,
     onAdjustLyricsOffset: (Long) -> Unit,
@@ -1224,6 +1228,8 @@ fun NowPlayingScreen(
                     onOpenLyrics = { showLyricsDialog = true },
                     onSeekToMs = onSeekTo,
                     onOpenPipelineInspector = onOpenPipelineInspector,
+                    onOpenAudioOutput = onOpenAudioOutput,
+                    onOpenVoiceCommand = onOpenVoiceCommand,
                     onOpenQueue = { showQueueSheet = true },
                     onTogglePlayPause = onTogglePlayPause,
                     onCycleRepeat = onCycleRepeat,
@@ -1268,6 +1274,8 @@ fun NowPlayingScreen(
                             onOpenMoreMenu = { showMoreMenu = true },
                             onOpenLyrics = { showLyricsDialog = true },
                             onOpenPipelineInspector = onOpenPipelineInspector,
+                            onOpenAudioOutput = onOpenAudioOutput,
+                            onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
                             onCycleRepeat = onCycleRepeat,
@@ -1304,6 +1312,8 @@ fun NowPlayingScreen(
                             onOpenMoreMenu = { showMoreMenu = true },
                             onOpenLyrics = { showLyricsDialog = true },
                             onOpenPipelineInspector = onOpenPipelineInspector,
+                            onOpenAudioOutput = onOpenAudioOutput,
+                            onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
                             onCycleRepeat = onCycleRepeat,
@@ -1342,6 +1352,8 @@ fun NowPlayingScreen(
                             onOpenLyrics = { showLyricsDialog = true },
                             onSeekToMs = onSeekTo,
                             onOpenPipelineInspector = onOpenPipelineInspector,
+                            onOpenAudioOutput = onOpenAudioOutput,
+                            onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
                             onCycleRepeat = onCycleRepeat,
@@ -1378,6 +1390,8 @@ fun NowPlayingScreen(
                             onOpenMoreMenu = { showMoreMenu = true },
                             onOpenLyrics = { showLyricsDialog = true },
                             onOpenPipelineInspector = onOpenPipelineInspector,
+                            onOpenAudioOutput = onOpenAudioOutput,
+                            onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
                             onTogglePlayPause = onTogglePlayPause,
                             onToggleVideoMode = onToggleVideoMode,
@@ -1614,6 +1628,10 @@ fun NowPlayingScreen(
                 onSelectSpeakerDesign = onSelectSpeakerDesign,
                 onToggleSpinCoverArt = onToggleSpinCoverArt,
                 onToggleVinylCoverDynamicBlur = onToggleVinylCoverDynamicBlur,
+                posterLyricsFontSizeSp = prefs.posterLyricsFontSizeSp,
+                posterLyricsPosition = prefs.posterLyricsPosition,
+                posterLyricsLineCount = prefs.posterLyricsLineCount,
+                onUpdatePosterLyricsOptions = onUpdatePosterLyricsOptions,
                 onApply = { chosen ->
                     onSelectSkin(chosen)
                     showLayoutPicker = false
@@ -1800,6 +1818,8 @@ private fun DefaultNowPlayingSkin(
     onOpenMoreMenu: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -1917,6 +1937,8 @@ private fun DefaultNowPlayingSkin(
                     onOpenMoreMenu = onOpenMoreMenu,
                     onOpenLyrics = onOpenLyrics,
                     onOpenPipelineInspector = onOpenPipelineInspector,
+                    onOpenAudioOutput = onOpenAudioOutput,
+                    onOpenVoiceCommand = onOpenVoiceCommand,
                     onOpenQueue = onOpenQueue,
                     onTogglePlayPause = onTogglePlayPause,
                     onCycleRepeat = onCycleRepeat,
@@ -2037,6 +2059,8 @@ private fun DefaultNowPlayingSkin(
                     onOpenMoreMenu = onOpenMoreMenu,
                     onOpenLyrics = onOpenLyrics,
                     onOpenPipelineInspector = onOpenPipelineInspector,
+                    onOpenAudioOutput = onOpenAudioOutput,
+                    onOpenVoiceCommand = onOpenVoiceCommand,
                     onOpenQueue = onOpenQueue,
                     onTogglePlayPause = onTogglePlayPause,
                     onCycleRepeat = onCycleRepeat,
@@ -2068,6 +2092,8 @@ private fun DefaultControlsBody(
     onOpenMoreMenu: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -2241,10 +2267,18 @@ private fun DefaultControlsBody(
                     Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = secondaryAccent.copy(alpha = 0.88f))
                 }
                 IconButton(
-                    onClick = onOpenPipelineInspector,
+                    onClick = onOpenAudioOutput,
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                 ) {
-                    Icon(Icons.Filled.Headphones, contentDescription = "Output route", tint = secondaryAccent.copy(alpha = 0.88f))
+                    Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = secondaryAccent.copy(alpha = 0.88f))
+                }
+                if (onOpenVoiceCommand != null) {
+                    IconButton(
+                        onClick = onOpenVoiceCommand,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                    ) {
+                        Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = secondaryAccent.copy(alpha = 0.88f))
+                    }
                 }
                 IconButton(
                     onClick = onOpenQueue,
@@ -2293,6 +2327,8 @@ private fun VinylNowPlayingSkin(
     onOpenMoreMenu: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -2536,10 +2572,18 @@ private fun VinylNowPlayingSkin(
                             Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = foregroundTint.copy(alpha = 0.86f))
                         }
                         IconButton(
-                            onClick = onOpenPipelineInspector,
+                            onClick = onOpenAudioOutput,
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                         ) {
-                            Icon(Icons.Filled.Headphones, contentDescription = "Output route", tint = foregroundTint.copy(alpha = 0.86f))
+                            Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = foregroundTint.copy(alpha = 0.86f))
+                        }
+                        if (onOpenVoiceCommand != null) {
+                            IconButton(
+                                onClick = onOpenVoiceCommand,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                            ) {
+                                Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = foregroundTint.copy(alpha = 0.86f))
+                            }
                         }
                         IconButton(
                             onClick = onOpenQueue,
@@ -2757,10 +2801,18 @@ private fun VinylNowPlayingSkin(
                                 Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = foregroundTint.copy(alpha = 0.86f))
                             }
                             IconButton(
-                                onClick = onOpenPipelineInspector,
+                                onClick = onOpenAudioOutput,
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                             ) {
-                                Icon(Icons.Filled.Headphones, contentDescription = "Output route", tint = foregroundTint.copy(alpha = 0.86f))
+                                Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = foregroundTint.copy(alpha = 0.86f))
+                            }
+                            if (onOpenVoiceCommand != null) {
+                                IconButton(
+                                    onClick = onOpenVoiceCommand,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                                ) {
+                                    Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = foregroundTint.copy(alpha = 0.86f))
+                                }
                             }
                             IconButton(
                                 onClick = onOpenQueue,
@@ -2812,6 +2864,8 @@ private fun SpeakerNowPlayingSkin(
     onOpenMoreMenu: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleVideoMode: () -> Unit,
@@ -3037,10 +3091,18 @@ private fun SpeakerNowPlayingSkin(
                             Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = foregroundTint.copy(alpha = 0.86f))
                         }
                         IconButton(
-                            onClick = onOpenPipelineInspector,
+                            onClick = onOpenAudioOutput,
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                         ) {
-                            Icon(Icons.Filled.Headphones, contentDescription = "Output route", tint = foregroundTint.copy(alpha = 0.86f))
+                            Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = foregroundTint.copy(alpha = 0.86f))
+                        }
+                        if (onOpenVoiceCommand != null) {
+                            IconButton(
+                                onClick = onOpenVoiceCommand,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                            ) {
+                                Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = foregroundTint.copy(alpha = 0.86f))
+                            }
                         }
                         IconButton(
                             onClick = onOpenQueue,
@@ -3273,10 +3335,18 @@ private fun SpeakerNowPlayingSkin(
                                 Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = foregroundTint.copy(alpha = 0.86f))
                             }
                             IconButton(
-                                onClick = onOpenPipelineInspector,
+                                onClick = onOpenAudioOutput,
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                             ) {
-                                Icon(Icons.Filled.Headphones, contentDescription = "Output route", tint = foregroundTint.copy(alpha = 0.86f))
+                                Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = foregroundTint.copy(alpha = 0.86f))
+                            }
+                            if (onOpenVoiceCommand != null) {
+                                IconButton(
+                                    onClick = onOpenVoiceCommand,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                                ) {
+                                    Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = foregroundTint.copy(alpha = 0.86f))
+                                }
                             }
                             IconButton(
                                 onClick = onOpenQueue,
@@ -3392,6 +3462,8 @@ private fun PosterNowPlayingSkin(
     onOpenLyrics: () -> Unit,
     onSeekToMs: (Long) -> Unit,
     onOpenPipelineInspector: () -> Unit,
+    onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
+    onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -3520,12 +3592,17 @@ private fun PosterNowPlayingSkin(
                 }
 
                 // Upgraded Rise & Glow lyrics matching video reference
+                val posterLyricsAlign = when (prefs.posterLyricsPosition) {
+                    com.example.data.model.PosterLyricsPosition.TOP -> Alignment.TopStart
+                    com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterStart
+                    com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.BottomStart
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(top = 4.dp, bottom = 26.dp),
-                    contentAlignment = Alignment.BottomStart
+                    contentAlignment = posterLyricsAlign
                 ) {
                     PosterLyricsColumn(
                         track = track,
@@ -3538,7 +3615,9 @@ private fun PosterNowPlayingSkin(
                         isPlaying = playbackState.isPlaying,
                         reduceAnimation = prefs.reduceAnimation,
                         animationStyle = prefs.lyricsAnimationStyle,
-                        baseLyricFontSize = 52.sp,
+                        baseLyricFontSize = prefs.posterLyricsFontSizeSp.coerceIn(18f, 60f).sp,
+                        lyricsPosition = prefs.posterLyricsPosition,
+                        maxVisibleLines = prefs.posterLyricsLineCount.coerceIn(1, 2),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3649,14 +3728,26 @@ private fun PosterNowPlayingSkin(
                             )
                         }
                         IconButton(
-                            onClick = onOpenPipelineInspector,
+                            onClick = onOpenAudioOutput,
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                         ) {
                             Icon(
                                 Icons.Filled.Headphones,
-                                contentDescription = "Output route",
+                                contentDescription = "Audio output",
                                 tint = foregroundTint.copy(alpha = 0.84f)
                             )
+                        }
+                        if (onOpenVoiceCommand != null) {
+                            IconButton(
+                                onClick = onOpenVoiceCommand,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Mic,
+                                    contentDescription = stringResource(R.string.cd_voice_command),
+                                    tint = foregroundTint.copy(alpha = 0.84f)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onOpenQueue,
@@ -3726,12 +3817,17 @@ private fun PosterNowPlayingSkin(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Left column: synced Rise & Glow lyrics cleanly bottom-left anchored right above metadata
+                    val portraitPosterLyricsAlign = when (prefs.posterLyricsPosition) {
+                        com.example.data.model.PosterLyricsPosition.TOP -> Alignment.TopStart
+                        com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterStart
+                        com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.BottomStart
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .padding(top = 8.dp, bottom = 28.dp),
-                        contentAlignment = Alignment.BottomStart
+                        contentAlignment = portraitPosterLyricsAlign
                     ) {
                         PosterLyricsColumn(
                             track = track,
@@ -3744,7 +3840,9 @@ private fun PosterNowPlayingSkin(
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
                             animationStyle = prefs.lyricsAnimationStyle,
-                            baseLyricFontSize = 48.sp,
+                            baseLyricFontSize = prefs.posterLyricsFontSizeSp.coerceIn(18f, 60f).sp,
+                            lyricsPosition = prefs.posterLyricsPosition,
+                            maxVisibleLines = prefs.posterLyricsLineCount.coerceIn(1, 2),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -3838,41 +3936,65 @@ private fun PosterNowPlayingSkin(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    IconButton(
-                        onClick = onOpenLyrics,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("poster_lyrics_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Filled.Lyrics,
-                            contentDescription = "Lyrics",
-                            tint = foregroundTint.copy(alpha = 0.86f)
-                        )
+                        IconButton(
+                            onClick = onOpenLyrics,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("poster_lyrics_btn")
+                        ) {
+                            Icon(
+                                Icons.Filled.Lyrics,
+                                contentDescription = "Lyrics",
+                                tint = foregroundTint.copy(alpha = 0.86f)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenAudioOutput,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
+                        ) {
+                            Icon(
+                                Icons.Filled.Headphones,
+                                contentDescription = "Audio output",
+                                tint = foregroundTint.copy(alpha = 0.86f)
+                            )
+                        }
+                        if (onOpenVoiceCommand != null) {
+                            IconButton(
+                                onClick = onOpenVoiceCommand,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Mic,
+                                    contentDescription = stringResource(R.string.cd_voice_command),
+                                    tint = foregroundTint.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onOpenQueue,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_queue_btn")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = "Queue",
+                                tint = foregroundTint.copy(alpha = 0.86f)
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = onOpenPipelineInspector,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
-                    ) {
-                        Icon(
-                            Icons.Filled.Headphones,
-                            contentDescription = "Output route",
-                            tint = foregroundTint.copy(alpha = 0.86f)
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenQueue,
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_queue_btn")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = "Queue",
-                            tint = foregroundTint.copy(alpha = 0.86f)
-                        )
-                    }
+                    Text(
+                        text = pipelineState.outputStage.detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = foregroundTint.copy(alpha = 0.62f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -4616,7 +4738,7 @@ private fun QuickLyricsRhythmPill(
             accentColor = accentColor,
             textColor = textColor,
             reduceAnimation = reduceAnimation,
-            baseFontSize = 16.sp,
+            baseFontSize = 32.sp,
             animationStyle = animationStyle,
             isPosterHeroMode = false,
             onOpenFullLyrics = onClick,
