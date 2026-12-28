@@ -267,7 +267,12 @@ fun ExpandedLyricsDialog(
     val lines = lyricsDoc?.lines.orEmpty()
     val bpm = lyricsDoc?.estimatedBpm ?: 104
     val beatOffsetMs = lyricsDoc?.beatOffsetMs ?: 0L
-    val effectivePos = livePositionMs + (lyricsDoc?.offsetMs ?: 0L)
+    val smoothPositionMs = com.example.ui.components.rememberSmoothLyricsPositionMs(
+        basePositionMs = livePositionMs,
+        isPlaying = isPlaying,
+        reduceAnimation = reduceAnimation
+    )
+    val effectivePos = smoothPositionMs + (lyricsDoc?.offsetMs ?: 0L)
     val activeIdx = remember(lines, effectivePos) {
         lines.indexOfLast { it.timestampMs <= effectivePos }.coerceAtLeast(0)
     }

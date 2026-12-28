@@ -222,6 +222,7 @@ data class HomeFeedData(
     val isSignedInFeed: Boolean = false
 )
 
+@Serializable
 data class BrowseCollectionDetail(
     val browseId: String,
     val title: String,

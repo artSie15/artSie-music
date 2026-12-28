@@ -433,4 +433,21 @@
     <string name="hidden_delete_album_artist_message">This will permanently delete the audio files for \"%1$s\" from your device storage and remove the album artist from Hidden. This cannot be undone.</string>
     <string name="hidden_info_banner_updated">Removed folders, album artists, and tracks stay here and cannot be played or rescanned until removed from Hidden.</string>
     <string name="hidden_empty_message_updated">No hidden folders, album artists, or tracks.</string>
+    <string name="download_sheet_audio_only">Audio only</string>
+    <string name="download_sheet_section_format">FORMAT</string>
+    <string name="download_sheet_section_quality">QUALITY</string>
+    <string name="download_sheet_row_quality">Quality</string>
+    <string name="download_sheet_row_container">Container</string>
+    <string name="download_sheet_row_save_to">Save to</string>
+    <string name="download_sheet_quality_best">Best</string>
+    <string name="download_sheet_quality_picker_title">Choose quality</string>
+    <string name="download_sheet_container_picker_title">Choose container</string>
+    <string name="download_sheet_more_qualities">+%1$d more</string>
+    <string name="download_sheet_down_to">down to %1$s</string>
+    <string name="download_sheet_show_less">Show less</string>
+    <string name="download_sheet_cta_download_with_size">Download %1$s · %2$s</string>
+    <string name="download_sheet_cta_download_plain">Download %1$s</string>
+    <string name="download_sheet_format_original_stream">%1$s · original stream</string>
+    <string name="download_sheet_cd_edit_name">Edit file name</string>
+    <string name="download_sheet_cd_open_setting">Open %1$s</string>
 </resources>

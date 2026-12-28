@@ -3090,133 +3090,136 @@ private fun SpeakerNowPlayingSkin(
                         .testTag("now_playing_back_btn")
                 )
 
-                // Right vertical rail of 6 frosted circular buttons matching exact reference order
-                Column(
-                    modifier = controlsModifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 16.dp, top = 210.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
-                    val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-                    VinylGlassCircleButton(
-                        icon = Icons.Filled.ScreenRotation,
-                        contentDescription = "Toggle orientation",
-                        onClick = toggleOrientation,
-                        tintColor = foregroundTint
-                    )
-                    VinylGlassCircleButton(
-                        icon = Icons.Filled.MoreHoriz,
-                        contentDescription = "More options",
-                        onClick = onOpenMoreMenu,
-                        tintColor = foregroundTint,
-                        tag = "now_playing_more_btn"
-                    )
-                    VinylGlassCircleButton(
-                        icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Like track",
-                        onClick = onToggleLike,
-                        tintColor = foregroundTint,
-                        iconTint = if (track.isLiked) accent else foregroundTint
-                    )
-                    VinylGlassCircleButton(
-                        icon = repeatIcon,
-                        contentDescription = repeatModeContentDescription(playbackState.repeatMode),
-                        onClick = onCycleRepeat,
-                        tintColor = foregroundTint,
-                        iconTint = if (repeatActive) accent else foregroundTint,
-                        isActive = repeatActive,
-                        tag = "now_playing_repeat_btn"
-                    )
-                    VinylGlassCircleButton(
-                        icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = "Play or pause",
-                        onClick = onTogglePlayPause,
-                        tintColor = foregroundTint,
-                        tag = "now_playing_play_pause"
-                    )
-                    val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
-                    val isVideoActive = playbackState.isVideoModeActive
-                    if (canToggleVideo) {
-                        VinylGlassCircleButton(
-                            icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
-                            contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
-                            onClick = onToggleVideoMode,
-                            tintColor = foregroundTint,
-                            iconTint = if (isVideoActive) accent else foregroundTint,
-                            enabled = true,
-                            isActive = isVideoActive,
-                            isLoading = playbackState.isLoadingVideo,
-                            tag = "now_playing_av_switch_btn"
-                        )
-                    }
-                }
-
-                // Bottom scrolling marquee title, artist, quick lyrics, audio spec, bottom 3 icons & output device
+                // Bottom scrolling marquee title, artist, quick lyrics + right vertical button stack matching Vinyl/Poster
                 Column(
                     modifier = controlsModifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 56.dp)
-                            .graphicsLayer {
-                                if (!prefs.reduceAnimation && (coverSlideState.isDragging || abs(coverSlideState.dragOffsetPx) > 0.5f)) {
-                                    val w = coverSlideState.containerWidthPx.coerceAtLeast(1f)
-                                    val frac = (coverSlideState.dragOffsetPx / w).coerceIn(-1f, 1f)
-                                    translationX = coverSlideState.dragOffsetPx * 0.42f
-                                    alpha = (1f - abs(frac) * 0.55f).coerceIn(0.35f, 1f)
-                                }
-                            },
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AnimatedContent(
-                            targetState = track.id,
-                            transitionSpec = {
-                                val dur = if (prefs.reduceAnimation) 0 else 280
-                                fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                            },
-                            label = "speaker_portrait_meta"
-                        ) { _ ->
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = foregroundTint,
-                                    maxLines = 1,
-                                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                                )
-                                Text(
-                                    text = track.artist.uppercase(java.util.Locale.US),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        letterSpacing = 0.6.sp
-                                    ),
-                                    color = foregroundTint.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(bottom = 6.dp)
+                                .graphicsLayer {
+                                    if (!prefs.reduceAnimation && (coverSlideState.isDragging || abs(coverSlideState.dragOffsetPx) > 0.5f)) {
+                                        val w = coverSlideState.containerWidthPx.coerceAtLeast(1f)
+                                        val frac = (coverSlideState.dragOffsetPx / w).coerceIn(-1f, 1f)
+                                        translationX = coverSlideState.dragOffsetPx * 0.42f
+                                        alpha = (1f - abs(frac) * 0.55f).coerceIn(0.35f, 1f)
+                                    }
+                                },
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            AnimatedContent(
+                                targetState = track.id,
+                                transitionSpec = {
+                                    val dur = if (prefs.reduceAnimation) 0 else 280
+                                    fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                                },
+                                label = "speaker_portrait_meta"
+                            ) { _ ->
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = foregroundTint,
+                                        maxLines = 1,
+                                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                                    )
+                                    Text(
+                                        text = track.artist.uppercase(java.util.Locale.US),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.6.sp
+                                        ),
+                                        color = foregroundTint.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            QuickLyricsRhythmPill(
+                                lyricsDoc = lyricsDoc,
+                                positionMs = playbackState.positionMs,
+                                positionFlow = positionFlow,
+                                isPlaying = playbackState.isPlaying,
+                                reduceAnimation = prefs.reduceAnimation,
+                                animationStyle = prefs.lyricsAnimationStyle,
+                                fallbackLabel = "Lyrics not available",
+                                accentColor = foregroundTint,
+                                textColor = foregroundTint,
+                                onClick = onOpenLyrics
+                            )
+                        }
+
+                        // Right vertical rail aligned cleanly downward with other layouts (Vinyl / Poster)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
+                            val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
+                            VinylGlassCircleButton(
+                                icon = Icons.Filled.ScreenRotation,
+                                contentDescription = "Toggle orientation",
+                                onClick = toggleOrientation,
+                                tintColor = foregroundTint
+                            )
+                            VinylGlassCircleButton(
+                                icon = Icons.Filled.MoreHoriz,
+                                contentDescription = "More options",
+                                onClick = onOpenMoreMenu,
+                                tintColor = foregroundTint,
+                                tag = "now_playing_more_btn"
+                            )
+                            VinylGlassCircleButton(
+                                icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = "Like track",
+                                onClick = onToggleLike,
+                                tintColor = foregroundTint,
+                                iconTint = if (track.isLiked) accent else foregroundTint
+                            )
+                            VinylGlassCircleButton(
+                                icon = repeatIcon,
+                                contentDescription = repeatModeContentDescription(playbackState.repeatMode),
+                                onClick = onCycleRepeat,
+                                tintColor = foregroundTint,
+                                iconTint = if (repeatActive) accent else foregroundTint,
+                                isActive = repeatActive,
+                                tag = "now_playing_repeat_btn"
+                            )
+                            VinylGlassCircleButton(
+                                icon = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = "Play or pause",
+                                onClick = onTogglePlayPause,
+                                tintColor = foregroundTint,
+                                tag = "now_playing_play_pause"
+                            )
+                            val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
+                            val isVideoActive = playbackState.isVideoModeActive
+                            if (canToggleVideo) {
+                                VinylGlassCircleButton(
+                                    icon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo,
+                                    contentDescription = audioVideoSwitchContentDescription(canToggleVideo, isVideoActive),
+                                    onClick = onToggleVideoMode,
+                                    tintColor = foregroundTint,
+                                    iconTint = if (isVideoActive) accent else foregroundTint,
+                                    enabled = true,
+                                    isActive = isVideoActive,
+                                    isLoading = playbackState.isLoadingVideo,
+                                    tag = "now_playing_av_switch_btn"
                                 )
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        QuickLyricsRhythmPill(
-                            lyricsDoc = lyricsDoc,
-                            positionMs = playbackState.positionMs,
-                            positionFlow = positionFlow,
-                            isPlaying = playbackState.isPlaying,
-                            reduceAnimation = prefs.reduceAnimation,
-                            animationStyle = prefs.lyricsAnimationStyle,
-                            fallbackLabel = "Lyrics not available",
-                            accentColor = foregroundTint,
-                            textColor = foregroundTint,
-                            onClick = onOpenLyrics
-                        )
                     }
 
                     // Audio spec + Lossless tag centered just like the video reference
@@ -3535,7 +3538,7 @@ private fun PosterNowPlayingSkin(
                         isPlaying = playbackState.isPlaying,
                         reduceAnimation = prefs.reduceAnimation,
                         animationStyle = prefs.lyricsAnimationStyle,
-                        baseLyricFontSize = 70.sp,
+                        baseLyricFontSize = 52.sp,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3727,7 +3730,7 @@ private fun PosterNowPlayingSkin(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(top = 12.dp, bottom = 52.dp),
+                            .padding(top = 8.dp, bottom = 28.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
                         PosterLyricsColumn(
@@ -3741,7 +3744,7 @@ private fun PosterNowPlayingSkin(
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
                             animationStyle = prefs.lyricsAnimationStyle,
-                            baseLyricFontSize = 66.sp,
+                            baseLyricFontSize = 48.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -4598,9 +4601,14 @@ private fun QuickLyricsRhythmPill(
     } else {
         positionMs
     }
+    val smoothPositionMs = com.example.ui.components.rememberSmoothLyricsPositionMs(
+        basePositionMs = livePositionMs,
+        isPlaying = isPlaying,
+        reduceAnimation = reduceAnimation
+    )
     val lines = lyricsDoc?.lines.orEmpty()
     val bpm = lyricsDoc?.estimatedBpm ?: 104
-    val effectivePos = livePositionMs + (lyricsDoc?.offsetMs ?: 0L)
+    val effectivePos = smoothPositionMs + (lyricsDoc?.offsetMs ?: 0L)
     if (lines.isNotEmpty()) {
         TwoLineKaraokeLyricsView(
             lines = lines,

@@ -683,7 +683,7 @@ fun PosterLyricsColumn(
     isPlaying: Boolean = true,
     reduceAnimation: Boolean = false,
     animationStyle: com.example.data.model.LyricsAnimationStyle = com.example.data.model.LyricsAnimationStyle.KARAOKE_GLOW,
-    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 84.sp,
+    baseLyricFontSize: androidx.compose.ui.unit.TextUnit = 48.sp,
     modifier: Modifier = Modifier
 ) {
     val livePosMs = if (positionFlow != null) {
@@ -691,7 +691,12 @@ fun PosterLyricsColumn(
     } else {
         positionMs
     }
-    val effectivePosMs = livePosMs + (lyricsDoc?.offsetMs ?: 0L)
+    val smoothPosMs = com.example.ui.components.rememberSmoothLyricsPositionMs(
+        basePositionMs = livePosMs,
+        isPlaying = isPlaying,
+        reduceAnimation = reduceAnimation
+    )
+    val effectivePosMs = smoothPosMs + (lyricsDoc?.offsetMs ?: 0L)
     val lines = lyricsDoc?.lines.orEmpty()
     val bpm = lyricsDoc?.estimatedBpm ?: 104
     val activeIdx = remember(lines, effectivePosMs) {
@@ -739,17 +744,63 @@ fun PosterLyricsColumn(
                     val text = lines.getOrNull(activeIdx)?.text.orEmpty()
                     text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
                 }
-                val longestWordChars = remember(activeWords) {
-                    activeWords.maxOfOrNull { it.length } ?: 1
+                val heroIdx = remember(activeWords, activeIdx) {
+                    if (activeWords.isNotEmpty()) {
+                        com.example.ui.components.pickLineHeroWordIndex(activeWords, activeIdx)
+                    } else -1
                 }
-                // Keep the doubled poster size whenever it fits cleanly; shrink only if a very long word would clip
-                val availableWidthSp = maxWidth.value * 0.96f
-                val maxSafeBaseForLongestWord = if (longestWordChars > 0) {
-                    (availableWidthSp / (longestWordChars * 0.72f * 1.25f)).coerceAtLeast(28f)
-                } else {
-                    baseLyricFontSize.value
+                val availableWidth = maxWidth.value * 0.94f
+                val maxSafeBaseForWidth = remember(activeWords, heroIdx, availableWidth, baseLyricFontSize) {
+                    if (activeWords.isEmpty()) {
+                        baseLyricFontSize.value
+                    } else {
+                        val widestWordFactor = activeWords.indices.maxOf { idx ->
+                            val chars = activeWords[idx].length.coerceAtLeast(1)
+                            val mult = if (idx == heroIdx) 1.36f else 1.0f
+                            chars * 0.64f * mult
+                        }.coerceAtLeast(1f)
+                        (availableWidth / widestWordFactor).coerceAtLeast(22f)
+                    }
                 }
-                val fittedBaseFontSize = minOf(baseLyricFontSize.value, maxSafeBaseForLongestWord).sp
+                val maxSafeBaseForHeight = remember(activeWords, heroIdx, availableWidth, maxHeight, constraints.hasBoundedHeight, baseLyricFontSize) {
+                    if (!constraints.hasBoundedHeight || maxHeight.value <= 0f || activeWords.isEmpty()) {
+                        baseLyricFontSize.value
+                    } else {
+                        val targetH = maxHeight.value * 0.92f
+                        var candidate = minOf(baseLyricFontSize.value, maxSafeBaseForWidth)
+                        while (candidate > 22f) {
+                            var lineWidthUsed = 0f
+                            var lineCount = 1
+                            val spacePx = (candidate * 0.16f).coerceIn(6f, 12f)
+                            var maxLineH = 0f
+                            var totalH = 0f
+                            activeWords.forEachIndexed { idx, w ->
+                                val mult = if (idx == heroIdx) 1.36f else 1.0f
+                                val wordFont = candidate * mult
+                                val wordW = w.length * wordFont * 0.62f
+                                val wordH = wordFont * 1.12f
+                                if (lineWidthUsed > 0f && lineWidthUsed + spacePx + wordW > availableWidth) {
+                                    totalH += maxLineH + 2f
+                                    lineCount++
+                                    lineWidthUsed = wordW
+                                    maxLineH = wordH
+                                } else {
+                                    lineWidthUsed += (if (lineWidthUsed > 0f) spacePx else 0f) + wordW
+                                    if (wordH > maxLineH) maxLineH = wordH
+                                }
+                            }
+                            totalH += maxLineH
+                            if (totalH <= targetH && lineCount <= 4) break
+                            candidate -= 2f
+                        }
+                        candidate.coerceAtLeast(22f)
+                    }
+                }
+                val fittedBaseFontSize = minOf(
+                    baseLyricFontSize.value,
+                    maxSafeBaseForWidth,
+                    maxSafeBaseForHeight
+                ).sp
 
                 com.example.ui.components.TwoLineKaraokeLyricsView(
                     lines = lines,

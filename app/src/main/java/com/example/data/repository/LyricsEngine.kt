@@ -1756,48 +1756,62 @@ class LyricsEngine(
             val tokens = body.split(Regex("\\s+")).filter { it.isNotBlank() }
             if (tokens.isEmpty()) return emptyList()
 
-            val activeSpanMs = (lineWindowMs * 0.92f).toLong().coerceAtLeast(tokens.size * 180L)
+            val safeWindowMs = lineWindowMs.coerceAtLeast(tokens.size * 60L)
+            val minWordMs = (safeWindowMs / (tokens.size * 2L)).coerceIn(55L, 120L)
+            val activeSpanMs = (safeWindowMs * 0.94f).toLong().coerceIn(tokens.size * minWordMs, safeWindowMs)
+            val endBoundMs = startMs + activeSpanMs
+
             val weights = tokens.mapIndexed { idx, token ->
                 val clean = token.lowercase(Locale.US).trim(',', '.', '!', '?', ';', ':', '—', '-', '"', '\'')
                 val syllables = estimateLineSyllablesStatic(clean).coerceAtLeast(1).toFloat()
                 val pickupFactor = if (clean in UNSTRESSED_PICKUP_WORDS) 0.68f else 1f
                 val pauseBonus = when {
-                    token.endsWith('.') || token.endsWith('!') || token.endsWith('?') || token.endsWith('…') -> 1.15f
-                    token.endsWith(',') || token.endsWith(';') || token.endsWith(':') || token.endsWith('—') -> 0.65f
-                    idx == tokens.lastIndex -> 0.35f
+                    token.endsWith('.') || token.endsWith('!') || token.endsWith('?') || token.endsWith('…') -> 1.0f
+                    token.endsWith(',') || token.endsWith(';') || token.endsWith(':') || token.endsWith('—') -> 0.55f
+                    idx == tokens.lastIndex -> 0.25f
                     else -> 0f
                 }
                 (syllables * pickupFactor) + pauseBonus
             }
             val totalWeight = weights.sum().coerceAtLeast(1f)
 
+            val rawStarts = LongArray(tokens.size)
             var cursor = startMs.toFloat()
-            var prevEndMs = startMs
+            for (i in tokens.indices) {
+                rawStarts[i] = cursor.roundToInt().toLong()
+                cursor += (weights[i] / totalWeight) * activeSpanMs.toFloat()
+            }
+
+            val wordStarts = LongArray(tokens.size)
+            for (idx in tokens.indices) {
+                val remainingWords = (tokens.size - idx - 1).coerceAtLeast(0)
+                val maxStartForIdx = (endBoundMs - remainingWords * minWordMs - minWordMs).coerceAtLeast(startMs)
+                if (idx == 0) {
+                    wordStarts[idx] = startMs
+                } else {
+                    val prevStart = wordStarts[idx - 1]
+                    val candidate = if (beatIntervalMs in 250L..1200L) {
+                        quantizeTimestampToBeat(
+                            rawMs = rawStarts[idx],
+                            beatIntervalMs = beatIntervalMs,
+                            firstBeatMs = firstBeatMs,
+                            subdivision = 4,
+                            pullStrength = 0.52f
+                        )
+                    } else {
+                        rawStarts[idx]
+                    }
+                    wordStarts[idx] = candidate.coerceIn(prevStart + minWordMs, maxStartForIdx.coerceAtLeast(prevStart + minWordMs))
+                }
+            }
+
             return tokens.mapIndexed { idx, token ->
-                val share = (weights[idx] / totalWeight) * activeSpanMs.toFloat()
-                val rawStart = cursor.roundToInt().toLong()
-                val wStart = if (idx == 0) {
-                    startMs
-                } else if (beatIntervalMs in 250L..1200L) {
-                    val snapped = quantizeTimestampToBeat(
-                        rawMs = rawStart,
-                        beatIntervalMs = beatIntervalMs,
-                        firstBeatMs = firstBeatMs,
-                        subdivision = 4,
-                        pullStrength = 0.55f
-                    )
-                    snapped.coerceAtLeast(prevEndMs)
-                } else {
-                    rawStart.coerceAtLeast(prevEndMs)
-                }
+                val wStart = wordStarts[idx]
                 val wEnd = if (idx == tokens.lastIndex) {
-                    (startMs + activeSpanMs).coerceAtLeast(wStart + 180L)
+                    endBoundMs.coerceAtLeast(wStart + minWordMs)
                 } else {
-                    val rawEnd = (cursor + share).roundToInt().toLong()
-                    rawEnd.coerceAtLeast(wStart + 140L)
+                    wordStarts[idx + 1].coerceAtLeast(wStart + minWordMs)
                 }
-                prevEndMs = wEnd
-                cursor += share
                 val displayToken = if (idx < tokens.lastIndex) "$token " else token
                 LyricWord(text = displayToken, startMs = wStart, endMs = wEnd)
             }
@@ -1849,10 +1863,11 @@ class LyricsEngine(
                 val nextLineMs = sortedEntries.getOrNull(idx + 1)?.startMs
                 val remainingToEnd = if (trackDurationMs > startMs + 600L) trackDurationMs - startMs else null
                 val lineWindowMs = when {
-                    nextLineMs != null && nextLineMs > startMs -> (nextLineMs - startMs - 140L).coerceIn(750L, 6800L)
-                    remainingToEnd != null -> remainingToEnd.coerceIn(1400L, 5200L)
-                    else -> (1100L + estimateLineSyllablesStatic(body.replace(Regex("<[^>]+>"), "")) * 240L).coerceIn(1800L, 4600L)
+                    nextLineMs != null && nextLineMs > startMs -> (nextLineMs - startMs - 40L).coerceIn(220L, 6800L)
+                    remainingToEnd != null -> remainingToEnd.coerceIn(1000L, 5200L)
+                    else -> (1000L + estimateLineSyllablesStatic(body.replace(Regex("<[^>]+>"), "")) * 230L).coerceIn(1500L, 4400L)
                 }
+                val lineEndCapMs = if (nextLineMs != null && nextLineMs > startMs) nextLineMs else (startMs + lineWindowMs)
 
                 val wordMatches = wordRegex.findAll(body).toList()
                 val cleanText: String
@@ -1872,9 +1887,10 @@ class LyricsEngine(
                             val nMs = parseMsFrac(nm.groupValues[3])
                             nMin * 60_000L + nSec * 1000L + nMs
                         } else {
-                            minOf(wStart + 820L, startMs + lineWindowMs)
+                            minOf(wStart + 760L, lineEndCapMs)
                         }
-                        LyricWord(wm.groupValues[4], wStart, maxOf(wStart + 180L, nextStart))
+                        val safeEnd = nextStart.coerceAtMost(lineEndCapMs).coerceAtLeast(wStart + 60L)
+                        LyricWord(wm.groupValues[4], wStart, safeEnd)
                     }
                 } else {
                     cleanText = body

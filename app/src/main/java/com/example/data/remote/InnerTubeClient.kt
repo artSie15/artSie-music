@@ -246,55 +246,56 @@ class InnerTubeClient(
         if (clean.isEmpty()) return@withContext Result.success(emptyList())
         runCatching {
             val isSignedIn = authCookieStore.authState.value.isSignedIn
-            // 1. Try YouTube Music unfiltered search (returns top result, featured & community playlists)
-            val ytmPlaylists = runCatching {
-                val payload = buildJsonObject {
-                    putJsonObject("context") {
-                        putWebRemixClientContext()
-                    }
-                    put("query", clean)
-                }.toString()
-                val root = executeInnerTubePost(
-                    url = "$YTM_BASE/youtubei/v1/search?prettyPrint=false",
-                    jsonBody = payload,
-                    includeAuth = isSignedIn
-                )
-                InnerTubeParser.parseSearchPlaylistsResponse(root, maxItems = maxItems)
-            }.getOrDefault(emptyList())
+            coroutineScope {
+                val ytmDeferred = async {
+                    runCatching {
+                        val payload = buildJsonObject {
+                            putJsonObject("context") {
+                                putWebRemixClientContext()
+                            }
+                            put("query", clean)
+                        }.toString()
+                        val root = executeInnerTubePost(
+                            url = "$YTM_BASE/youtubei/v1/search?prettyPrint=false",
+                            jsonBody = payload,
+                            includeAuth = isSignedIn
+                        )
+                        InnerTubeParser.parseSearchPlaylistsResponse(root, maxItems = maxItems)
+                    }.getOrDefault(emptyList())
+                }
+                val ytDeferred = async {
+                    runCatching {
+                        val payload = buildJsonObject {
+                            putJsonObject("context") {
+                                putJsonObject("client") {
+                                    put("clientName", "WEB")
+                                    put("clientVersion", WEB_VERSION)
+                                    cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+                                    put("hl", "en")
+                                    put("gl", "US")
+                                }
+                            }
+                            put("query", if (clean.contains("playlist", ignoreCase = true)) clean else "$clean playlist")
+                        }.toString()
+                        val root = executeInnerTubePost(
+                            url = "$YT_BASE/youtubei/v1/search?prettyPrint=false",
+                            jsonBody = payload,
+                            includeAuth = false,
+                            userAgent = USER_AGENT_WEB,
+                            clientNameHeader = "1",
+                            clientVersionHeader = WEB_VERSION,
+                            originUrl = YT_BASE
+                        )
+                        YouTubeVideoSearchHelper.parseYouTubeSearchPlaylists(root, maxItems = maxItems)
+                    }.getOrDefault(emptyList())
+                }
 
-            if (ytmPlaylists.size >= 4) {
-                return@runCatching ytmPlaylists
+                val ytmPlaylists = ytmDeferred.await()
+                val ytPlaylists = ytDeferred.await()
+                (ytmPlaylists + ytPlaylists)
+                    .distinctBy { it.browseId ?: it.id }
+                    .take(maxItems)
             }
-
-            // 2. Fallback / supplement with YouTube main search playlists
-            val ytPlaylists = runCatching {
-                val payload = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "WEB")
-                            put("clientVersion", WEB_VERSION)
-                            cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
-                            put("hl", "en")
-                            put("gl", "US")
-                        }
-                    }
-                    put("query", if (clean.contains("playlist", ignoreCase = true)) clean else "$clean playlist")
-                }.toString()
-                val root = executeInnerTubePost(
-                    url = "$YT_BASE/youtubei/v1/search?prettyPrint=false",
-                    jsonBody = payload,
-                    includeAuth = false,
-                    userAgent = USER_AGENT_WEB,
-                    clientNameHeader = "1",
-                    clientVersionHeader = WEB_VERSION,
-                    originUrl = YT_BASE
-                )
-                YouTubeVideoSearchHelper.parseYouTubeSearchPlaylists(root, maxItems = maxItems)
-            }.getOrDefault(emptyList())
-
-            (ytmPlaylists + ytPlaylists)
-                .distinctBy { it.browseId ?: it.id }
-                .take(maxItems)
         }
     }
 

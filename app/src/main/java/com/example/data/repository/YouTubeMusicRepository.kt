@@ -20,8 +20,12 @@ import com.example.playback.DiagnosticLogger
 import com.example.playback.StreamCacheProvider
 import com.example.playback.VideoCompanionAudioRegistry
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,9 +34,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 data class HomeFeedResult(
@@ -53,9 +59,14 @@ class YouTubeMusicRepository(
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheFile = File(context.cacheDir, "ytm_home_cache_v1.json")
     private val videoCacheFile = File(context.cacheDir, "ytm_video_cache_v1.json")
+    private val browseCacheFile = File(context.cacheDir, "ytm_browse_cache_v1.json")
+    private val moodPlaylistsCacheFile = File(context.cacheDir, "ytm_mood_playlists_v1.json")
     private val offlineVideoUriFile = File(context.filesDir, "offline_video_uris.json")
     private val streamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
     private val videoStreamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val browseDetailCache = ConcurrentHashMap<String, CachedBrowseEntry>()
+    private val inFlightBrowse = ConcurrentHashMap<String, Deferred<Result<BrowseCollectionDetail>>>()
+    private val moodPlaylistsMemoryCache = ConcurrentHashMap<String, CachedMoodPlaylistsEntry>()
     private val offlineVideoUris = ConcurrentHashMap<String, String>()
     private val downloadFormatsCache = ConcurrentHashMap<String, Pair<Long, List<DownloadFormatOption>>>()
     private val playableVideoQualitiesCache = ConcurrentHashMap<String, Pair<Long, List<VideoQualityOption>>>()
@@ -66,13 +77,20 @@ class YouTubeMusicRepository(
     @Volatile
     private var videoCacheLoadedFromDisk = false
     @Volatile
+    private var browseCacheLoadedFromDisk = false
+    @Volatile
+    private var moodCacheLoadedFromDisk = false
+    @Volatile
     private var offlineVideoUrisLoaded = false
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val resolveSemaphore = Semaphore(3)
     private val prewarmSemaphore = Semaphore(1)
+    private val browsePrewarmSemaphore = Semaphore(4)
+    private val verifyPlaylistSemaphore = Semaphore(5)
     private val resolveAttemptedAtMs = ConcurrentHashMap<String, Long>()
     private val openingBufferedAtMs = ConcurrentHashMap<String, Long>()
     private val inFlightPrewarmIds = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightBrowsePrewarmKeys = ConcurrentHashMap.newKeySet<String>()
     private val playbackBusy = MutableStateFlow(false)
 
     private val _readyStreamVideoIds = MutableStateFlow<Set<String>>(emptySet())
@@ -153,11 +171,313 @@ class YouTubeMusicRepository(
         }
     }
 
+    private fun browseCacheKey(browseId: String, params: String?): String =
+        if (params.isNullOrBlank()) browseId else "$browseId|$params"
+
+    private fun ensureBrowseCacheLoaded() {
+        if (browseCacheLoadedFromDisk) return
+        synchronized(browseCacheFile) {
+            if (browseCacheLoadedFromDisk) return
+            browseCacheLoadedFromDisk = true
+            if (!browseCacheFile.exists()) return
+            runCatching {
+                val now = System.currentTimeMillis()
+                val map = json.decodeFromString<Map<String, CachedBrowseEntry>>(browseCacheFile.readText())
+                for ((k, entry) in map) {
+                    if (now - entry.fetchedAtMs <= BROWSE_CACHE_DISK_TTL_MS &&
+                        (entry.detail.tracks.isNotEmpty() || entry.detail.subShelves.isNotEmpty())
+                    ) {
+                        browseDetailCache.putIfAbsent(k, entry)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistBrowseCacheAsync() {
+        prewarmScope.launch {
+            runCatching {
+                synchronized(browseCacheFile) {
+                    val snapshot = browseDetailCache.entries
+                        .sortedByDescending { it.value.fetchedAtMs }
+                        .take(MAX_BROWSE_CACHE_ENTRIES)
+                        .associate { it.key to it.value }
+                    browseCacheFile.writeText(json.encodeToString(snapshot))
+                }
+            }
+        }
+    }
+
+    private fun ensureMoodCacheLoaded() {
+        if (moodCacheLoadedFromDisk) return
+        synchronized(moodPlaylistsCacheFile) {
+            if (moodCacheLoadedFromDisk) return
+            moodCacheLoadedFromDisk = true
+            if (!moodPlaylistsCacheFile.exists()) return
+            runCatching {
+                val now = System.currentTimeMillis()
+                val map = json.decodeFromString<Map<String, CachedMoodPlaylistsEntry>>(moodPlaylistsCacheFile.readText())
+                for ((k, entry) in map) {
+                    if (now - entry.fetchedAtMs <= MOOD_CACHE_TTL_MS && entry.items.isNotEmpty()) {
+                        moodPlaylistsMemoryCache.putIfAbsent(k, entry)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistMoodCacheAsync() {
+        prewarmScope.launch {
+            runCatching {
+                synchronized(moodPlaylistsCacheFile) {
+                    val snapshot = moodPlaylistsMemoryCache.entries.associate { it.key to it.value }
+                    moodPlaylistsCacheFile.writeText(json.encodeToString(snapshot))
+                }
+            }
+        }
+    }
+
+    fun peekCachedMoodPlaylists(moodId: String): List<HomeShelfItem>? {
+        ensureMoodCacheLoaded()
+        val entry = moodPlaylistsMemoryCache[moodId] ?: return null
+        val age = System.currentTimeMillis() - entry.fetchedAtMs
+        return if (age in 0..MOOD_CACHE_TTL_MS && entry.items.isNotEmpty()) entry.items else null
+    }
+
+    fun cacheMoodPlaylists(moodId: String, items: List<HomeShelfItem>) {
+        if (items.isEmpty()) return
+        ensureMoodCacheLoaded()
+        moodPlaylistsMemoryCache[moodId] = CachedMoodPlaylistsEntry(
+            fetchedAtMs = System.currentTimeMillis(),
+            items = items
+        )
+        persistMoodCacheAsync()
+    }
+
+    fun peekCachedBrowseDetail(browseId: String, params: String? = null): BrowseCollectionDetail? {
+        ensureBrowseCacheLoaded()
+        val key = browseCacheKey(browseId, params)
+        val entry = browseDetailCache[key] ?: return null
+        val age = System.currentTimeMillis() - entry.fetchedAtMs
+        return if (age in 0..BROWSE_CACHE_DISK_TTL_MS &&
+            (entry.detail.tracks.isNotEmpty() || entry.detail.subShelves.isNotEmpty())
+        ) {
+            entry.detail
+        } else {
+            null
+        }
+    }
+
+    fun isBrowseDetailFresh(browseId: String, params: String? = null): Boolean {
+        ensureBrowseCacheLoaded()
+        val entry = browseDetailCache[browseCacheKey(browseId, params)] ?: return false
+        return (System.currentTimeMillis() - entry.fetchedAtMs) in 0..BROWSE_CACHE_TTL_MS
+    }
+
     suspend fun getBrowseDetail(
         browseId: String,
         params: String? = null,
-        continuationToken: String? = null
-    ): Result<BrowseCollectionDetail> = innerTubeClient.fetchBrowseDetail(browseId, params, continuationToken)
+        continuationToken: String? = null,
+        forceRefresh: Boolean = false
+    ): Result<BrowseCollectionDetail> = withContext(Dispatchers.IO) {
+        if (continuationToken != null) {
+            return@withContext innerTubeClient.fetchBrowseDetail(browseId, params, continuationToken)
+        }
+        ensureBrowseCacheLoaded()
+        val key = browseCacheKey(browseId, params)
+        if (!forceRefresh) {
+            val cached = browseDetailCache[key]
+            if (cached != null &&
+                (System.currentTimeMillis() - cached.fetchedAtMs) in 0..BROWSE_CACHE_TTL_MS &&
+                (cached.detail.tracks.isNotEmpty() || cached.detail.subShelves.isNotEmpty())
+            ) {
+                return@withContext Result.success(cached.detail)
+            }
+        }
+        val existing = inFlightBrowse[key]
+        if (existing != null && existing.isActive) {
+            return@withContext existing.await()
+        }
+        val deferred = prewarmScope.async {
+            try {
+                innerTubeClient.fetchBrowseDetail(browseId, params, null).onSuccess { detail ->
+                    if (detail.tracks.isNotEmpty() || detail.subShelves.isNotEmpty()) {
+                        browseDetailCache[key] = CachedBrowseEntry(
+                            fetchedAtMs = System.currentTimeMillis(),
+                            detail = detail
+                        )
+                        if (browseDetailCache.size > MAX_BROWSE_CACHE_ENTRIES + 20) {
+                            val toEvict = browseDetailCache.entries
+                                .sortedBy { it.value.fetchedAtMs }
+                                .take(browseDetailCache.size - MAX_BROWSE_CACHE_ENTRIES)
+                            toEvict.forEach { browseDetailCache.remove(it.key) }
+                        }
+                        persistBrowseCacheAsync()
+                    }
+                }
+            } finally {
+                inFlightBrowse.remove(key)
+            }
+        }
+        val raced = inFlightBrowse.putIfAbsent(key, deferred)
+        if (raced != null && raced.isActive) {
+            deferred.cancel()
+            raced.await()
+        } else {
+            deferred.await()
+        }
+    }
+
+    fun prewarmBrowseDetails(items: List<HomeShelfItem>, maxCount: Int = 8) {
+        if (items.isEmpty()) return
+        ensureBrowseCacheLoaded()
+        val targets = items
+            .filter { !it.browseId.isNullOrBlank() }
+            .distinctBy { browseCacheKey(it.browseId!!, it.params) }
+            .take(maxCount)
+        targets.forEach { item ->
+            val bid = item.browseId ?: return@forEach
+            val key = browseCacheKey(bid, item.params)
+            if (isBrowseDetailFresh(bid, item.params)) return@forEach
+            if (!inFlightBrowsePrewarmKeys.add(key)) return@forEach
+            prewarmScope.launch {
+                try {
+                    browsePrewarmSemaphore.withPermit {
+                        if (!isBrowseDetailFresh(bid, item.params)) {
+                            withTimeoutOrNull(6_000L) {
+                                getBrowseDetail(bid, item.params)
+                            }
+                        }
+                    }
+                } finally {
+                    inFlightBrowsePrewarmKeys.remove(key)
+                }
+            }
+        }
+    }
+
+    fun prewarmMoodPlaylists(moods: List<com.example.data.model.OnlineMoodOption>) {
+        if (moods.isEmpty()) return
+        ensureMoodCacheLoaded()
+        moods.forEach { mood ->
+            if (peekCachedMoodPlaylists(mood.id) != null) return@forEach
+            val lockKey = "mood_${mood.id}"
+            if (!inFlightBrowsePrewarmKeys.add(lockKey)) return@forEach
+            prewarmScope.launch {
+                try {
+                    browsePrewarmSemaphore.withPermit {
+                        if (peekCachedMoodPlaylists(mood.id) == null) {
+                            val items = withTimeoutOrNull(6_000L) {
+                                searchPlaylists(mood.query, maxItems = 14)
+                            }.orEmpty()
+                            if (items.isNotEmpty()) {
+                                cacheMoodPlaylists(mood.id, items)
+                                prewarmBrowseDetails(items, maxCount = 4)
+                            }
+                        }
+                    }
+                } finally {
+                    inFlightBrowsePrewarmKeys.remove(lockKey)
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies candidate playlists by fetching their track lists concurrently (which also warms
+     * the browse detail cache so opening any returned playlist is near-instant) and keeping only
+     * playlists that genuinely contain the searched track.
+     */
+    suspend fun filterPlaylistsContainingTrack(
+        query: String,
+        candidates: List<HomeShelfItem>,
+        matchedTracks: List<Track>
+    ): List<HomeShelfItem> = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext emptyList()
+        val normQuery = normalizeTrackMatchText(query)
+        val queryTokens = tokenizeForMatch(normQuery)
+        if (normQuery.isBlank() && matchedTracks.isEmpty()) return@withContext emptyList()
+
+        // Build target video IDs and normalized title/artist signatures from top matching tracks
+        val strongMatchedTracks = matchedTracks
+            .filter { track ->
+                val nt = normalizeTrackMatchText(track.title)
+                val na = normalizeTrackMatchText(track.artist)
+                val combined = "$nt $na".trim()
+                nt == normQuery ||
+                    combined.contains(normQuery) ||
+                    tokenOverlapRatio(queryTokens, tokenizeForMatch(combined)) >= 0.55
+            }
+            .ifEmpty { matchedTracks.take(2) }
+            .take(6)
+
+        val targetVideoIds = strongMatchedTracks
+            .mapNotNull { extractVideoId(it) }
+            .toSet()
+        val targetTitles = buildList {
+            strongMatchedTracks.forEach { t ->
+                val cleaned = normalizeTrackMatchText(t.title)
+                if (cleaned.length >= 2) add(cleaned)
+            }
+            if (isEmpty() && normQuery.length >= 2) add(normQuery)
+        }.distinct()
+        val targetTitleTokenSets = targetTitles.map { tokenizeForMatch(it) }.filter { it.isNotEmpty() }
+        val targetArtistTokens = strongMatchedTracks
+            .flatMap { tokenizeForMatch(normalizeTrackMatchText(it.artist)) }
+            .filter { it.length >= 3 }
+            .toSet()
+
+        coroutineScope {
+            candidates
+                .filter { !it.browseId.isNullOrBlank() }
+                .distinctBy { it.browseId!! }
+                .map { playlist ->
+                    async {
+                        val bid = playlist.browseId ?: return@async null
+                        val detail = verifyPlaylistSemaphore.withPermit {
+                            withTimeoutOrNull(4_500L) {
+                                getBrowseDetail(bid, playlist.params).getOrNull()
+                            }
+                        } ?: return@async null
+                        if (detail.tracks.isEmpty()) return@async null
+
+                        val containsTrack = detail.tracks.any { item ->
+                            val itemVid = item.videoId?.removePrefix("ytm_")?.trim()
+                            if (!itemVid.isNullOrBlank() && itemVid in targetVideoIds) {
+                                return@any true
+                            }
+                            val itemTitle = normalizeTrackMatchText(item.title)
+                            if (itemTitle.isBlank()) return@any false
+                            val itemTitleTokens = tokenizeForMatch(itemTitle)
+                            val titleMatches = targetTitles.any { target ->
+                                itemTitle == target ||
+                                    (target.length >= 4 && itemTitle.contains(target)) ||
+                                    (itemTitle.length >= 4 && target.contains(itemTitle) &&
+                                        itemTitle.length.toDouble() / target.length.toDouble() >= 0.72)
+                            } || targetTitleTokenSets.any { targetTokens ->
+                                tokenOverlapRatio(targetTokens, itemTitleTokens) >= 0.78
+                            }
+                            if (!titleMatches) return@any false
+
+                            // If we know the artist and the title is short/generic, require artist overlap too
+                            if (itemTitleTokens.size <= 2 && targetArtistTokens.isNotEmpty()) {
+                                val itemArtistTokens = tokenizeForMatch(normalizeTrackMatchText(item.primaryArtistName))
+                                if (itemArtistTokens.isNotEmpty()) {
+                                    itemArtistTokens.any { it in targetArtistTokens }
+                                } else {
+                                    true
+                                }
+                            } else {
+                                true
+                            }
+                        }
+                        if (containsTrack) playlist else null
+                    }
+                }
+                .awaitAll()
+                .filterNotNull()
+        }
+    }
 
     suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
         innerTubeClient.searchSongs(query).getOrDefault(emptyList()).map { it.toTrack() }
@@ -921,6 +1241,8 @@ class YouTubeMusicRepository(
         authCookieStore.saveCookies(rawCookies)
         streamCache.clear()
         videoStreamCache.clear()
+        browseDetailCache.clear()
+        moodPlaylistsMemoryCache.clear()
         downloadFormatsCache.clear()
         playableVideoQualitiesCache.clear()
         resolveAttemptedAtMs.clear()
@@ -932,6 +1254,8 @@ class YouTubeMusicRepository(
         failedVideoUrlsByVideoId.clear()
         VideoCompanionAudioRegistry.clear()
         runCatching { if (videoCacheFile.exists()) videoCacheFile.delete() }
+        runCatching { if (browseCacheFile.exists()) browseCacheFile.delete() }
+        runCatching { if (moodPlaylistsCacheFile.exists()) moodPlaylistsCacheFile.delete() }
         invalidateHomeCache()
         val label = innerTubeClient.fetchAccountLabelIfSignedIn()
         if (!label.isNullOrBlank()) {
@@ -944,6 +1268,8 @@ class YouTubeMusicRepository(
         authCookieStore.clearSession()
         streamCache.clear()
         videoStreamCache.clear()
+        browseDetailCache.clear()
+        moodPlaylistsMemoryCache.clear()
         downloadFormatsCache.clear()
         playableVideoQualitiesCache.clear()
         resolveAttemptedAtMs.clear()
@@ -955,6 +1281,8 @@ class YouTubeMusicRepository(
         failedVideoUrlsByVideoId.clear()
         VideoCompanionAudioRegistry.clear()
         runCatching { if (videoCacheFile.exists()) videoCacheFile.delete() }
+        runCatching { if (browseCacheFile.exists()) browseCacheFile.delete() }
+        runCatching { if (moodPlaylistsCacheFile.exists()) moodPlaylistsCacheFile.delete() }
         invalidateHomeCache()
         logger.log("YouTubeMusic", "Signed out of Google session")
     }
@@ -997,6 +1325,18 @@ class YouTubeMusicRepository(
     }
 
     @kotlinx.serialization.Serializable
+    private data class CachedBrowseEntry(
+        val fetchedAtMs: Long,
+        val detail: BrowseCollectionDetail
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class CachedMoodPlaylistsEntry(
+        val fetchedAtMs: Long,
+        val items: List<HomeShelfItem>
+    )
+
+    @kotlinx.serialization.Serializable
     private data class CachedVideoStreamEntry(
         val url: String,
         val codecLabel: String,
@@ -1013,10 +1353,46 @@ class YouTubeMusicRepository(
 
     companion object {
         const val FEED_CACHE_TTL_MS = 10 * 60_000L // 10 minutes
+        private const val BROWSE_CACHE_TTL_MS = 20 * 60_000L // 20 minutes fresh
+        private const val BROWSE_CACHE_DISK_TTL_MS = 6 * 60 * 60_000L // 6 hours stale-while-revalidate
+        private const val MOOD_CACHE_TTL_MS = 6 * 60 * 60_000L // 6 hours
+        private const val MAX_BROWSE_CACHE_ENTRIES = 100
         private const val DOWNLOAD_FORMATS_TTL_MS = 5 * 60_000L
         private const val OFFLINE_VIDEO_DIR = "offline_videos"
         private const val MAX_VISIBLE_PREWARM_BATCH = 24
         private const val MAX_OPENING_PREBUFFER_BATCH = 6
         private const val PREWARM_RETRY_COOLDOWN_MS = 3 * 60_000L
+
+        private val TITLE_NOISE_REGEX = Regex(
+            """\((?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer|mv|m/v)|lyric(?:s)?(?:\s*video)?|audio|hd|4k|hq|remastered(?:\s*\d{4})?|explicit|clean|live)[^)]*\)|\[(?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer|mv|m/v)|lyric(?:s)?(?:\s*video)?|audio|hd|4k|hq|remastered(?:\s*\d{4})?|explicit|clean|live)[^]]*]""",
+            RegexOption.IGNORE_CASE
+        )
+        private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
+        private val MULTISPACE_REGEX = Regex("""\s+""")
+        private val STOPWORDS = setOf("the", "a", "an", "of", "and", "in", "on", "to", "for", "feat", "ft", "by", "official", "video", "audio", "lyrics", "lyric", "mv", "music", "version")
+
+        private fun normalizeTrackMatchText(raw: String): String {
+            return raw
+                .lowercase(Locale.US)
+                .replace(TITLE_NOISE_REGEX, " ")
+                .replace(NON_ALNUM_REGEX, " ")
+                .replace(MULTISPACE_REGEX, " ")
+                .trim()
+        }
+
+        private fun tokenizeForMatch(normalized: String): Set<String> {
+            return normalized
+                .split(' ')
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it !in STOPWORDS }
+                .toSet()
+                .ifEmpty { normalized.split(' ').filter { it.isNotBlank() }.toSet() }
+        }
+
+        private fun tokenOverlapRatio(target: Set<String>, candidate: Set<String>): Double {
+            if (target.isEmpty() || candidate.isEmpty()) return 0.0
+            val matches = target.count { it in candidate }
+            return matches.toDouble() / target.size.toDouble()
+        }
     }
 }

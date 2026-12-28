@@ -2059,7 +2059,7 @@ class PlaybackManager(
                         }
                     }
                 }
-                delay(180)
+                delay(if (controller?.isPlaying == true) 33L else 200L)
             }
         }
     }

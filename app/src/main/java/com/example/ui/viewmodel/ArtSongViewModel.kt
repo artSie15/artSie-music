@@ -53,6 +53,7 @@ import com.example.playback.RepeatModeState
 import com.example.playback.VoiceCommandAction
 import com.example.playback.VoiceCommandProcessor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -525,6 +526,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     prewarmVisibleShelfItems(
                         feedResult.feed.shelves.take(5).flatMap { it.items.take(6) }
                     )
+                    // Prewarm visible Home playlist/album collections & top moods for instant opens
+                    val homeCollections = feedResult.feed.shelves
+                        .take(6)
+                        .flatMap { it.items }
+                        .filter { !it.browseId.isNullOrBlank() && it.itemType != ShelfItemType.SONG }
+                    container.youTubeMusicRepository.prewarmBrowseDetails(homeCollections, maxCount = 8)
+                    container.youTubeMusicRepository.prewarmMoodPlaylists(OnlineMoodOption.DEFAULT_MOODS.take(4))
                 },
                 onFailure = { err ->
                     if (current is HomeFeedUiState.Loaded && current.shelves.isNotEmpty()) {
@@ -699,6 +707,28 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             )
             _browseDetailState.value = BrowseDetailUiState.Loaded(detail)
             prewarmVisibleShelfItems(detail.tracks.take(12))
+            return
+        }
+
+        val cached = container.youTubeMusicRepository.peekCachedBrowseDetail(browseId, params)
+        if (cached != null) {
+            val populated = if (cached.tracks.isEmpty() && cached.subShelves.isEmpty() && fallbackItems.isNotEmpty()) {
+                cached.copy(tracks = fallbackItems)
+            } else cached
+            _browseDetailState.value = BrowseDetailUiState.Loaded(populated)
+            prewarmVisibleShelfItems(populated.tracks.take(20))
+            // Silently refresh stale-while-revalidate entries without showing a spinner
+            if (!container.youTubeMusicRepository.isBrowseDetailFresh(browseId, params)) {
+                viewModelScope.launch {
+                    container.youTubeMusicRepository.getBrowseDetail(browseId, params, forceRefresh = true).onSuccess { fresh ->
+                        val active = _browseDetailState.value as? BrowseDetailUiState.Loaded
+                        if (active?.detail?.browseId == browseId && (fresh.tracks.isNotEmpty() || fresh.subShelves.isNotEmpty())) {
+                            _browseDetailState.value = BrowseDetailUiState.Loaded(fresh)
+                            prewarmVisibleShelfItems(fresh.tracks.take(20))
+                        }
+                    }
+                }
+            }
             return
         }
 
@@ -2308,12 +2338,16 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     fun selectMood(mood: OnlineMoodOption, forceRefresh: Boolean = false) {
         _selectedMoodId.value = mood.id
         val cached = moodPlaylistsCache[mood.id]
+            ?: container.youTubeMusicRepository.peekCachedMoodPlaylists(mood.id)?.also {
+                moodPlaylistsCache[mood.id] = it
+            }
         if (!forceRefresh && !cached.isNullOrEmpty()) {
             moodPlaylistsJob?.cancel()
             _moodPlaylistsState.value = MoodPlaylistsUiState.Loaded(
                 moodId = mood.id,
                 playlists = cached
             )
+            container.youTubeMusicRepository.prewarmBrowseDetails(cached, maxCount = 8)
             return
         }
         moodPlaylistsJob?.cancel()
@@ -2321,10 +2355,12 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             _moodPlaylistsState.value = MoodPlaylistsUiState.Loading(mood.id)
             container.youTubeMusicRepository.searchPlaylistsResult(mood.query, maxItems = 14).fold(
                 onSuccess = { list ->
+                    if (list.isNotEmpty()) {
+                        moodPlaylistsCache[mood.id] = list
+                        container.youTubeMusicRepository.cacheMoodPlaylists(mood.id, list)
+                        container.youTubeMusicRepository.prewarmBrowseDetails(list, maxCount = 8)
+                    }
                     if (_selectedMoodId.value == mood.id) {
-                        if (list.isNotEmpty()) {
-                            moodPlaylistsCache[mood.id] = list
-                        }
                         _moodPlaylistsState.value = MoodPlaylistsUiState.Loaded(
                             moodId = mood.id,
                             playlists = list
@@ -2446,32 +2482,29 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             try {
                 coroutineScope {
                     if (needYtm) {
-                        launch {
-                            container.youTubeMusicRepository.searchPlaylists(query, maxItems = 12).let { pls ->
-                                if (_homeSearchQuery.value.trim() == query) {
-                                    _homeSearchPlaylists.value = pls
-                                }
-                            }
+                        val playlistsDeferred = async {
+                            container.youTubeMusicRepository.searchPlaylists(query, maxItems = 14)
                         }
-                        launch {
+                        val tracksDeferred = async {
                             container.youTubeMusicRepository.searchVideosResult(query).fold(
                                 onSuccess = { tracks ->
+                                    val finalTracks = if (tracks.isEmpty()) {
+                                        container.youTubeMusicRepository.searchSongs(query)
+                                    } else {
+                                        tracks
+                                    }.distinctBy { it.id }.map { applyPreloadedMetadata(it) }
                                     if (_homeSearchQuery.value.trim() == query) {
-                                        val finalTracks = if (tracks.isEmpty()) {
-                                            container.youTubeMusicRepository.searchSongs(query)
-                                        } else {
-                                            tracks
-                                        }.distinctBy { it.id }.map { applyPreloadedMetadata(it) }
                                         lastHomeYtmQuery = query
                                         _homeYtmResults.value = finalTracks
                                         _homeYtmError.value = null
                                         prewarmVisibleTracks(finalTracks.take(12))
                                     }
+                                    finalTracks
                                 },
                                 onFailure = { err ->
+                                    val songFallback = container.youTubeMusicRepository.searchSongs(query)
+                                        .map { applyPreloadedMetadata(it) }
                                     if (_homeSearchQuery.value.trim() == query) {
-                                        val songFallback = container.youTubeMusicRepository.searchSongs(query)
-                                            .map { applyPreloadedMetadata(it) }
                                         if (songFallback.isNotEmpty()) {
                                             lastHomeYtmQuery = query
                                             _homeYtmResults.value = songFallback
@@ -2482,8 +2515,22 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                                             _homeYtmError.value = "YouTube: ${err.message?.take(120) ?: "search unavailable"}"
                                         }
                                     }
+                                    songFallback
                                 }
                             )
+                        }
+
+                        val candidatePlaylists = playlistsDeferred.await()
+                        val matchedTracks = tracksDeferred.await()
+                        if (_homeSearchQuery.value.trim() == query) {
+                            val verifiedPlaylists = container.youTubeMusicRepository.filterPlaylistsContainingTrack(
+                                query = query,
+                                candidates = candidatePlaylists,
+                                matchedTracks = matchedTracks
+                            )
+                            if (_homeSearchQuery.value.trim() == query) {
+                                _homeSearchPlaylists.value = verifiedPlaylists
+                            }
                         }
                     }
                     if (needOpen) {
@@ -2547,13 +2594,10 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                     lastOnlineSearchedQuery = q
                     _onlinePlaylists.value = emptyList()
                     coroutineScope {
-                        launch {
-                            val pls = container.youTubeMusicRepository.searchPlaylists(q, maxItems = 12)
-                            if (_searchQuery.value.trim() == q) {
-                                _onlinePlaylists.value = pls
-                            }
+                        val playlistsDeferred = async {
+                            container.youTubeMusicRepository.searchPlaylists(q, maxItems = 14)
                         }
-                        launch {
+                        val tracksDeferred = async {
                             val bundle = container.streamingClient.searchStreaming(
                                 query = q,
                                 enabledAddons = emptyList(),
@@ -2561,9 +2605,24 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
                                 includeAddons = false
                             )
                             val enriched = bundle.tracks.map { applyPreloadedMetadata(it) }
-                            _onlineResults.value = enriched
-                            _onlineSourceNote.value = bundle.sourceNote
-                            prewarmVisibleTracks(enriched.take(20))
+                            if (_searchQuery.value.trim() == q) {
+                                _onlineResults.value = enriched
+                                _onlineSourceNote.value = bundle.sourceNote
+                                prewarmVisibleTracks(enriched.take(20))
+                            }
+                            enriched
+                        }
+                        val candidatePlaylists = playlistsDeferred.await()
+                        val matchedTracks = tracksDeferred.await()
+                        if (_searchQuery.value.trim() == q) {
+                            val verifiedPlaylists = container.youTubeMusicRepository.filterPlaylistsContainingTrack(
+                                query = q,
+                                candidates = candidatePlaylists,
+                                matchedTracks = matchedTracks
+                            )
+                            if (_searchQuery.value.trim() == q) {
+                                _onlinePlaylists.value = verifiedPlaylists
+                            }
                         }
                     }
                 }

@@ -34,9 +34,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.Call
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.Closeable
@@ -47,12 +51,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 object DownloadTemplateEngine {
     const val DEFAULT_FILE_PATH_TEMPLATE = "{albumartist}/{album}/{artist} - {title}"
@@ -478,7 +485,12 @@ class DownloadManager(
     private val authHeadersProvider: ((String) -> Map<String, String>)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadDispatcher = Dispatcher().apply {
+        maxRequests = 48
+        maxRequestsPerHost = 24
+    }
     private val http = sharedHttpClient.newBuilder()
+        .dispatcher(downloadDispatcher)
         .apply {
             val provider = authHeadersProvider
             if (provider != null) {
@@ -497,8 +509,8 @@ class DownloadManager(
                 }
             }
         }
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -2509,17 +2521,66 @@ class DownloadManager(
             }
             val videoResumeAllowed = existingVideoPartial != null ||
                 (control != null && tmpVideo.exists() && tmpVideo.length() > 0L && previousStreamUrl == videoUrl)
-            // Step 1: Download video stream with Range chunking & resume support (4% -> 60%)
-            downloadDirectToTempFile(
-                url = videoUrl,
-                target = tmpVideo,
-                isVideo = true,
-                knownHintBytes = estimatedVideoBytes,
-                allowResume = videoResumeAllowed,
-                control = control
-            ) { frac ->
-                onProgress((4 + (frac * 56f)).toInt().coerceIn(4, 60))
+            val audioResumeAllowed = control != null && tmpAudio.exists() && tmpAudio.length() > 0L
+
+            // Step 1 & 2: Download video + companion audio concurrently for maximum throughput (4% -> 82%)
+            val videoPctScaled = AtomicInteger(0)
+            val audioPctScaled = AtomicInteger(0)
+            val lastReportedPct = AtomicInteger(4)
+            suspend fun reportCombinedProgress() {
+                val combined = (videoPctScaled.get() * 0.72f + audioPctScaled.get() * 0.28f) / 1000f
+                val pct = (4 + (combined * 78f)).toInt().coerceIn(4, 82)
+                val prev = lastReportedPct.get()
+                if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
+                    onProgress(pct)
+                }
             }
+
+            val concurrentAudioErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            var concurrentAudioDone = false
+            coroutineScope {
+                val videoJob = async(Dispatchers.IO) {
+                    downloadDirectToTempFile(
+                        url = videoUrl,
+                        target = tmpVideo,
+                        isVideo = true,
+                        knownHintBytes = estimatedVideoBytes,
+                        allowResume = videoResumeAllowed,
+                        control = control
+                    ) { frac ->
+                        videoPctScaled.set((frac * 1000f).toInt().coerceIn(0, 1000))
+                        reportCombinedProgress()
+                    }
+                }
+                val audioJob = async(Dispatchers.IO) {
+                    try {
+                        downloadDirectToTempFile(
+                            url = audioUrl,
+                            target = tmpAudio,
+                            isVideo = false,
+                            allowResume = audioResumeAllowed,
+                            control = control
+                        ) { frac ->
+                            audioPctScaled.set((frac * 1000f).toInt().coerceIn(0, 1000))
+                            reportCombinedProgress()
+                        }
+                        true
+                    } catch (e: DownloadPausedException) {
+                        throw e
+                    } catch (e: DownloadStoppedException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        control?.checkActive()
+                        concurrentAudioErr.set(t)
+                        runCatching { deletePartialWithSidecar(tmpAudio) }
+                        logger.log("Downloads", "Concurrent companion audio failed for ${track.title}: ${t.message}")
+                        false
+                    }
+                }
+                videoJob.await()
+                concurrentAudioDone = audioJob.await()
+            }
+
             val vidMagic = peekFileMagicContainer(tmpVideo) ?: run {
                 deleteVideoPartial = true
                 throw VideoCandidateMismatchException(videoUrl, "Downloaded video stream is not a valid MP4/WebM container")
@@ -2530,14 +2591,30 @@ class DownloadManager(
             }
 
             control?.checkActive()
-            // Step 2: Download companion audio stream (with independent fallback URLs so we keep the downloaded video!)
-            val audioCandidates = ArrayDeque<String>().apply { add(audioUrl) }
             val triedAudioUrls = LinkedHashSet<String>()
             var resolvedAudioFile: File? = null
             var audMagic: Pair<String, String>? = null
-            var lastAudioErr: Throwable? = null
+            var lastAudioErr: Throwable? = concurrentAudioErr.get()
             var refreshedAudioOnce = false
 
+            if (concurrentAudioDone && tmpAudio.exists() && tmpAudio.length() > 0L) {
+                triedAudioUrls.add(audioUrl)
+                val magic = peekFileMagicContainer(tmpAudio)
+                if (magic != null && (!requireMp4 || (vidMagic.first == "mp4" && magic.first == "mp4"))) {
+                    audMagic = magic
+                    resolvedAudioFile = tmpAudio
+                } else {
+                    lastAudioErr = VideoCandidateMismatchException(
+                        audioUrl,
+                        if (magic == null) "Downloaded companion audio stream is not a valid MP4/WebM container"
+                        else "Video/audio containers (${vidMagic.first}/${magic.first}) cannot produce a compatible MP4"
+                    )
+                    runCatching { deletePartialWithSidecar(tmpAudio) }
+                }
+            }
+
+            // Fallback retry loop if concurrent companion audio failed or had incompatible container
+            val audioCandidates = ArrayDeque<String>()
             while (resolvedAudioFile == null) {
                 control?.checkActive()
                 if (audioCandidates.isEmpty()) {
@@ -2569,15 +2646,16 @@ class DownloadManager(
                 val candidateAudioUrl = audioCandidates.removeFirst()
                 if (!triedAudioUrls.add(candidateAudioUrl)) continue
                 try {
-                    val audioResumeAllowed = tmpAudio.exists() && tmpAudio.length() > 0L && candidateAudioUrl == audioUrl
+                    val retryResumeAllowed = tmpAudio.exists() && tmpAudio.length() > 0L && candidateAudioUrl == audioUrl
                     downloadDirectToTempFile(
                         url = candidateAudioUrl,
                         target = tmpAudio,
                         isVideo = false,
-                        allowResume = audioResumeAllowed,
+                        allowResume = retryResumeAllowed,
                         control = control
                     ) { frac ->
-                        onProgress((60 + (frac * 22f)).toInt().coerceIn(60, 82))
+                        audioPctScaled.set((frac * 1000f).toInt().coerceIn(0, 1000))
+                        reportCombinedProgress()
                     }
                     val magic = peekFileMagicContainer(tmpAudio)
                         ?: throw VideoCandidateMismatchException(candidateAudioUrl, "Downloaded companion audio stream is not a valid MP4/WebM container")
@@ -2596,7 +2674,7 @@ class DownloadManager(
                 } catch (t: Throwable) {
                     control?.checkActive()
                     lastAudioErr = t
-                    runCatching { tmpAudio.delete() }
+                    runCatching { deletePartialWithSidecar(tmpAudio) }
                     logger.log("Downloads", "Companion audio attempt failed for ${track.title}: ${t.message}")
                 }
             }
@@ -2687,10 +2765,10 @@ class DownloadManager(
             val isPaused = control?.paused?.get() == true
             val isStopped = control?.stopped?.get() == true
             if (isStopped || deleteVideoPartial || (!isPaused && control == null)) {
-                runCatching { tmpVideo.delete() }
+                runCatching { deletePartialWithSidecar(tmpVideo) }
             }
             if (isStopped || deleteAudioPartial || (!isPaused && control == null)) {
-                runCatching { tmpAudio.delete() }
+                runCatching { deletePartialWithSidecar(tmpAudio) }
             }
             runCatching { tmpMuxed?.delete() }
         }
@@ -2785,16 +2863,46 @@ class DownloadManager(
             }
         }
 
-        // Keep knownTotal strictly authoritative (from URL clen / Content-Range / 200 OK Content-Length).
-        // Never use estimated knownHintBytes as a truncation or completeness threshold.
         var knownTotal = parseClenFromUrl(url).takeIf { it > 0L } ?: -1L
         val estimatedTotal = knownHintBytes.takeIf { it > 0L } ?: -1L
-        val resumeStart = if (allowResume && target.exists()) target.length().coerceAtLeast(0L) else 0L
+        val metaFile = File("${target.absolutePath}.pmeta")
+        if (!allowResume) {
+            runCatching { metaFile.delete() }
+        }
+
+        // Resume an interrupted parallel download directly from its completed-chunk sidecar
+        val savedParallelState = if (allowResume) readParallelChunkMeta(metaFile) else null
+        if (savedParallelState != null && savedParallelState.totalBytes > 0L && target.exists()) {
+            knownTotal = savedParallelState.totalBytes
+            val ok = runParallelRangeDownload(
+                url = url,
+                target = target,
+                metaFile = metaFile,
+                isVideo = isVideo,
+                strategies = strategies,
+                preferredStrategy = strategies.firstOrNull {
+                    it.useOriginHeader == savedParallelState.useOrigin &&
+                        it.useQueryRange == savedParallelState.useQueryRange &&
+                        it.useRangeHeader == savedParallelState.useRangeHeader
+                } ?: strategies.first(),
+                totalBytes = savedParallelState.totalBytes,
+                chunkSize = savedParallelState.chunkSize,
+                alreadyDoneChunks = savedParallelState.completedChunks,
+                control = control,
+                onFraction = onFraction
+            )
+            if (ok) {
+                runCatching { metaFile.delete() }
+                return
+            }
+        }
+
+        val resumeStart = if (allowResume && savedParallelState == null && target.exists()) target.length().coerceAtLeast(0L) else 0L
         var position = if (knownTotal > 0L && resumeStart >= knownTotal) 0L else resumeStart
         var chunkIndex = if (position > 0L) 1 else 0
         var activeStrategy: GoogleVideoFetchStrategy? = null
         var lastHttpCode = 0
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(IO_CHUNK_BUFFER_BYTES)
 
         FileOutputStream(target, position > 0L).use { output ->
             while (true) {
@@ -2809,7 +2917,6 @@ class DownloadManager(
 
                 val candidates = if (activeStrategy != null) {
                     val active = activeStrategy!!
-                    // Try the previously working strategy first, then fall back to remaining range strategies on mid-stream errors
                     listOf(active) + strategies.filter { it != active && (it.useRangeHeader || it.useQueryRange || chunkIndex == 0) }
                 } else {
                     strategies
@@ -2817,6 +2924,7 @@ class DownloadManager(
 
                 var chunkSucceeded = false
                 var reachedServerEnd = false
+                var switchToParallelWith: GoogleVideoFetchStrategy? = null
                 var lastChunkErr: Throwable? = null
 
                 for (strategy in candidates) {
@@ -2881,7 +2989,6 @@ class DownloadManager(
                                 )
                                 val bodyLen = body.contentLength()
                                 if (!isPartialChunk && startForAttempt > 0L) {
-                                    // Server ignored Range and sent full body from byte 0; rewind cleanly
                                     output.flush()
                                     output.channel.truncate(0L)
                                     output.channel.position(0L)
@@ -2933,6 +3040,14 @@ class DownloadManager(
                                     )
                                 ) {
                                     reachedServerEnd = true
+                                } else if (
+                                    chunkIndex == 0 &&
+                                    isPartialChunk &&
+                                    knownTotal >= PARALLEL_DOWNLOAD_THRESHOLD_BYTES &&
+                                    (knownTotal - position) >= PARALLEL_MIN_REMAINING_BYTES &&
+                                    (strategy.useRangeHeader || strategy.useQueryRange)
+                                ) {
+                                    switchToParallelWith = strategy
                                 }
                             }
                             if (chunkSucceeded) break
@@ -2966,10 +3081,49 @@ class DownloadManager(
                     )
                 }
                 if (reachedServerEnd) break
+                val parallelStrategy = switchToParallelWith
+                if (parallelStrategy != null) {
+                    // Close sequential stream before launching concurrent FileChannel workers
+                    output.flush()
+                    break
+                }
                 chunkIndex++
             }
             output.flush()
         }
+
+        val activeParallelStrategy = activeStrategy
+        if (knownTotal >= PARALLEL_DOWNLOAD_THRESHOLD_BYTES &&
+            position in 1 until knownTotal &&
+            activeParallelStrategy != null &&
+            (activeParallelStrategy.useRangeHeader || activeParallelStrategy.useQueryRange)
+        ) {
+            val parallelChunkSize = pickParallelChunkSize(knownTotal, isVideo)
+            // Chunk 0..N-1 covering [0, position) is already completely written on disk
+            val doneRanges = LinkedHashSet<Int>()
+            val prefixBytes = position
+            // Align remaining chunks starting right after prefixBytes so we never re-download chunk 0
+            val ok = runParallelRangeDownload(
+                url = url,
+                target = target,
+                metaFile = metaFile,
+                isVideo = isVideo,
+                strategies = strategies,
+                preferredStrategy = activeParallelStrategy,
+                totalBytes = knownTotal,
+                chunkSize = parallelChunkSize,
+                alreadyDoneChunks = doneRanges,
+                baseOffset = prefixBytes,
+                control = control,
+                onFraction = onFraction
+            )
+            if (ok) {
+                runCatching { metaFile.delete() }
+                return
+            }
+            // Fall through to sequential completion from current contiguous position if parallel failed
+        }
+
         if (position <= 0L) {
             throw HttpStreamFailureException(
                 httpCode = if (lastHttpCode > 0) lastHttpCode else 403,
@@ -2980,6 +3134,263 @@ class DownloadManager(
         }
         if (knownTotal > 0L && position < knownTotal) {
             throw IOException("Incomplete ${if (isVideo) "video" else "audio"} download ($position of $knownTotal bytes)")
+        }
+        runCatching { metaFile.delete() }
+    }
+
+    private data class ParallelChunkMeta(
+        val totalBytes: Long,
+        val baseOffset: Long,
+        val chunkSize: Long,
+        val useOrigin: Boolean,
+        val useQueryRange: Boolean,
+        val useRangeHeader: Boolean,
+        val completedChunks: MutableSet<Int>
+    )
+
+    private fun deletePartialWithSidecar(file: File) {
+        runCatching { file.delete() }
+        runCatching { File("${file.absolutePath}.pmeta").delete() }
+    }
+
+    private fun pickParallelChunkSize(totalBytes: Long, isVideo: Boolean): Long = when {
+        isVideo && totalBytes >= 32L * 1024L * 1024L -> 4L * 1024L * 1024L
+        isVideo && totalBytes >= 12L * 1024L * 1024L -> 2L * 1024L * 1024L
+        totalBytes >= 4L * 1024L * 1024L -> 1L * 1024L * 1024L
+        else -> 512L * 1024L
+    }
+
+    private fun pickParallelWorkerCount(remainingBytes: Long, isVideo: Boolean): Int = when {
+        isVideo && remainingBytes >= 16L * 1024L * 1024L -> PARALLEL_MAX_WORKERS_VIDEO
+        remainingBytes >= 3L * 1024L * 1024L -> PARALLEL_MAX_WORKERS_DEFAULT
+        else -> 3
+    }
+
+    private fun readParallelChunkMeta(metaFile: File): ParallelChunkMeta? {
+        if (!metaFile.exists()) return null
+        return runCatching {
+            val parts = metaFile.readText().trim().split('|')
+            if (parts.size < 7) return null
+            val total = parts[0].toLong()
+            val baseOffset = parts[1].toLong()
+            val chunkSize = parts[2].toLong()
+            val useOrigin = parts[3] == "1"
+            val useQuery = parts[4] == "1"
+            val useHeader = parts[5] == "1"
+            val done = if (parts[6].isBlank()) {
+                mutableSetOf()
+            } else {
+                parts[6].split(',').mapNotNull { it.toIntOrNull() }.toMutableSet()
+            }
+            ParallelChunkMeta(total, baseOffset, chunkSize, useOrigin, useQuery, useHeader, done)
+        }.getOrNull()
+    }
+
+    private fun writeParallelChunkMeta(
+        metaFile: File,
+        totalBytes: Long,
+        baseOffset: Long,
+        chunkSize: Long,
+        strategy: GoogleVideoFetchStrategy,
+        completedChunks: Set<Int>
+    ) {
+        runCatching {
+            val doneCsv = completedChunks.sorted().joinToString(",")
+            metaFile.writeText(
+                "$totalBytes|$baseOffset|$chunkSize|" +
+                    "${if (strategy.useOriginHeader) 1 else 0}|" +
+                    "${if (strategy.useQueryRange) 1 else 0}|" +
+                    "${if (strategy.useRangeHeader) 1 else 0}|$doneCsv"
+            )
+        }
+    }
+
+    private suspend fun runParallelRangeDownload(
+        url: String,
+        target: File,
+        metaFile: File,
+        isVideo: Boolean,
+        strategies: List<GoogleVideoFetchStrategy>,
+        preferredStrategy: GoogleVideoFetchStrategy,
+        totalBytes: Long,
+        chunkSize: Long,
+        alreadyDoneChunks: Set<Int>,
+        baseOffset: Long = readParallelChunkMeta(metaFile)?.baseOffset ?: 0L,
+        control: DownloadControlState?,
+        onFraction: suspend (Float) -> Unit
+    ): Boolean {
+        val remainingSpan = (totalBytes - baseOffset).coerceAtLeast(0L)
+        if (remainingSpan <= 0L) return true
+        val totalChunks = ((remainingSpan + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1)
+        val completedSet = java.util.Collections.synchronizedSet(HashSet(alreadyDoneChunks))
+        val pendingQueue = ConcurrentLinkedQueue<Int>()
+        var preDownloadedBytes = baseOffset
+        for (idx in 0 until totalChunks) {
+            if (idx in completedSet) {
+                val start = baseOffset + idx * chunkSize
+                val end = minOf(start + chunkSize - 1L, totalBytes - 1L)
+                preDownloadedBytes += (end - start + 1L)
+            } else {
+                pendingQueue.add(idx)
+            }
+        }
+        if (pendingQueue.isEmpty()) return true
+
+        val downloadedBytes = AtomicLong(preDownloadedBytes)
+        val lastProgressMs = AtomicLong(0L)
+        val fatalError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val workerCount = minOf(pickParallelWorkerCount(remainingSpan, isVideo), pendingQueue.size)
+        val metaLock = Any()
+
+        RandomAccessFile(target, "rw").use { raf ->
+            if (raf.length() < totalBytes) {
+                runCatching { raf.setLength(totalBytes) }
+            }
+            val channel = raf.channel
+            val candidateStrategies = listOf(preferredStrategy) + strategies.filter {
+                it != preferredStrategy && (it.useRangeHeader || it.useQueryRange)
+            }
+
+            try {
+                coroutineScope {
+                    val workers = (0 until workerCount).map {
+                        async(Dispatchers.IO) {
+                            val buf = ByteArray(IO_CHUNK_BUFFER_BYTES)
+                            while (fatalError.get() == null) {
+                                control?.checkActive()
+                                val chunkIdx = pendingQueue.poll() ?: break
+                                val start = baseOffset + chunkIdx * chunkSize
+                                val end = minOf(start + chunkSize - 1L, totalBytes - 1L)
+                                val expectedLen = end - start + 1L
+                                var writtenForChunk = 0L
+                                var chunkOk = false
+                                var lastErr: Throwable? = null
+
+                                for (strategy in candidateStrategies) {
+                                    if (fatalError.get() != null) break
+                                    val maxAttempts = if (strategy == preferredStrategy) 4 else 2
+                                    for (attempt in 0 until maxAttempts) {
+                                        if (fatalError.get() != null) break
+                                        control?.checkActive()
+                                        val reqStart = start + writtenForChunk
+                                        if (reqStart > end) {
+                                            chunkOk = true
+                                            break
+                                        }
+                                        val req = buildStreamRequest(url, isVideo, strategy, reqStart, end)
+                                        try {
+                                            executeTracked(req, control).use { resp ->
+                                                if (!resp.isSuccessful) {
+                                                    lastErr = HttpStreamFailureException(
+                                                        httpCode = resp.code,
+                                                        failedUrl = url,
+                                                        isVideo = isVideo,
+                                                        message = "HTTP ${resp.code} downloading ${if (isVideo) "video" else "audio"} chunk"
+                                                    )
+                                                    if ((resp.code in 500..599 || resp.code == 408 || resp.code == 429) && attempt + 1 < maxAttempts) {
+                                                        delay(retryBackoffMs(attempt))
+                                                    }
+                                                    return@use
+                                                }
+                                                val contentRange = resp.header("Content-Range")
+                                                val isPartial = isPartialChunkResponse(
+                                                    httpCode = resp.code,
+                                                    contentRange = contentRange,
+                                                    useQueryRange = strategy.useQueryRange,
+                                                    hasRequestedEnd = true
+                                                )
+                                                if (!isPartial) {
+                                                    lastErr = IOException("Server ignored range header for parallel chunk")
+                                                    return@use
+                                                }
+                                                val body = resp.body ?: return@use
+                                                body.byteStream().use { input ->
+                                                    while (writtenForChunk < expectedLen) {
+                                                        control?.checkActive()
+                                                        val toRead = minOf(buf.size.toLong(), expectedLen - writtenForChunk).toInt()
+                                                        val read = input.read(buf, 0, toRead)
+                                                        if (read == -1) break
+                                                        val writePos = start + writtenForChunk
+                                                        val bb = ByteBuffer.wrap(buf, 0, read)
+                                                        var off = 0L
+                                                        while (bb.hasRemaining()) {
+                                                            val w = channel.write(bb, writePos + off)
+                                                            off += w
+                                                        }
+                                                        writtenForChunk += read
+                                                        val totalNow = downloadedBytes.addAndGet(read.toLong())
+                                                        val now = System.currentTimeMillis()
+                                                        val prevMs = lastProgressMs.get()
+                                                        if (now - prevMs >= 65L && lastProgressMs.compareAndSet(prevMs, now)) {
+                                                            onFraction((totalNow.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                                        }
+                                                    }
+                                                }
+                                                if (writtenForChunk >= expectedLen) {
+                                                    chunkOk = true
+                                                } else if (attempt + 1 < maxAttempts) {
+                                                    delay(retryBackoffMs(attempt))
+                                                }
+                                            }
+                                            if (chunkOk) break
+                                        } catch (e: DownloadPausedException) {
+                                            throw e
+                                        } catch (e: DownloadStoppedException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            control?.checkActive()
+                                            lastErr = t
+                                            if (attempt + 1 < maxAttempts) {
+                                                delay(retryBackoffMs(attempt))
+                                            }
+                                        }
+                                    }
+                                    if (chunkOk) break
+                                }
+
+                                if (chunkOk) {
+                                    completedSet.add(chunkIdx)
+                                    synchronized(metaLock) {
+                                        writeParallelChunkMeta(
+                                            metaFile = metaFile,
+                                            totalBytes = totalBytes,
+                                            baseOffset = baseOffset,
+                                            chunkSize = chunkSize,
+                                            strategy = preferredStrategy,
+                                            completedChunks = completedSet
+                                        )
+                                    }
+                                } else {
+                                    fatalError.compareAndSet(null, lastErr ?: IOException("Parallel chunk $chunkIdx failed"))
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    workers.awaitAll()
+                }
+            } catch (e: DownloadPausedException) {
+                synchronized(metaLock) {
+                    writeParallelChunkMeta(
+                        metaFile = metaFile,
+                        totalBytes = totalBytes,
+                        baseOffset = baseOffset,
+                        chunkSize = chunkSize,
+                        strategy = preferredStrategy,
+                        completedChunks = completedSet
+                    )
+                }
+                throw e
+            } catch (e: DownloadStoppedException) {
+                throw e
+            }
+
+            val err = fatalError.get()
+            if (err != null) {
+                throw err
+            }
+            onFraction(1f)
+            return completedSet.size == totalChunks
         }
     }
 
@@ -3067,7 +3478,7 @@ class DownloadManager(
                             .takeIf { it > 0L } ?: body.contentLength()
                         if (totalLen > 0L) knownTotal = totalLen
 
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(IO_CHUNK_BUFFER_BYTES)
                         var copied = if (append) currentOffset else 0L
                         body.byteStream().use { input ->
                             FileOutputStream(target, append).use { output ->
@@ -3393,12 +3804,17 @@ class DownloadManager(
         detectAudioCodecFromMagicBytes(bytes)
 
     companion object {
-        private const val COPY_BUFFER_BYTES = 16 * 1024
+        private const val COPY_BUFFER_BYTES = 128 * 1024
+        private const val IO_CHUNK_BUFFER_BYTES = 128 * 1024
         private const val MAGIC_PEEK_BYTES = 64
         private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1000L
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
         internal const val INITIAL_DOWNLOAD_CHUNK_BYTES = 512L * 1024L
-        internal const val STEADY_DOWNLOAD_CHUNK_BYTES = 2L * 1024L * 1024L
+        internal const val STEADY_DOWNLOAD_CHUNK_BYTES = 3L * 1024L * 1024L
+        private const val PARALLEL_DOWNLOAD_THRESHOLD_BYTES = 1024L * 1024L
+        private const val PARALLEL_MIN_REMAINING_BYTES = 512L * 1024L
+        private const val PARALLEL_MAX_WORKERS_DEFAULT = 4
+        private const val PARALLEL_MAX_WORKERS_VIDEO = 6
         private val HARD_REDIRECT_HTTP_CODES = setOf(401, 403, 404, 410, 416)
         private val RETRYABLE_HTTP_CODES = setOf(401, 403, 404, 408, 410, 416, 429)
         private val CLEN_QUERY_REGEX = Regex("""(?:^|[?&])clen=(\d+)""")
