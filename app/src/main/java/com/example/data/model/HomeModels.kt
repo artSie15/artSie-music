@@ -261,3 +261,36 @@ sealed interface BrowseDetailUiState {
     ) : BrowseDetailUiState
     data class Error(val title: String, val message: String, val browseId: String, val params: String?) : BrowseDetailUiState
 }
+
+@Serializable
+data class OnlineMoodOption(
+    val id: String,
+    val label: String,
+    val query: String
+) {
+    companion object {
+        val DEFAULT_MOODS: List<OnlineMoodOption> = listOf(
+            OnlineMoodOption("chill", "Chill", "chill vibes playlist"),
+            OnlineMoodOption("focus", "Focus", "focus study music playlist"),
+            OnlineMoodOption("workout", "Workout", "workout gym energy playlist"),
+            OnlineMoodOption("happy", "Happy", "happy feel good hits playlist"),
+            OnlineMoodOption("sad", "Sad", "sad acoustic heartbreak playlist"),
+            OnlineMoodOption("party", "Party", "party dance hits playlist"),
+            OnlineMoodOption("sleep", "Sleep", "sleep relaxing ambient playlist"),
+            OnlineMoodOption("romance", "Romance", "romantic love songs playlist"),
+            OnlineMoodOption("commute", "Commute", "road trip driving music playlist"),
+            OnlineMoodOption("indie", "Indie", "indie alternative chill playlist")
+        )
+    }
+}
+
+sealed interface MoodPlaylistsUiState {
+    data object Idle : MoodPlaylistsUiState
+    data class Loading(val moodId: String) : MoodPlaylistsUiState
+    data class Loaded(
+        val moodId: String,
+        val playlists: List<HomeShelfItem>
+    ) : MoodPlaylistsUiState
+    data class Error(val moodId: String, val message: String) : MoodPlaylistsUiState
+}
+

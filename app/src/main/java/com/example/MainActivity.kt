@@ -282,6 +282,7 @@ fun ArtSongRootApp(
     val likedTracks by vm.likedTracks.collectAsStateWithLifecycle()
     val hiddenTracks by vm.hiddenTracks.collectAsStateWithLifecycle()
     val hiddenFolders by vm.hiddenFolders.collectAsStateWithLifecycle()
+    val hiddenAlbumArtists by vm.hiddenAlbumArtists.collectAsStateWithLifecycle()
     val recentlyPlayedTracks by vm.recentlyPlayedTracks.collectAsStateWithLifecycle()
     val isNowPlayingOpen by vm.isNowPlayingOpen.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
@@ -298,6 +299,7 @@ fun ArtSongRootApp(
     val searchSource by vm.searchSource.collectAsStateWithLifecycle()
     val localMatches by vm.localSearchMatches.collectAsStateWithLifecycle()
     val streamingResults by vm.streamingResults.collectAsStateWithLifecycle()
+    val searchOnlinePlaylists by vm.searchOnlinePlaylists.collectAsStateWithLifecycle()
     val streamingSourceNote by vm.streamingSourceNote.collectAsStateWithLifecycle()
     val isSearchingStream by vm.isSearchingStream.collectAsStateWithLifecycle()
     val isScanning by vm.isScanning.collectAsStateWithLifecycle()
@@ -311,9 +313,12 @@ fun ArtSongRootApp(
     val browseDetailState by vm.browseDetailState.collectAsStateWithLifecycle()
     val homeSearchQuery by vm.homeSearchQuery.collectAsStateWithLifecycle()
     val homeSearchResults by vm.homeSearchResults.collectAsStateWithLifecycle()
+    val homeSearchPlaylists by vm.homeSearchPlaylists.collectAsStateWithLifecycle()
     val homeSearchSourceNote by vm.homeSearchSourceNote.collectAsStateWithLifecycle()
     val homeSearchError by vm.homeSearchError.collectAsStateWithLifecycle()
     val isSearchingHome by vm.isSearchingHome.collectAsStateWithLifecycle()
+    val selectedMoodId by vm.selectedMoodId.collectAsStateWithLifecycle()
+    val moodPlaylistsState by vm.moodPlaylistsState.collectAsStateWithLifecycle()
     val likedTrackIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
     val downloadStatusByTrackId = remember(downloads) {
         val map = LinkedHashMap<String, DownloadStatus>()
@@ -1056,10 +1061,15 @@ fun ArtSongRootApp(
                                                 onPrewarmVisibleShelfItems = vm::prewarmVisibleShelfItems,
                                                 searchQuery = homeSearchQuery,
                                                 searchResults = homeSearchResults,
+                                                searchPlaylists = homeSearchPlaylists,
                                                 searchSourceNote = homeSearchSourceNote,
                                                 searchError = homeSearchError,
                                                 isSearching = isSearchingHome,
                                                 likedTrackIds = likedTrackIds,
+                                                selectedMoodId = selectedMoodId,
+                                                moodPlaylistsState = moodPlaylistsState,
+                                                onSelectMood = vm::selectMood,
+                                                onRetryMoodPlaylists = vm::retryMoodPlaylists,
                                                 onSearchQueryChange = vm::setHomeSearchQuery,
                                                 onSubmitSearch = { q -> vm.submitHomeSearch(q) },
                                                 onClearSearch = vm::clearHomeSearch,
@@ -1077,6 +1087,7 @@ fun ArtSongRootApp(
                                                 likedTracks = likedTracks,
                                                 hiddenTracks = hiddenTracks,
                                                 hiddenFolders = hiddenFolders,
+                                                hiddenAlbumArtists = hiddenAlbumArtists,
                                                 folders = folders,
                                                 playlists = playlists,
                                                 playlistTracksMap = playlistTracksMap,
@@ -1138,6 +1149,9 @@ fun ArtSongRootApp(
                                                 },
                                                 onRestoreHiddenFolder = vm::restoreHiddenFolder,
                                                 onDeleteHiddenFolder = vm::deleteHiddenFolder,
+                                                onHideAlbumArtist = vm::hideAlbumArtist,
+                                                onRestoreHiddenAlbumArtist = vm::restoreHiddenAlbumArtist,
+                                                onDeleteHiddenAlbumArtist = vm::deleteHiddenAlbumArtist,
                                                 fastScrollMode = prefs.libraryFastScrollMode,
                                                 showCachedSongsFolder = prefs.showCachedSongsFolder,
                                                 cachedOnlineSongs = cachedOnlineSongs,
@@ -1159,12 +1173,16 @@ fun ArtSongRootApp(
                                                 enabledAddonCount = addonServers.count { it.isEnabled },
                                                 localMatches = localMatches,
                                                 streamingResults = streamingResults,
+                                                onlinePlaylists = searchOnlinePlaylists,
                                                 streamingSourceNote = streamingSourceNote,
                                                 isSearchingStream = isSearchingStream,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 onQueryChange = vm::setSearchQuery,
                                                 onSearchSourceChange = vm::setSearchSource,
                                                 onSearchStreaming = { vm.searchStreaming() },
+                                                onOpenPlaylist = { playlistItem ->
+                                                    vm.openShelfOrBrowse(playlistItem.title, playlistItem.browseId, playlistItem.params, emptyList())
+                                                },
                                                 onImportPlaylistUrl = vm::importPlaylistUrl,
                                                 onPlayTrack = playInBackground,
                                                 onShuffleTracks = vm::shuffleAll,

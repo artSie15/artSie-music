@@ -22,13 +22,22 @@ data class HiddenFolderRecord(
 )
 
 @Serializable
+data class HiddenAlbumArtistRecord(
+    val artistName: String,
+    val trackCount: Int = 0,
+    val hiddenAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 private data class ExcludedTracksSnapshot(
     val excludedIds: Set<String> = emptySet(),
     val excludedUris: Set<String> = emptySet(),
     val excludedPaths: Set<String> = emptySet(),
     val excludedFolderPaths: Set<String> = emptySet(),
     val excludedFolderUris: Set<String> = emptySet(),
-    val hiddenFolders: List<HiddenFolderRecord> = emptyList()
+    val hiddenFolders: List<HiddenFolderRecord> = emptyList(),
+    val excludedAlbumArtists: Set<String> = emptySet(),
+    val hiddenAlbumArtists: List<HiddenAlbumArtistRecord> = emptyList()
 )
 
 /**
@@ -49,10 +58,15 @@ class ExcludedTracksStore(context: Context) {
     private val excludedFolderPaths = LinkedHashSet<String>()
     private val excludedFolderUris = LinkedHashSet<String>()
     private val hiddenFolders = ArrayList<HiddenFolderRecord>()
+    private val excludedAlbumArtists = LinkedHashSet<String>()
+    private val hiddenAlbumArtists = ArrayList<HiddenAlbumArtistRecord>()
     private var loaded = false
 
     private val _hiddenFoldersFlow = MutableStateFlow<List<HiddenFolderRecord>>(emptyList())
     val hiddenFoldersFlow: StateFlow<List<HiddenFolderRecord>> = _hiddenFoldersFlow.asStateFlow()
+
+    private val _hiddenAlbumArtistsFlow = MutableStateFlow<List<HiddenAlbumArtistRecord>>(emptyList())
+    val hiddenAlbumArtistsFlow: StateFlow<List<HiddenAlbumArtistRecord>> = _hiddenAlbumArtistsFlow.asStateFlow()
 
     init {
         synchronized(lock) {
@@ -73,7 +87,11 @@ class ExcludedTracksStore(context: Context) {
             excludedFolderUris.addAll(snap.excludedFolderUris)
             hiddenFolders.clear()
             hiddenFolders.addAll(snap.hiddenFolders)
+            excludedAlbumArtists.addAll(snap.excludedAlbumArtists)
+            hiddenAlbumArtists.clear()
+            hiddenAlbumArtists.addAll(snap.hiddenAlbumArtists)
             _hiddenFoldersFlow.value = hiddenFolders.toList()
+            _hiddenAlbumArtistsFlow.value = hiddenAlbumArtists.toList()
         }
     }
 
@@ -85,7 +103,9 @@ class ExcludedTracksStore(context: Context) {
                 excludedPaths = excludedPaths.toSet(),
                 excludedFolderPaths = excludedFolderPaths.toSet(),
                 excludedFolderUris = excludedFolderUris.toSet(),
-                hiddenFolders = hiddenFolders.toList()
+                hiddenFolders = hiddenFolders.toList(),
+                excludedAlbumArtists = excludedAlbumArtists.toSet(),
+                hiddenAlbumArtists = hiddenAlbumArtists.toList()
             )
             val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
             tmp.writeText(json.encodeToString(snap))
@@ -95,6 +115,7 @@ class ExcludedTracksStore(context: Context) {
             }
         }
         _hiddenFoldersFlow.value = hiddenFolders.toList()
+        _hiddenAlbumArtistsFlow.value = hiddenAlbumArtists.toList()
     }
 
     fun excludeTrack(track: Track) {
@@ -162,6 +183,51 @@ class ExcludedTracksStore(context: Context) {
             }
             if (removedFolders) changed = true
             if (changed) persistLocked()
+        }
+    }
+
+    fun excludeAlbumArtist(record: HiddenAlbumArtistRecord) {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val cleanName = record.artistName.trim()
+            val key = normalizeAlbumArtistKey(cleanName)
+            if (key.isBlank()) return
+            var changed = false
+            if (excludedAlbumArtists.add(key)) changed = true
+            val existingIdx = hiddenAlbumArtists.indexOfFirst {
+                normalizeAlbumArtistKey(it.artistName) == key
+            }
+            val updated = record.copy(artistName = cleanName)
+            if (existingIdx >= 0) {
+                hiddenAlbumArtists[existingIdx] = updated
+                changed = true
+            } else {
+                hiddenAlbumArtists.add(0, updated)
+                changed = true
+            }
+            if (changed) persistLocked()
+        }
+    }
+
+    fun unexcludeAlbumArtist(record: HiddenAlbumArtistRecord) {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val key = normalizeAlbumArtistKey(record.artistName)
+            var changed = false
+            if (key.isNotBlank() && excludedAlbumArtists.remove(key)) changed = true
+            val removed = hiddenAlbumArtists.removeAll {
+                normalizeAlbumArtistKey(it.artistName) == key
+            }
+            if (removed) changed = true
+            if (changed) persistLocked()
+        }
+    }
+
+    fun isAlbumArtistExcluded(albumArtist: String): Boolean {
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val key = normalizeAlbumArtistKey(albumArtist)
+            return key.isNotBlank() && key in excludedAlbumArtists
         }
     }
 
@@ -240,7 +306,9 @@ class ExcludedTracksStore(context: Context) {
                 excludedPaths.isEmpty() &&
                 excludedFolderPaths.isEmpty() &&
                 excludedFolderUris.isEmpty() &&
-                hiddenFolders.isEmpty()
+                hiddenFolders.isEmpty() &&
+                excludedAlbumArtists.isEmpty() &&
+                hiddenAlbumArtists.isEmpty()
             ) return
             excludedIds.clear()
             excludedUris.clear()
@@ -248,6 +316,8 @@ class ExcludedTracksStore(context: Context) {
             excludedFolderPaths.clear()
             excludedFolderUris.clear()
             hiddenFolders.clear()
+            excludedAlbumArtists.clear()
+            hiddenAlbumArtists.clear()
             persistLocked()
         }
     }
@@ -255,6 +325,10 @@ class ExcludedTracksStore(context: Context) {
     companion object {
         fun normalizeFolderPath(folderPath: String): String {
             return folderPath.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.US)
+        }
+
+        fun normalizeAlbumArtistKey(albumArtist: String): String {
+            return albumArtist.trim().lowercase(Locale.US)
         }
 
         fun normalizePathKey(folderPath: String, fileName: String): String? {
@@ -278,6 +352,13 @@ class ExcludedTracksStore(context: Context) {
                 }
             }
             return false
+        }
+
+        fun matchesAlbumArtist(record: HiddenAlbumArtistRecord, track: Track): Boolean {
+            val target = normalizeAlbumArtistKey(record.artistName)
+            if (target.isBlank()) return false
+            val trackAlbumArtist = normalizeAlbumArtistKey(track.albumArtist.ifBlank { track.artist })
+            return trackAlbumArtist == target
         }
     }
 }

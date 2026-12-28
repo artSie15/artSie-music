@@ -175,6 +175,14 @@ class YouTubeMusicRepository(
         innerTubeClient.searchVideos(query).map { list -> list.map { it.toTrack() } }
     }
 
+    suspend fun searchPlaylists(query: String, maxItems: Int = 14): List<HomeShelfItem> = withContext(Dispatchers.IO) {
+        innerTubeClient.searchPlaylists(query, maxItems = maxItems).getOrDefault(emptyList())
+    }
+
+    suspend fun searchPlaylistsResult(query: String, maxItems: Int = 14): Result<List<HomeShelfItem>> = withContext(Dispatchers.IO) {
+        innerTubeClient.searchPlaylists(query, maxItems = maxItems)
+    }
+
     fun isTrackPlayableDirectly(track: Track): Boolean {
         val uri = track.uri
         if (uri.startsWith("ytm://") || uri.contains("/streams/")) return false

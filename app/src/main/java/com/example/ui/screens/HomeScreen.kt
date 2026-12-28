@@ -43,20 +43,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Nightlife
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SentimentDissatisfied
+import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
@@ -105,6 +115,8 @@ import com.example.data.model.DownloadStatus
 import com.example.data.model.HomeFeedUiState
 import com.example.data.model.HomeShelf
 import com.example.data.model.HomeShelfItem
+import com.example.data.model.MoodPlaylistsUiState
+import com.example.data.model.OnlineMoodOption
 import com.example.data.model.ShelfItemType
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
@@ -150,10 +162,15 @@ fun HomeScreen(
     onPrewarmVisibleShelfItems: (List<HomeShelfItem>) -> Unit = {},
     searchQuery: String = "",
     searchResults: List<Track> = emptyList(),
+    searchPlaylists: List<HomeShelfItem> = emptyList(),
     searchSourceNote: String = "",
     searchError: String? = null,
     isSearching: Boolean = false,
     likedTrackIds: Set<String> = emptySet(),
+    selectedMoodId: String = OnlineMoodOption.DEFAULT_MOODS.first().id,
+    moodPlaylistsState: MoodPlaylistsUiState = MoodPlaylistsUiState.Idle,
+    onSelectMood: (OnlineMoodOption) -> Unit = {},
+    onRetryMoodPlaylists: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onSubmitSearch: (String?) -> Unit = {},
     onClearSearch: () -> Unit = {},
@@ -408,6 +425,20 @@ fun HomeScreen(
                     }
                 }
 
+                if (searchPlaylists.isNotEmpty()) {
+                    item(key = "home_search_playlists_section", contentType = "search_playlists") {
+                        OnlinePlaylistsRowSection(
+                            eyebrow = stringResource(R.string.search_playlists_subtitle).uppercase(),
+                            title = stringResource(R.string.search_playlists_header),
+                            playlists = searchPlaylists,
+                            onPlaylistClick = { playlistItem ->
+                                onOpenBrowse(playlistItem.title, playlistItem.browseId, playlistItem.params, emptyList())
+                            },
+                            modifier = Modifier.testTag("home_search_playlists_section")
+                        )
+                    }
+                }
+
                 if (isSearching && searchResults.isEmpty()) {
                     items(5, key = { "home_search_skel_$it" }) {
                         ShimmerTrackSkeleton()
@@ -439,7 +470,7 @@ fun HomeScreen(
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
-                } else if (searchError.isNullOrBlank()) {
+                } else if (searchError.isNullOrBlank() && searchPlaylists.isEmpty()) {
                     item(key = "home_search_empty") {
                         HomeSearchEmptyCard(
                             query = searchQuery.trim(),
@@ -456,6 +487,20 @@ fun HomeScreen(
                         onPlayTrack = { track -> onPlayRecentTrack(track, filteredRecents) },
                         onShuffleAll = { onShuffleRecentTracks(filteredRecents) },
                         onPrewarmVisibleTracks = onPrewarmVisibleTracks
+                    )
+                }
+
+                item(key = "home_mood_selection_section", contentType = "mood_selection_playlists") {
+                    MoodSelectionPlaylistSection(
+                        moods = OnlineMoodOption.DEFAULT_MOODS,
+                        selectedMoodId = selectedMoodId,
+                        state = moodPlaylistsState,
+                        reduceAnimation = prefs.reduceAnimation,
+                        onSelectMood = onSelectMood,
+                        onRetry = onRetryMoodPlaylists,
+                        onPlaylistClick = { playlistItem ->
+                            onOpenBrowse(playlistItem.title, playlistItem.browseId, playlistItem.params, emptyList())
+                        }
                     )
                 }
 
@@ -1651,3 +1696,405 @@ private fun HomeShelfShimmerSkeleton(
         }
     }
 }
+
+@Composable
+private fun moodIconFor(moodId: String): androidx.compose.ui.graphics.vector.ImageVector {
+    return when (moodId) {
+        "chill" -> Icons.Filled.Spa
+        "focus" -> Icons.Filled.MenuBook
+        "workout" -> Icons.Filled.FitnessCenter
+        "happy" -> Icons.Filled.SentimentVerySatisfied
+        "sad" -> Icons.Filled.SentimentDissatisfied
+        "party" -> Icons.Filled.Nightlife
+        "sleep" -> Icons.Filled.Bedtime
+        "romance" -> Icons.Filled.Favorite
+        "commute" -> Icons.Filled.DirectionsCar
+        "indie" -> Icons.Filled.MusicNote
+        else -> Icons.Filled.QueueMusic
+    }
+}
+
+@Composable
+private fun MoodSelectionPlaylistSection(
+    moods: List<OnlineMoodOption>,
+    selectedMoodId: String,
+    state: MoodPlaylistsUiState,
+    reduceAnimation: Boolean,
+    onSelectMood: (OnlineMoodOption) -> Unit,
+    onRetry: () -> Unit,
+    onPlaylistClick: (HomeShelfItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeMood = moods.firstOrNull { it.id == selectedMoodId } ?: moods.first()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home_mood_selection_section"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.home_mood_eyebrow),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.home_mood_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("home_mood_refresh_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Refresh ${activeMood.label} playlists",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(activeMood.label)
+            }
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.testTag("home_mood_chips_row")
+        ) {
+            items(moods, key = { it.id }) { mood ->
+                val isSelected = mood.id == selectedMoodId
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = if (isSelected) {
+                        null
+                    } else {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSelectMood(mood) }
+                        .testTag("home_mood_chip_${mood.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = moodIconFor(mood.id),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = mood.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        when (state) {
+            is MoodPlaylistsUiState.Idle,
+            is MoodPlaylistsUiState.Loading -> {
+                MoodPlaylistsShimmerRow(reduceAnimation = reduceAnimation)
+            }
+            is MoodPlaylistsUiState.Error -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text(stringResource(R.string.home_mood_retry))
+                        }
+                    }
+                }
+            }
+            is MoodPlaylistsUiState.Loaded -> {
+                if (state.playlists.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.QueueMusic,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.home_mood_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRetry,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text(stringResource(R.string.home_mood_retry))
+                            }
+                        }
+                    }
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.testTag("home_mood_playlists_row")
+                    ) {
+                        items(
+                            items = state.playlists,
+                            key = { "mood_${state.moodId}_${it.browseId ?: it.id}" }
+                        ) { item ->
+                            OnlinePlaylistCarouselCard(
+                                item = item,
+                                onClick = { onPlaylistClick(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoodPlaylistsShimmerRow(reduceAnimation: Boolean) {
+    val alphaState = if (reduceAnimation) {
+        null
+    } else {
+        val transition = rememberInfiniteTransition(label = "mood_shimmer")
+        transition.animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.55f,
+            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+            label = "mood_shimmer_alpha"
+        )
+    }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        userScrollEnabled = false,
+        modifier = Modifier.graphicsLayer { alpha = alphaState?.value ?: 0.35f }
+    ) {
+        items(4) {
+            Column(modifier = Modifier.width(152.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .height(13.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                )
+                Spacer(Modifier.height(5.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.52f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OnlinePlaylistsRowSection(
+    eyebrow: String,
+    title: String,
+    playlists: List<HomeShelfItem>,
+    onPlaylistClick: (HomeShelfItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(
+                text = eyebrow,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(
+                items = playlists,
+                key = { "pl_row_${it.browseId ?: it.id}" }
+            ) { item ->
+                OnlinePlaylistCarouselCard(
+                    item = item,
+                    onClick = { onPlaylistClick(item) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OnlinePlaylistCarouselCard(
+    item: HomeShelfItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .width(152.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("online_playlist_card_${item.browseId ?: item.id}")
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(136.dp)
+            ) {
+                ArtworkImage(
+                    artworkUri = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    fallbackIndex = item.title.hashCode(),
+                    targetSizePx = 384,
+                    enableCrossfade = false,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                            )
+                        )
+                )
+                Surface(
+                    color = Color.Black.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.QueueMusic,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Playlist",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = item.subtitle.ifBlank { item.primaryArtistName }.ifBlank { "Playlist" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

@@ -213,6 +213,120 @@ object InnerTubeParser {
         return songs
     }
 
+    /**
+     * Parses playlists (featured, community, or card shelf) from a YouTube Music `/youtubei/v1/search` payload.
+     */
+    fun parseSearchPlaylistsResponse(root: JsonObject, maxItems: Int = 16): List<HomeShelfItem> {
+        val tabs = root.obj("contents")?.obj("tabbedSearchResultsRenderer")?.arr("tabs") ?: return emptyList()
+        val sectionContents = tabs.firstOrNullObj()
+            ?.obj("tabRenderer")
+            ?.obj("content")
+            ?.obj("sectionListRenderer")
+            ?.arr("contents") ?: return emptyList()
+
+        val playlists = mutableListOf<HomeShelfItem>()
+        val seenIds = HashSet<String>()
+
+        fun addIfPlaylist(item: HomeShelfItem?) {
+            if (item == null || playlists.size >= maxItems) return
+            val rawBrowseId = item.browseId?.trim().orEmpty()
+            if (rawBrowseId.isBlank()) return
+            val isPlaylistBrowse = rawBrowseId.startsWith("VL") ||
+                rawBrowseId.startsWith("PL") ||
+                rawBrowseId.startsWith("RDCLAK") ||
+                rawBrowseId.startsWith("OLAK") ||
+                item.itemType == ShelfItemType.PLAYLIST
+            if (!isPlaylistBrowse) return
+            val canonicalBrowseId = if (rawBrowseId.startsWith("PL") || rawBrowseId.startsWith("RDCLAK")) {
+                "VL$rawBrowseId"
+            } else {
+                rawBrowseId
+            }
+            if (seenIds.add(canonicalBrowseId)) {
+                playlists.add(
+                    item.copy(
+                        id = "playlist_$canonicalBrowseId",
+                        itemType = ShelfItemType.PLAYLIST,
+                        browseId = canonicalBrowseId,
+                        videoId = null
+                    )
+                )
+            }
+        }
+
+        for (section in sectionContents) {
+            if (playlists.size >= maxItems) break
+            val secObj = section as? JsonObject ?: continue
+
+            secObj.obj("musicCardShelfRenderer")?.let { card ->
+                val title = card.obj("title")?.runsText().orEmpty()
+                val subtitle = card.obj("subtitle")?.runsText().orEmpty()
+                val browseEp = card.obj("title")?.firstRunEndpoint()?.obj("browseEndpoint")
+                    ?: card.obj("onTap")?.obj("browseEndpoint")
+                val bId = browseEp?.str("browseId")
+                    ?: card.obj("onTap")?.obj("watchPlaylistEndpoint")?.str("playlistId")?.let { "VL$it" }
+                val pageType = browseEp?.obj("browseEndpointContextSupportedConfigs")
+                    ?.obj("browseEndpointContextMusicConfig")
+                    ?.str("pageType")
+                if (!bId.isNullOrBlank() && title.isNotBlank()) {
+                    val itemType = inferTypeFromBrowseId(bId, pageType)
+                    if (itemType == ShelfItemType.PLAYLIST || bId.startsWith("VL") || bId.startsWith("PL") || bId.startsWith("RDCLAK")) {
+                        val thumb = card.obj("thumbnail")?.let { extractThumbnailUrl(it) }
+                        addIfPlaylist(
+                            HomeShelfItem(
+                                id = "playlist_$bId",
+                                itemType = ShelfItemType.PLAYLIST,
+                                title = title,
+                                subtitle = subtitle,
+                                browseId = bId,
+                                params = browseEp?.str("params"),
+                                thumbnailUrl = thumb
+                            )
+                        )
+                    }
+                }
+                // Check nested contents inside card shelf
+                card.arr("contents")?.forEach { row ->
+                    val rObj = row as? JsonObject ?: return@forEach
+                    addIfPlaylist(parseResponsiveListItem(rObj.obj("musicResponsiveListItemRenderer"), null))
+                }
+            }
+
+            secObj.obj("musicShelfRenderer")?.let { musicShelf ->
+                val shelfTitle = musicShelf.obj("title")?.runsText().orEmpty()
+                val isPlaylistShelf = shelfTitle.contains("playlist", ignoreCase = true)
+                musicShelf.arr("contents")?.forEach { row ->
+                    val renderer = (row as? JsonObject)?.obj("musicResponsiveListItemRenderer") ?: return@forEach
+                    val parsed = parseResponsiveListItem(renderer, null)
+                    if (parsed != null) {
+                        val bId = parsed.browseId.orEmpty()
+                        if (isPlaylistShelf || parsed.itemType == ShelfItemType.PLAYLIST ||
+                            bId.startsWith("VL") || bId.startsWith("RDCLAK") || bId.startsWith("PL")
+                        ) {
+                            addIfPlaylist(parsed)
+                        }
+                    }
+                }
+            }
+
+            secObj.obj("musicCarouselShelfRenderer")?.let { carousel ->
+                carousel.arr("contents")?.forEach { el ->
+                    val cObj = el as? JsonObject ?: return@forEach
+                    val twoRow = parseTwoRowItem(cObj.obj("musicTwoRowItemRenderer"))
+                    if (twoRow != null && twoRow.itemType == ShelfItemType.PLAYLIST) {
+                        addIfPlaylist(twoRow)
+                    } else {
+                        val listItem = parseResponsiveListItem(cObj.obj("musicResponsiveListItemRenderer"), null)
+                        if (listItem != null && listItem.itemType == ShelfItemType.PLAYLIST) {
+                            addIfPlaylist(listItem)
+                        }
+                    }
+                }
+            }
+        }
+        return playlists
+    }
+
     private fun parseSectionsToShelves(rawSections: JsonArray, markFirstAsHero: Boolean): List<HomeShelf> {
         val shelves = mutableListOf<HomeShelf>()
         var sectionIndex = 0

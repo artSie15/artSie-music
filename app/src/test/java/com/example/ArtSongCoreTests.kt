@@ -2252,14 +2252,33 @@ class ArtSongCoreTests {
     @Test
     fun riseAndGlowWordSizingAndInstrumentalBreaksWork() {
         val phrase = listOf("Parang", "sa", "mundo", "ay")
-        val mults = phrase.mapIndexed { idx, w ->
-            com.example.ui.components.karaokeWordSizeMultiplier(w, lineIndex = 1, wordIndex = idx, lineWords = phrase)
+        val normalMults = phrase.mapIndexed { idx, w ->
+            com.example.ui.components.karaokeWordSizeMultiplier(
+                w,
+                lineIndex = 1,
+                wordIndex = idx,
+                lineWords = phrase,
+                isPosterHeroMode = false
+            )
         }
-        // Exactly one hero word boosted to top tier (1.78f) and it must be a content word, not "sa"/"ay"
-        assertTrue("Expected hero multiplier 1.78f in $mults", mults.maxOrNull() == 1.78f)
-        assertEquals(1, mults.count { it == 1.78f })
-        assertTrue("Expected connector 'sa' to stay compact, got ${mults[1]}", mults[1] <= 0.82f)
-        assertTrue("Expected connector 'ay' to stay compact, got ${mults[3]}", mults[3] <= 0.82f)
+        // Normal Rise & Glow uses uniform word sizing (1.0f) across every word
+        assertTrue("Expected uniform 1.0f multipliers in normal mode, got $normalMults", normalMults.all { it == 1.0f })
+
+        val posterMults = phrase.mapIndexed { idx, w ->
+            com.example.ui.components.karaokeWordSizeMultiplier(
+                w,
+                lineIndex = 1,
+                wordIndex = idx,
+                lineWords = phrase,
+                isPosterHeroMode = true
+            )
+        }
+        // Poster mode boosts exactly one content word to 1.36f while keeping other words at 1.0f
+        assertEquals(1.36f, posterMults.maxOrNull())
+        assertEquals(1, posterMults.count { it == 1.36f })
+        assertEquals(phrase.size - 1, posterMults.count { it == 1.0f })
+        assertEquals("Expected connector 'sa' to stay 1.0f", 1.0f, posterMults[1], 0.0001f)
+        assertEquals("Expected connector 'ay' to stay 1.0f", 1.0f, posterMults[3], 0.0001f)
 
         // Hero word varies deterministically across different lines while ignoring connectors
         val lineA = listOf("Nang", "makita", "kita")

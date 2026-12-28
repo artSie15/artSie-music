@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
@@ -130,6 +131,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.local.ExcludedTracksStore
+import com.example.data.local.HiddenAlbumArtistRecord
 import com.example.data.local.HiddenFolderRecord
 import com.example.data.model.AudioCodec
 import com.example.data.model.DownloadStatus
@@ -337,6 +339,7 @@ fun LibraryScreen(
     likedTracks: List<Track>,
     hiddenTracks: List<Track>,
     hiddenFolders: List<HiddenFolderRecord> = emptyList(),
+    hiddenAlbumArtists: List<HiddenAlbumArtistRecord> = emptyList(),
     folders: List<LibraryFolder>,
     playlists: List<Playlist>,
     playlistTracksMap: Map<String, List<Track>> = emptyMap(),
@@ -383,6 +386,9 @@ fun LibraryScreen(
     },
     onRestoreHiddenFolder: (HiddenFolderRecord, List<Track>) -> Unit = { _, _ -> },
     onDeleteHiddenFolder: (HiddenFolderRecord, List<Track>) -> Unit = { _, _ -> },
+    onHideAlbumArtist: (String, List<Track>) -> Unit = { _, _ -> },
+    onRestoreHiddenAlbumArtist: (HiddenAlbumArtistRecord, List<Track>) -> Unit = { _, _ -> },
+    onDeleteHiddenAlbumArtist: (HiddenAlbumArtistRecord, List<Track>) -> Unit = { _, _ -> },
     fastScrollMode: LibraryFastScrollMode = LibraryFastScrollMode.ALPHABET,
     showCachedSongsFolder: Boolean = false,
     cachedOnlineSongs: List<CachedSongEntry> = emptyList(),
@@ -423,13 +429,16 @@ fun LibraryScreen(
     var pendingSystemDeleteTrack by remember { mutableStateOf<Track?>(null) }
     var pendingFolderDeleteQueue by remember { mutableStateOf<List<Track>>(emptyList()) }
     var pendingFolderDeleteMeta by remember { mutableStateOf<Pair<HiddenFolderRecord, List<Track>>?>(null) }
+    var pendingArtistDeleteMeta by remember { mutableStateOf<Pair<HiddenAlbumArtistRecord, List<Track>>?>(null) }
     var removeDownloadConfirmTarget by remember { mutableStateOf<Triple<DownloadTask, Track?, String?>?>(null) }
     var pendingSystemDeleteDownload by remember { mutableStateOf<Triple<DownloadTask, Track, String?>?>(null) }
     var openedGroupDialog by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
     var removeFolderConfirmEntry by remember { mutableStateOf<LocalAudioFolderEntry?>(null) }
     var showImportMenu by remember { mutableStateOf(false) }
     var expandedHiddenFolderKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedHiddenArtistKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var deleteHiddenFolderConfirm by remember { mutableStateOf<Pair<HiddenFolderRecord, List<Track>>?>(null) }
+    var deleteHiddenArtistConfirm by remember { mutableStateOf<Pair<HiddenAlbumArtistRecord, List<Track>>?>(null) }
     var deleteHiddenTrackConfirm by remember { mutableStateOf<Track?>(null) }
 
     val artworkPhotoPicker = rememberLauncherForActivityResult(
@@ -459,10 +468,13 @@ fun LibraryScreen(
                 onDeleteDownloadFromStorage(targetDownload.first, targetDownload.second, targetDownload.third)
             }
             val meta = pendingFolderDeleteMeta
-            if (meta != null) {
+            val artistMeta = pendingArtistDeleteMeta
+            if (meta != null || artistMeta != null) {
                 if (pendingFolderDeleteQueue.isEmpty()) {
                     pendingFolderDeleteMeta = null
-                    onDeleteHiddenFolder(meta.first, meta.second)
+                    pendingArtistDeleteMeta = null
+                    if (meta != null) onDeleteHiddenFolder(meta.first, meta.second)
+                    if (artistMeta != null) onDeleteHiddenAlbumArtist(artistMeta.first, artistMeta.second)
                 } else {
                     pendingFolderDeleteAdvanceNonce += 1
                 }
@@ -470,16 +482,21 @@ fun LibraryScreen(
         } else {
             pendingFolderDeleteQueue = emptyList()
             pendingFolderDeleteMeta = null
+            pendingArtistDeleteMeta = null
         }
     }
 
     LaunchedEffect(pendingFolderDeleteAdvanceNonce) {
         if (pendingFolderDeleteAdvanceNonce == 0) return@LaunchedEffect
-        val meta = pendingFolderDeleteMeta ?: return@LaunchedEffect
+        val meta = pendingFolderDeleteMeta
+        val artistMeta = pendingArtistDeleteMeta
+        if (meta == null && artistMeta == null) return@LaunchedEffect
         val remaining = pendingFolderDeleteQueue
         if (remaining.isEmpty()) {
             pendingFolderDeleteMeta = null
-            onDeleteHiddenFolder(meta.first, meta.second)
+            pendingArtistDeleteMeta = null
+            if (meta != null) onDeleteHiddenFolder(meta.first, meta.second)
+            if (artistMeta != null) onDeleteHiddenAlbumArtist(artistMeta.first, artistMeta.second)
             return@LaunchedEffect
         }
         var awaitingNext = false
@@ -507,8 +524,10 @@ fun LibraryScreen(
         if (!awaitingNext) {
             pendingFolderDeleteQueue = emptyList()
             pendingFolderDeleteMeta = null
+            pendingArtistDeleteMeta = null
             if (!failedNext) {
-                onDeleteHiddenFolder(meta.first, meta.second)
+                if (meta != null) onDeleteHiddenFolder(meta.first, meta.second)
+                if (artistMeta != null) onDeleteHiddenAlbumArtist(artistMeta.first, artistMeta.second)
             }
         }
     }
@@ -1019,7 +1038,18 @@ fun LibraryScreen(
             }
 
             LibraryTab.ALBUM_ARTISTS -> {
-                val grouped = remember(audioTracks) { audioTracks.groupBy { it.albumArtist.ifBlank { it.artist } }.toSortedMap(compareBy(String.CASE_INSENSITIVE_ORDER) { it }) }
+                val hiddenArtistKeys = remember(hiddenAlbumArtists) {
+                    hiddenAlbumArtists.map { ExcludedTracksStore.normalizeAlbumArtistKey(it.artistName) }.toSet()
+                }
+                val grouped = remember(audioTracks, hiddenArtistKeys) {
+                    audioTracks
+                        .filter { track ->
+                            val key = ExcludedTracksStore.normalizeAlbumArtistKey(track.albumArtist.ifBlank { track.artist })
+                            key !in hiddenArtistKeys
+                        }
+                        .groupBy { it.albumArtist.ifBlank { it.artist } }
+                        .toSortedMap(compareBy(String.CASE_INSENSITIVE_ORDER) { it })
+                }
                 val groupedEntries = remember(grouped) { grouped.entries.toList() }
                 val artistSectionMap = remember(groupedEntries) {
                     buildAlphabetIndexMap(groupedEntries, indexOffset = 1) { it.key }
@@ -1038,22 +1068,34 @@ fun LibraryScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (tracks.isNotEmpty()) {
+                        if (groupedEntries.isNotEmpty()) {
                             item(key = "album_artists_shuffle_all") {
+                                val visibleArtistTracks = remember(groupedEntries) {
+                                    groupedEntries.flatMap { it.value }
+                                }
                                 ShuffleAllTabBanner(
-                                    trackCount = tracks.size,
+                                    trackCount = visibleArtistTracks.size,
                                     label = "Shuffle All Album Artists",
                                     testTag = "album_artists_shuffle_all_btn",
-                                    onClick = { onShuffleTracks(tracks) }
+                                    onClick = { onShuffleTracks(visibleArtistTracks) }
                                 )
                             }
                         }
                         items(groupedEntries, key = { it.key }, contentType = { "artist_group" }) { (artist, artistTracks) ->
                         val isExpanded = expandedArtist == artist
+                        SwipeToHideTrackRow(
+                            enabled = true,
+                            onHide = {
+                                if (expandedArtist == artist) expandedArtist = null
+                                onHideAlbumArtist(artist, artistTracks)
+                            }
+                        ) {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("album_artist_card_$artist")
                         ) {
                             Column {
                                 Row(
@@ -1128,6 +1170,7 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                     }
@@ -1941,8 +1984,19 @@ fun LibraryScreen(
                 val folderGroupedTrackIds = remember(groupedHiddenFolders) {
                     groupedHiddenFolders.flatMap { (_, list) -> list.map { it.id } }.toSet()
                 }
-                val standaloneHiddenTracks = remember(hiddenTracks, folderGroupedTrackIds) {
-                    hiddenTracks.filter { it.id !in folderGroupedTrackIds }
+                val groupedHiddenAlbumArtists = remember(hiddenAlbumArtists, hiddenTracks, folderGroupedTrackIds) {
+                    hiddenAlbumArtists.map { artistRecord ->
+                        artistRecord to hiddenTracks.filter { track ->
+                            track.id !in folderGroupedTrackIds &&
+                                ExcludedTracksStore.matchesAlbumArtist(artistRecord, track)
+                        }
+                    }
+                }
+                val artistGroupedTrackIds = remember(groupedHiddenAlbumArtists) {
+                    groupedHiddenAlbumArtists.flatMap { (_, list) -> list.map { it.id } }.toSet()
+                }
+                val standaloneHiddenTracks = remember(hiddenTracks, folderGroupedTrackIds, artistGroupedTrackIds) {
+                    hiddenTracks.filter { it.id !in folderGroupedTrackIds && it.id !in artistGroupedTrackIds }
                 }
                 LazyColumn(
                     modifier = Modifier
@@ -1971,7 +2025,7 @@ fun LibraryScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = stringResource(R.string.hidden_info_banner),
+                                    text = stringResource(R.string.hidden_info_banner_updated),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1979,7 +2033,7 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (groupedHiddenFolders.isEmpty() && standaloneHiddenTracks.isEmpty()) {
+                    if (groupedHiddenFolders.isEmpty() && groupedHiddenAlbumArtists.isEmpty() && standaloneHiddenTracks.isEmpty()) {
                         item(key = "hidden_empty_state") {
                             Column(
                                 modifier = Modifier
@@ -1995,7 +2049,7 @@ fun LibraryScreen(
                                     modifier = Modifier.size(36.dp)
                                 )
                                 Text(
-                                    text = stringResource(R.string.hidden_empty_message),
+                                    text = stringResource(R.string.hidden_empty_message_updated),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2149,6 +2203,159 @@ fun LibraryScreen(
                                                         )
                                                         Text(
                                                             text = track.artist,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (groupedHiddenAlbumArtists.isNotEmpty()) {
+                        item(key = "hidden_album_artists_header") {
+                            Text(
+                                text = stringResource(R.string.hidden_album_artists_header, groupedHiddenAlbumArtists.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(
+                            items = groupedHiddenAlbumArtists,
+                            key = { (artistRecord, _) -> "hidden_album_artist_${ExcludedTracksStore.normalizeAlbumArtistKey(artistRecord.artistName)}" }
+                        ) { (artistRecord, artistTracks) ->
+                            val artistKey = ExcludedTracksStore.normalizeAlbumArtistKey(artistRecord.artistName)
+                            val isExpanded = artistKey in expandedHiddenArtistKeys
+                            val displayCount = if (artistTracks.isNotEmpty()) artistTracks.size else artistRecord.trackCount
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hidden_album_artist_card_${artistRecord.artistName}")
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = artistTracks.isNotEmpty()) {
+                                                expandedHiddenArtistKeys = if (isExpanded) {
+                                                    expandedHiddenArtistKeys - artistKey
+                                                } else {
+                                                    expandedHiddenArtistKeys + artistKey
+                                                }
+                                            }
+                                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PersonOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = artistRecord.artistName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (displayCount == 1) {
+                                                    stringResource(R.string.hidden_album_artist_meta_single)
+                                                } else {
+                                                    stringResource(R.string.hidden_album_artist_meta_plural, displayCount)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (artistTracks.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    expandedHiddenArtistKeys = if (isExpanded) {
+                                                        expandedHiddenArtistKeys - artistKey
+                                                    } else {
+                                                        expandedHiddenArtistKeys + artistKey
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                    contentDescription = if (isExpanded) "Collapse hidden album artist" else "Expand hidden album artist"
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onRestoreHiddenAlbumArtist(artistRecord, artistTracks) },
+                                            modifier = Modifier.testTag("restore_hidden_album_artist_${artistRecord.artistName}")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.RestoreFromTrash,
+                                                contentDescription = stringResource(R.string.hidden_remove_from_hidden_cd),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { deleteHiddenArtistConfirm = artistRecord to artistTracks },
+                                            modifier = Modifier.testTag("delete_hidden_album_artist_${artistRecord.artistName}")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.DeleteForever,
+                                                contentDescription = stringResource(R.string.hidden_delete_cd),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(visible = isExpanded && artistTracks.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                                modifier = Modifier.padding(bottom = 4.dp)
+                                            )
+                                            artistTracks.forEach { track ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.VisibilityOff,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = track.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = track.album.ifBlank { track.artist },
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                                             maxLines = 1,
@@ -2360,6 +2567,62 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteHiddenFolderConfirm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Delete Hidden Album Artist Confirmation Dialog
+    deleteHiddenArtistConfirm?.let { (artistRecord, artistTracks) ->
+        AlertDialog(
+            onDismissRequest = { deleteHiddenArtistConfirm = null },
+            title = { Text(stringResource(R.string.hidden_delete_album_artist_title)) },
+            text = { Text(stringResource(R.string.hidden_delete_album_artist_message, artistRecord.artistName)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteHiddenArtistConfirm = null
+                        val deletables = artistTracks.filter { isTrackDeletableFromMobile(it) }
+                        if (deletables.isEmpty()) {
+                            onDeleteHiddenAlbumArtist(artistRecord, artistTracks)
+                        } else {
+                            scope.launch {
+                                var awaitingSystemPrompt = false
+                                var failedAny = false
+                                for ((idx, t) in deletables.withIndex()) {
+                                    var pausedForPrompt = false
+                                    executeDeleteFromMobile(
+                                        context = context,
+                                        track = t,
+                                        onNeedIntentSender = { sender ->
+                                            pausedForPrompt = true
+                                            awaitingSystemPrompt = true
+                                            pendingSystemDeleteTrack = t
+                                            pendingArtistDeleteMeta = artistRecord to artistTracks
+                                            pendingFolderDeleteQueue = deletables.drop(idx + 1)
+                                            deleteIntentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                        },
+                                        onDeleted = { onFinalizeDeleteFromMobile(t) },
+                                        onFailed = { reason ->
+                                            failedAny = true
+                                            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                    if (pausedForPrompt) break
+                                }
+                                if (!awaitingSystemPrompt && !failedAny) {
+                                    onDeleteHiddenAlbumArtist(artistRecord, artistTracks)
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(stringResource(R.string.hidden_delete_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteHiddenArtistConfirm = null }) { Text("Cancel") }
             }
         )
     }

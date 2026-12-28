@@ -420,4 +420,17 @@
     <string name="party_cd_server">Configure custom party server</string>
     <string name="party_cd_chevron">Open</string>
     <string name="party_cancel">Cancel</string>
+    <string name="search_playlists_header">Playlists</string>
+    <string name="search_playlists_subtitle">Featuring matching tracks</string>
+    <string name="home_mood_eyebrow">MOODS &amp; VIBES</string>
+    <string name="home_mood_title">Pick a Mood</string>
+    <string name="home_mood_empty">No playlists returned for this mood right now.</string>
+    <string name="home_mood_retry">Retry</string>
+    <string name="hidden_album_artists_header">Hidden Album Artists (%1$d)</string>
+    <string name="hidden_album_artist_meta_single">1 track • Playback &amp; rescan blocked</string>
+    <string name="hidden_album_artist_meta_plural">%1$d tracks • Playback &amp; rescan blocked</string>
+    <string name="hidden_delete_album_artist_title">Delete album artist from storage?</string>
+    <string name="hidden_delete_album_artist_message">This will permanently delete the audio files for \"%1$s\" from your device storage and remove the album artist from Hidden. This cannot be undone.</string>
+    <string name="hidden_info_banner_updated">Removed folders, album artists, and tracks stay here and cannot be played or rescanned until removed from Hidden.</string>
+    <string name="hidden_empty_message_updated">No hidden folders, album artists, or tracks.</string>
 </resources>

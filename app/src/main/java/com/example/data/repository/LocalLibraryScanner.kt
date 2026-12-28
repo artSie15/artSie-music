@@ -189,13 +189,17 @@ class LocalLibraryScanner(
                         }
                     }
                     val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Unknown Artist"
+                    val resolvedAlbumArtist = audioSpec.albumArtist ?: artist
+                    if (excludedTracksStore?.isAlbumArtistExcluded(resolvedAlbumArtist) == true) {
+                        continue
+                    }
 
                     discovered.add(
                         Track(
                             id = trackId,
                             title = cursor.getString(titleCol) ?: fileName.substringBeforeLast('.'),
                             artist = artist,
-                            albumArtist = audioSpec.albumArtist ?: artist,
+                            albumArtist = resolvedAlbumArtist,
                             album = cursor.getString(albumCol) ?: "Unknown Album",
                             trackNumber = (cursor.getInt(trackCol) % 1000).coerceAtLeast(1),
                             durationMs = durationMs,
@@ -472,12 +476,16 @@ class LocalLibraryScanner(
                         ?.takeIf { it != AudioCodec.UNKNOWN && (initialCodec == AudioCodec.UNKNOWN || initialCodec == AudioCodec.WEBM) }
                         ?: initialCodec
                     val fallbackTitle = name.substringBeforeLast('.')
+                    val resolvedAlbumArtist = spec.albumArtist ?: spec.artist ?: "Unknown Artist"
+                    if (excludedTracksStore?.isAlbumArtistExcluded(resolvedAlbumArtist) == true) {
+                        continue
+                    }
                     out.add(
                         Track(
                             id = trackId,
                             title = spec.title ?: fallbackTitle,
                             artist = spec.artist ?: "Unknown Artist",
-                            albumArtist = spec.albumArtist ?: spec.artist ?: "Unknown Artist",
+                            albumArtist = resolvedAlbumArtist,
                             album = spec.album ?: folderPath.substringAfterLast('/'),
                             durationMs = spec.durationMs,
                             uri = child.uri.toString(),

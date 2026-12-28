@@ -10,6 +10,7 @@ import com.example.ArtSongApplication
 import com.example.data.local.DiscordArtworkSource
 import com.example.data.local.DiscordStatusType
 import com.example.data.local.GoogleAuthState
+import com.example.data.local.HiddenAlbumArtistRecord
 import com.example.data.local.HiddenFolderRecord
 import com.example.data.local.IntegrationsUiState
 import com.example.data.model.AddonServer
@@ -29,7 +30,9 @@ import com.example.data.model.HomeMusicSource
 import com.example.data.model.HomeShelfItem
 import com.example.data.model.LibraryFolder
 import com.example.data.model.LyricsDocument
+import com.example.data.model.MoodPlaylistsUiState
 import com.example.data.model.MusicSourcesState
+import com.example.data.model.OnlineMoodOption
 import com.example.data.model.OpenMusicProvider
 import com.example.data.model.PartySessionState
 import com.example.data.model.Playlist
@@ -152,6 +155,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     val hiddenFolders: StateFlow<List<HiddenFolderRecord>> = container.excludedTracksStore.hiddenFoldersFlow
 
+    val hiddenAlbumArtists: StateFlow<List<HiddenAlbumArtistRecord>> = container.excludedTracksStore.hiddenAlbumArtistsFlow
+
     val playlists: StateFlow<List<Playlist>> = playlistDao.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -201,9 +206,12 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     val searchSource: StateFlow<SearchSource> = _searchSource.asStateFlow()
 
     private val _onlineResults = MutableStateFlow<List<Track>>(emptyList())
+    private val _onlinePlaylists = MutableStateFlow<List<HomeShelfItem>>(emptyList())
     private val _onlineSourceNote = MutableStateFlow("")
     private val _addonResults = MutableStateFlow<List<Track>>(emptyList())
     private val _addonSourceNote = MutableStateFlow("")
+
+    val searchOnlinePlaylists: StateFlow<List<HomeShelfItem>> = _onlinePlaylists.asStateFlow()
 
     private var lastOnlineSearchedQuery: String? = null
     private var lastAddonSearchedQuery: String? = null
@@ -258,11 +266,23 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     val homeSearchResults: StateFlow<List<Track>> = _homeYtmResults.asStateFlow()
 
+    private val _homeSearchPlaylists = MutableStateFlow<List<HomeShelfItem>>(emptyList())
+    val homeSearchPlaylists: StateFlow<List<HomeShelfItem>> = _homeSearchPlaylists.asStateFlow()
+
     val homeSearchSourceNote: StateFlow<String> = _homeYtmResults
         .map { ytm -> if (ytm.isNotEmpty()) "Y Music (${ytm.size})" else "" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
     val homeSearchError: StateFlow<String?> = _homeYtmError.asStateFlow()
+
+    // Online tab Mood selection playlists
+    private val _selectedMoodId = MutableStateFlow(OnlineMoodOption.DEFAULT_MOODS.first().id)
+    val selectedMoodId: StateFlow<String> = _selectedMoodId.asStateFlow()
+
+    private val _moodPlaylistsState = MutableStateFlow<MoodPlaylistsUiState>(MoodPlaylistsUiState.Idle)
+    val moodPlaylistsState: StateFlow<MoodPlaylistsUiState> = _moodPlaylistsState.asStateFlow()
+    private val moodPlaylistsCache = java.util.concurrent.ConcurrentHashMap<String, List<HomeShelfItem>>()
+    private var moodPlaylistsJob: Job? = null
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -416,6 +436,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
         refreshStorageStats()
         loadHomeFeed(forceRefresh = false)
+        selectMood(OnlineMoodOption.DEFAULT_MOODS.first())
         viewModelScope.launch {
             delay(250L)
             syncDownloadedPlaylistsIfDue(force = false)
@@ -2212,6 +2233,122 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun hideAlbumArtist(artistName: String, artistTracks: List<Track>) {
+        val cleanName = artistName.trim().ifBlank { return }
+        viewModelScope.launch {
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val record = HiddenAlbumArtistRecord(
+                artistName = cleanName,
+                trackCount = artistTracks.size
+            )
+            val matched = (artistTracks + allSnapshotTracks.filter {
+                com.example.data.local.ExcludedTracksStore.matchesAlbumArtist(record, it)
+            }).distinctBy { it.id }
+
+            container.excludedTracksStore.excludeAlbumArtist(record.copy(trackCount = matched.size))
+            if (matched.isNotEmpty()) {
+                container.excludedTracksStore.excludeTracks(matched)
+                matched.forEach { track ->
+                    trackDao.setHidden(track.id, true)
+                    container.recentPlaysStore.removeTrack(track.id)
+                    container.playbackManager.removeTrackCompletely(track.id)
+                }
+            }
+            _statusBanner.value = if (matched.isEmpty()) {
+                "Moved album artist '$cleanName' to Hidden"
+            } else {
+                val noun = if (matched.size == 1) "track" else "tracks"
+                "Moved '$cleanName' and ${matched.size} $noun to Hidden"
+            }
+        }
+    }
+
+    fun restoreHiddenAlbumArtist(record: HiddenAlbumArtistRecord, artistTracks: List<Track>) {
+        viewModelScope.launch {
+            container.excludedTracksStore.unexcludeAlbumArtist(record)
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val matched = (artistTracks + allSnapshotTracks.filter {
+                com.example.data.local.ExcludedTracksStore.matchesAlbumArtist(record, it)
+            }).distinctBy { it.id }
+            if (matched.isNotEmpty()) {
+                container.excludedTracksStore.unexcludeTracks(matched)
+                matched.forEach { track ->
+                    trackDao.setHidden(track.id, false)
+                }
+            }
+            _statusBanner.value = if (matched.isEmpty()) {
+                "Removed '${record.artistName}' from Hidden"
+            } else {
+                val noun = if (matched.size == 1) "track" else "tracks"
+                "Restored '${record.artistName}' (${matched.size} $noun) from Hidden"
+            }
+        }
+    }
+
+    fun deleteHiddenAlbumArtist(record: HiddenAlbumArtistRecord, artistTracks: List<Track>) {
+        viewModelScope.launch {
+            container.excludedTracksStore.unexcludeAlbumArtist(record)
+            val allSnapshotTracks = trackDao.getAllTracksSnapshot()
+            val matched = (artistTracks + allSnapshotTracks.filter {
+                com.example.data.local.ExcludedTracksStore.matchesAlbumArtist(record, it)
+            }).distinctBy { it.id }
+            if (matched.isNotEmpty()) {
+                container.excludedTracksStore.unexcludeTracks(matched)
+                matched.forEach { track ->
+                    trackDao.deleteTrackById(track.id)
+                    playlistDao.removeTrackFromAllPlaylists(track.id)
+                    container.recentPlaysStore.removeTrack(track.id)
+                    container.playbackManager.removeTrackCompletely(track.id)
+                }
+            }
+            _statusBanner.value = "Removed '${record.artistName}' from Hidden"
+        }
+    }
+
+    fun selectMood(mood: OnlineMoodOption, forceRefresh: Boolean = false) {
+        _selectedMoodId.value = mood.id
+        val cached = moodPlaylistsCache[mood.id]
+        if (!forceRefresh && !cached.isNullOrEmpty()) {
+            moodPlaylistsJob?.cancel()
+            _moodPlaylistsState.value = MoodPlaylistsUiState.Loaded(
+                moodId = mood.id,
+                playlists = cached
+            )
+            return
+        }
+        moodPlaylistsJob?.cancel()
+        moodPlaylistsJob = viewModelScope.launch {
+            _moodPlaylistsState.value = MoodPlaylistsUiState.Loading(mood.id)
+            container.youTubeMusicRepository.searchPlaylistsResult(mood.query, maxItems = 14).fold(
+                onSuccess = { list ->
+                    if (_selectedMoodId.value == mood.id) {
+                        if (list.isNotEmpty()) {
+                            moodPlaylistsCache[mood.id] = list
+                        }
+                        _moodPlaylistsState.value = MoodPlaylistsUiState.Loaded(
+                            moodId = mood.id,
+                            playlists = list
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (_selectedMoodId.value == mood.id) {
+                        _moodPlaylistsState.value = MoodPlaylistsUiState.Error(
+                            moodId = mood.id,
+                            message = err.message?.take(120) ?: "Unable to load ${mood.label} playlists right now."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun retryMoodPlaylists() {
+        val current = OnlineMoodOption.DEFAULT_MOODS.firstOrNull { it.id == _selectedMoodId.value }
+            ?: OnlineMoodOption.DEFAULT_MOODS.first()
+        selectMood(current, forceRefresh = true)
+    }
+
     fun clearLocalLibrary() {
         viewModelScope.launch {
             val allTracks = trackDao.getAllTracksSnapshot()
@@ -2269,6 +2406,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         homeSearchJob?.cancel()
         _homeSearchQuery.value = ""
         _homeYtmResults.value = emptyList()
+        _homeSearchPlaylists.value = emptyList()
         _homeOpenResults.value = emptyList()
         _homeOpenCounts.value = emptyMap()
         _homeYtmError.value = null
@@ -2291,7 +2429,10 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         homeSearchJob = viewModelScope.launch {
             _isSearchingHome.value = true
             if (needYtm) {
-                if (lastHomeYtmQuery != query) _homeYtmResults.value = emptyList()
+                if (lastHomeYtmQuery != query) {
+                    _homeYtmResults.value = emptyList()
+                    _homeSearchPlaylists.value = emptyList()
+                }
                 _homeYtmError.value = null
             }
             if (needOpen) {
@@ -2305,6 +2446,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             try {
                 coroutineScope {
                     if (needYtm) {
+                        launch {
+                            container.youTubeMusicRepository.searchPlaylists(query, maxItems = 12).let { pls ->
+                                if (_homeSearchQuery.value.trim() == query) {
+                                    _homeSearchPlaylists.value = pls
+                                }
+                            }
+                        }
                         launch {
                             container.youTubeMusicRepository.searchVideosResult(query).fold(
                                 onSuccess = { tracks ->
@@ -2397,16 +2545,27 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             when (source) {
                 SearchSource.ONLINE -> {
                     lastOnlineSearchedQuery = q
-                    val bundle = container.streamingClient.searchStreaming(
-                        query = q,
-                        enabledAddons = emptyList(),
-                        includeOnline = true,
-                        includeAddons = false
-                    )
-                    val enriched = bundle.tracks.map { applyPreloadedMetadata(it) }
-                    _onlineResults.value = enriched
-                    _onlineSourceNote.value = bundle.sourceNote
-                    prewarmVisibleTracks(enriched.take(20))
+                    _onlinePlaylists.value = emptyList()
+                    coroutineScope {
+                        launch {
+                            val pls = container.youTubeMusicRepository.searchPlaylists(q, maxItems = 12)
+                            if (_searchQuery.value.trim() == q) {
+                                _onlinePlaylists.value = pls
+                            }
+                        }
+                        launch {
+                            val bundle = container.streamingClient.searchStreaming(
+                                query = q,
+                                enabledAddons = emptyList(),
+                                includeOnline = true,
+                                includeAddons = false
+                            )
+                            val enriched = bundle.tracks.map { applyPreloadedMetadata(it) }
+                            _onlineResults.value = enriched
+                            _onlineSourceNote.value = bundle.sourceNote
+                            prewarmVisibleTracks(enriched.take(20))
+                        }
+                    }
                 }
                 SearchSource.ADDON -> {
                     lastAddonSearchedQuery = q

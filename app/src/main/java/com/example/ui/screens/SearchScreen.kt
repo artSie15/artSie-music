@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.HomeShelfItem
 import com.example.data.model.Track
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.trackFocusedInputBounds
@@ -78,12 +79,14 @@ fun SearchScreen(
     enabledAddonCount: Int,
     localMatches: List<Track>,
     streamingResults: List<Track>,
+    onlinePlaylists: List<HomeShelfItem> = emptyList(),
     streamingSourceNote: String,
     isSearchingStream: Boolean,
     currentTrackId: String?,
     onQueryChange: (String) -> Unit,
     onSearchSourceChange: (SearchSource) -> Unit,
     onSearchStreaming: () -> Unit,
+    onOpenPlaylist: (HomeShelfItem) -> Unit = {},
     onImportPlaylistUrl: (String) -> Unit,
     onPlayTrack: (Track, List<Track>, String) -> Unit,
     onShuffleTracks: (List<Track>) -> Unit,
@@ -393,6 +396,17 @@ fun SearchScreen(
             }
 
             SearchSource.ONLINE -> {
+                if (onlinePlaylists.isNotEmpty()) {
+                    item(key = "online_search_playlists", contentType = "search_playlists") {
+                        OnlinePlaylistsRowSection(
+                            eyebrow = stringResource(R.string.search_playlists_subtitle).uppercase(),
+                            title = stringResource(R.string.search_playlists_header),
+                            playlists = onlinePlaylists,
+                            onPlaylistClick = onOpenPlaylist,
+                            modifier = Modifier.testTag("search_online_playlists_section")
+                        )
+                    }
+                }
                 if (streamingResults.isNotEmpty()) {
                     item(key = "online_results_header") {
                         Text(
@@ -417,7 +431,7 @@ fun SearchScreen(
                             onAddToPlaylist = {}
                         )
                     }
-                } else if (!isSearchingStream) {
+                } else if (!isSearchingStream && onlinePlaylists.isEmpty()) {
                     item(key = "online_empty_state") {
                         val hasNote = streamingSourceNote.isNotBlank() && query.isNotBlank()
                         SearchSourceEmptyCard(

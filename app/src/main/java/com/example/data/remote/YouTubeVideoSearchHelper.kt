@@ -356,6 +356,115 @@ object YouTubeVideoSearchHelper {
         return out
     }
 
+    /**
+     * Parses playlists (`playlistRenderer` and `lockupViewModel`) from YouTube main `/youtubei/v1/search`.
+     */
+    fun parseYouTubeSearchPlaylists(root: JsonObject, maxItems: Int = 12): List<HomeShelfItem> {
+        val out = mutableListOf<HomeShelfItem>()
+        val seenIds = HashSet<String>()
+
+        fun addPlaylist(playlistId: String, title: String, subtitle: String, thumb: String?) {
+            val cleanId = playlistId.trim()
+            if (cleanId.isBlank() || title.isBlank() || out.size >= maxItems) return
+            val browseId = if (cleanId.startsWith("VL")) cleanId else "VL$cleanId"
+            if (!seenIds.add(browseId)) return
+            out.add(
+                HomeShelfItem(
+                    id = "playlist_$browseId",
+                    itemType = ShelfItemType.PLAYLIST,
+                    title = title,
+                    subtitle = subtitle.ifBlank { "Playlist" },
+                    browseId = browseId,
+                    thumbnailUrl = thumb
+                )
+            )
+        }
+
+        fun collect(node: JsonElement?) {
+            if (out.size >= maxItems || node == null) return
+            when (node) {
+                is JsonObject -> {
+                    val pr = node["playlistRenderer"] as? JsonObject
+                    if (pr != null) {
+                        val pid = pr["playlistId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val title = readTextField(pr["title"])
+                        val owner = readTextField(pr["shortBylineText"])
+                            .ifBlank { readTextField(pr["longBylineText"]) }
+                        val videoCount = pr["videoCount"]?.jsonPrimitive?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }?.let { "$it tracks" }
+                            ?: readTextField(pr["videoCountText"])
+                        val subtitle = listOfNotNull(
+                            owner.takeIf { it.isNotBlank() },
+                            videoCount.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        val thumb = extractBestThumbnail(pr["thumbnails"]?.let { it as? JsonArray }?.firstOrNull() as? JsonObject)
+                            ?: extractBestThumbnail(pr["thumbnail"] as? JsonObject)
+                        addPlaylist(pid, title, subtitle, thumb)
+                        return
+                    }
+                    val lockup = node["lockupViewModel"] as? JsonObject
+                    if (lockup != null) {
+                        val contentType = lockup["contentType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val contentId = lockup["contentId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (contentType.contains("PLAYLIST", ignoreCase = true) ||
+                            contentId.startsWith("PL") ||
+                            contentId.startsWith("RDCLAK") ||
+                            contentId.startsWith("OLAK")
+                        ) {
+                            val meta = (lockup["metadata"] as? JsonObject)
+                                ?.get("lockupMetadataViewModel") as? JsonObject
+                            val title = ((meta?.get("title") as? JsonObject)
+                                ?.get("content")?.jsonPrimitive?.contentOrNull).orEmpty()
+                            val thumbSources = (lockup["contentImage"] as? JsonObject)
+                                ?.get("collectionThumbnailViewModel")?.let { it as? JsonObject }
+                                ?.get("primaryThumbnail")?.let { it as? JsonObject }
+                                ?.get("thumbnailViewModel")?.let { it as? JsonObject }
+                                ?.get("image")?.let { it as? JsonObject }
+                                ?.get("sources") as? JsonArray
+                            val thumb = thumbSources?.mapNotNull { it as? JsonObject }
+                                ?.maxByOrNull { it["width"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0 }
+                                ?.get("url")?.jsonPrimitive?.contentOrNull
+                                ?.let { raw -> if (raw.startsWith("//")) "https:$raw" else raw }
+                            val subtitleParts = mutableListOf<String>()
+                            val rows = ((meta?.get("metadata") as? JsonObject)
+                                ?.get("contentMetadataViewModel") as? JsonObject)
+                                ?.get("metadataRows") as? JsonArray
+                            rows?.forEach { row ->
+                                val parts = (row as? JsonObject)?.get("metadataParts") as? JsonArray
+                                parts?.forEach { part ->
+                                    val txt = ((part as? JsonObject)?.get("text") as? JsonObject)
+                                        ?.get("content")?.jsonPrimitive?.contentOrNull?.trim()
+                                    if (!txt.isNullOrBlank() &&
+                                        !txt.equals("View full playlist", ignoreCase = true) &&
+                                        !txt.equals("Playlist", ignoreCase = true)
+                                    ) {
+                                        subtitleParts.add(txt)
+                                    }
+                                }
+                            }
+                            addPlaylist(contentId, title, subtitleParts.take(2).joinToString(" • "), thumb)
+                        }
+                        return
+                    }
+                    for ((_, value) in node) {
+                        collect(value)
+                        if (out.size >= maxItems) return
+                    }
+                }
+                is JsonArray -> {
+                    for (el in node) {
+                        collect(el)
+                        if (out.size >= maxItems) return
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        collect(root)
+        return out
+    }
+
     private fun parseVideoRenderer(vr: JsonObject): HomeShelfItem? {
         val videoId = vr["videoId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
