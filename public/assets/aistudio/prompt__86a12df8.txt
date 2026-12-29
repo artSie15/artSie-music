@@ -1,0 +1,5 @@
+it is possible to play the already played or the liked tracks from online tab without internet connection or even if not downloaded that tracks? if yes then make it.
+remove the audio only button on top right corner of cover art in video mode then add auto inside the video quality selection and always shows that selection when playing video mode, and improve the quality switching so it won't Skip the tracks or change with deferent tracks,
+the liked highlight inside the now playing is not remove when disliked,
+add rotate button inside the default layout, and why the buttons/scrubber/slider/text color inside the default layout is mixed unlike the other layout,
+add this features inside the miscellaneous see picture reference.

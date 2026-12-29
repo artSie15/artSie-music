@@ -68,6 +68,8 @@ data class PlaybackUiState(
     val isLoadingVideoQualities: Boolean = false,
     val activeVideoHeightPx: Int = 0,
     val activeVideoQualityLabel: String? = null,
+    val isAutoVideoQuality: Boolean = true,
+    val queueHistory: List<Track> = emptyList(),
     val isCurrentTrackArtTrackOnly: Boolean = false,
     val canUndoQueueChange: Boolean = false,
     val playbackError: String? = null,
@@ -75,6 +77,7 @@ data class PlaybackUiState(
 ) {
     val activeVideoShortLabel: String?
         get() = when {
+            isAutoVideoQuality -> "AUTO"
             activeVideoHeightPx >= 2160 -> "4K"
             activeVideoHeightPx >= 1440 -> "2K"
             activeVideoHeightPx > 0 -> "${activeVideoHeightPx}P"
@@ -131,6 +134,10 @@ class PlaybackManager(
     private val audioTrackBackupById = mutableMapOf<String, Track>()
     private val resolvedVideoUrlById = mutableMapOf<String, String>()
     private val selectedVideoHeightById = mutableMapOf<String, Int>()
+    private val sessionPlayedOrSuggestedIds = mutableSetOf<String>()
+    @Volatile private var swappingVideoQualityTrackId: String? = null
+    @Volatile private var swappingVideoQualityAtMs: Long = 0L
+    @Volatile private var lastObservedLikedIds: Set<String> = emptySet()
     private var consecutiveFailureCount = 0
     private var lastRecordedPlayTrackId: String? = null
     private var lastRecordedPlayAtMs: Long = 0L
@@ -165,6 +172,10 @@ class PlaybackManager(
         }
         lastRecordedPlayTrackId = track.id
         lastRecordedPlayAtMs = now
+        sessionPlayedOrSuggestedIds.add(track.id)
+        if (track.uri.startsWith("http://") || track.uri.startsWith("https://")) {
+            onCachePlayedTrackForOffline?.invoke(track)
+        }
         scope.launch(Dispatchers.IO) {
             trackDao.recordPlay(track.id)
             recentPlaysStore?.recordPlay(track)
@@ -201,6 +212,31 @@ class PlaybackManager(
     var onPlaybackBusyChanged: ((Boolean) -> Unit)? = null
     var onCancelPrewarmForVideo: ((String) -> Unit)? = null
     var onPrebufferNextTrack: ((Track) -> Unit)? = null
+    var onCachePlayedTrackForOffline: ((Track) -> Unit)? = null
+
+    fun updateLikedState(trackId: String, isLiked: Boolean, likeOrder: Int = 0) {
+        lastObservedLikedIds = if (isLiked) lastObservedLikedIds + trackId else lastObservedLikedIds - trackId
+        audioTrackBackupById[trackId]?.let { backup ->
+            audioTrackBackupById[trackId] = backup.copy(isLiked = isLiked, likeOrder = likeOrder)
+        }
+        val state = _uiState.value
+        val updatedCurrent = state.currentTrack?.let { cur ->
+            if (cur.id == trackId) cur.copy(isLiked = isLiked, likeOrder = likeOrder) else cur
+        }
+        val updatedQueue = state.queue.map { item ->
+            if (item.id == trackId) item.copy(isLiked = isLiked, likeOrder = likeOrder) else item
+        }
+        val updatedHistory = state.queueHistory.map { item ->
+            if (item.id == trackId) item.copy(isLiked = isLiked, likeOrder = likeOrder) else item
+        }
+        if (updatedCurrent != state.currentTrack || updatedQueue != state.queue || updatedHistory != state.queueHistory) {
+            _uiState.value = state.copy(
+                currentTrack = updatedCurrent,
+                queue = updatedQueue,
+                queueHistory = updatedHistory
+            )
+        }
+    }
 
     private suspend fun resolveTrackResult(track: Track, forceRefresh: Boolean): Result<Track> {
         streamingResultResolver?.let { return it.invoke(track, forceRefresh) }
@@ -235,6 +271,32 @@ class PlaybackManager(
         scope.launch {
             trackDao.observeVisibleTracks().collect { tracks ->
                 librarySnapshot.value = tracks
+            }
+        }
+        scope.launch {
+            trackDao.observeLikedTracks().collect { liked ->
+                val likedIds = liked.map { it.id }.toSet()
+                lastObservedLikedIds = likedIds
+                val state = _uiState.value
+                val nextCur = state.currentTrack?.let { cur ->
+                    val shouldBeLiked = cur.id in likedIds
+                    if (cur.isLiked != shouldBeLiked) cur.copy(isLiked = shouldBeLiked) else cur
+                }
+                val nextQueue = state.queue.map { item ->
+                    val shouldBeLiked = item.id in likedIds
+                    if (item.isLiked != shouldBeLiked) item.copy(isLiked = shouldBeLiked) else item
+                }
+                val nextHistory = state.queueHistory.map { item ->
+                    val shouldBeLiked = item.id in likedIds
+                    if (item.isLiked != shouldBeLiked) item.copy(isLiked = shouldBeLiked) else item
+                }
+                if (nextCur != state.currentTrack || nextQueue != state.queue || nextHistory != state.queueHistory) {
+                    _uiState.value = state.copy(
+                        currentTrack = nextCur,
+                        queue = nextQueue,
+                        queueHistory = nextHistory
+                    )
+                }
             }
         }
         connectController()
@@ -349,8 +411,12 @@ class PlaybackManager(
                     }
                 }
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+                val prevTrack = _uiState.value.currentTrack
                 val artTrackOnly = isTrackArtTrackOnly(current)
-                val sameTrack = current?.id != null && current.id == _uiState.value.currentTrack?.id
+                val sameTrack = current?.id != null && current.id == prevTrack?.id
+                val inVideoQualitySwap = sameTrack &&
+                    swappingVideoQualityTrackId == current?.id &&
+                    (System.currentTimeMillis() - swappingVideoQualityAtMs) < 10_000L
                 val transitioningUri = mediaItem?.localConfiguration?.uri?.toString()
                 val expectedVideoUri = if (current != null) {
                     resolvedVideoUrlById[current.id]
@@ -363,7 +429,8 @@ class PlaybackManager(
                     _uiState.value.isVideoModeActive &&
                     !artTrackOnly &&
                     (
-                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
+                        inVideoQualitySwap ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
                             (!expectedVideoUri.isNullOrBlank() && transitioningUri == expectedVideoUri)
                         )
                 val keepVideoForNext = isSwappingSameTrackToVideo
@@ -374,20 +441,31 @@ class PlaybackManager(
                 }
                 if (!sameTrack) {
                     videoQualitiesJob?.cancel()
+                    swappingVideoQualityTrackId = null
                 }
-                val cachedQualityInfo = if (keepVideoForNext && current != null && !current.hasDirectVideoContainer && nextActiveVideoUri != null) {
+                val nextHistory = if (!sameTrack && prevTrack != null) {
+                    (listOf(prevTrack) + _uiState.value.queueHistory.filter { it.id != prevTrack.id && it.id != current?.id })
+                        .take(MAX_QUEUE_HISTORY)
+                } else {
+                    _uiState.value.queueHistory
+                }
+                val normalizedCurrent = current?.let { c ->
+                    val liked = c.id in lastObservedLikedIds || (c.isLiked && lastObservedLikedIds.isEmpty())
+                    if (c.isLiked != liked) c.copy(isLiked = liked) else c
+                }
+                val cachedQualityInfo = if (keepVideoForNext && normalizedCurrent != null && !normalizedCurrent.hasDirectVideoContainer && nextActiveVideoUri != null) {
                     if (sameTrack && (_uiState.value.activeVideoHeightPx > 0 || !_uiState.value.activeVideoQualityLabel.isNullOrBlank())) {
                         _uiState.value.activeVideoHeightPx to _uiState.value.activeVideoQualityLabel
                     } else {
-                        streamingVideoQualityPeek?.invoke(current)
+                        streamingVideoQualityPeek?.invoke(normalizedCurrent)
                     }
                 } else {
                     null
                 }
                 _uiState.value = _uiState.value.copy(
-                    currentTrack = current,
+                    currentTrack = normalizedCurrent,
                     currentIndex = idx,
-                    durationMs = current?.durationMs ?: player.duration.coerceAtLeast(0L),
+                    durationMs = normalizedCurrent?.durationMs ?: player.duration.coerceAtLeast(0L),
                     isVideoModeActive = keepVideoForNext,
                     isLoadingVideo = keepVideoForNext && nextActiveVideoUri == null,
                     activeVideoUri = nextActiveVideoUri,
@@ -395,6 +473,8 @@ class PlaybackManager(
                     isLoadingVideoQualities = if (keepVideoForNext && sameTrack) _uiState.value.isLoadingVideoQualities else false,
                     activeVideoHeightPx = cachedQualityInfo?.first ?: 0,
                     activeVideoQualityLabel = cachedQualityInfo?.second,
+                    isAutoVideoQuality = if (keepVideoForNext && sameTrack) _uiState.value.isAutoVideoQuality else true,
+                    queueHistory = nextHistory,
                     isCurrentTrackArtTrackOnly = artTrackOnly,
                     playbackError = null,
                     requiresGoogleSignIn = false
@@ -502,23 +582,30 @@ class PlaybackManager(
                 // If Video Mode failed on a resolved video stream, retry video resolution first and
                 // then gracefully fall back to audio-only so playback never breaks.
                 val failedVideoUri = _uiState.value.activeVideoUri
+                val isRecentQualitySwap = current != null &&
+                    swappingVideoQualityTrackId == current.id &&
+                    (System.currentTimeMillis() - swappingVideoQualityAtMs) < 10_000L
                 if (current != null &&
-                    _uiState.value.isVideoModeActive &&
+                    (_uiState.value.isVideoModeActive || isRecentQualitySwap) &&
                     !current.hasDirectVideoContainer &&
-                    !failedVideoUri.isNullOrBlank() &&
                     (streamingVideoByHeightResolver != null || streamingVideoResolver != null)
                 ) {
                     val vAttempts = videoRetryCountByTrackId[current.id] ?: 0
                     val activeHeight = selectedVideoHeightById[current.id] ?: _uiState.value.activeVideoHeightPx
-                    onVideoStreamPlaybackError?.invoke(current, failedVideoUri)
+                    if (!failedVideoUri.isNullOrBlank()) {
+                        onVideoStreamPlaybackError?.invoke(current, failedVideoUri)
+                    }
                     resolvedVideoUrlById.remove(current.id)
+                    swappingVideoQualityTrackId = null
                     if (vAttempts < 2) {
                         videoRetryCountByTrackId[current.id] = vAttempts + 1
                         val transient = isTransientNetworkPlaybackError(error)
-                        // On first transient drop retry quickly; otherwise force-refresh with fallback to lowest res on 2nd attempt
                         val forceRefresh = !transient || vAttempts >= 1
-                        val retryHeight = if (vAttempts == 0 && activeHeight > 0) activeHeight else 0
-                        if (retryHeight == 0) selectedVideoHeightById.remove(current.id)
+                        val retryHeight = if (vAttempts == 0 && activeHeight > 0 && !isRecentQualitySwap) activeHeight else 0
+                        if (retryHeight == 0) {
+                            selectedVideoHeightById.remove(current.id)
+                            _uiState.value = _uiState.value.copy(isAutoVideoQuality = true)
+                        }
                         resolveAndSwitchToVideo(
                             track = current,
                             index = idx,
@@ -1245,13 +1332,23 @@ class PlaybackManager(
         useVideo: Boolean,
         overrideResumePosMs: Long? = null
     ) {
-        if (index !in 0 until ctrl.mediaItemCount || ctrl.currentMediaItemIndex != index) return
-        val resumePos = (overrideResumePosMs ?: ctrl.currentPosition).coerceAtLeast(0L)
+        val state = _uiState.value
+        val liveIdx = state.queue.indexOfFirst { it.id == track.id }
+            .takeIf { it in 0 until ctrl.mediaItemCount }
+            ?: index.takeIf { it in 0 until ctrl.mediaItemCount && ctrl.getMediaItemAt(it).mediaId == track.id }
+            ?: ctrl.currentMediaItemIndex.takeIf { it in 0 until ctrl.mediaItemCount && ctrl.getMediaItemAt(it).mediaId == track.id }
+            ?: return
+        val resumePos = (overrideResumePosMs ?: _positionMs.value.takeIf { prefs.smartAudioAlignment && it > 0L } ?: ctrl.currentPosition).coerceAtLeast(0L)
         val wasPlaying = ctrl.isPlaying || ctrl.playWhenReady
         val mediaItem = toMediaItem(track, useVideo = useVideo, forceAudioOnly = !useVideo)
-        ctrl.replaceMediaItem(index, mediaItem)
-        if (resumePos > 0L) {
-            ctrl.seekTo(index, resumePos)
+        if (useVideo) {
+            swappingVideoQualityTrackId = track.id
+            swappingVideoQualityAtMs = System.currentTimeMillis()
+        }
+        val wasOnSameIndex = ctrl.currentMediaItemIndex == liveIdx
+        ctrl.replaceMediaItem(liveIdx, mediaItem)
+        if (!wasOnSameIndex || resumePos > 0L) {
+            ctrl.seekTo(liveIdx, resumePos)
         }
         ctrl.prepare()
         ctrl.volume = targetEffectiveVolume()
@@ -1644,9 +1741,16 @@ class PlaybackManager(
         val current = state.currentTrack ?: return
         if (!state.isVideoModeActive || current.hasDirectVideoContainer) return
         val ctrl = controller ?: return
-        val idx = state.currentIndex
-        if (idx !in 0 until ctrl.mediaItemCount) return
-        if (option.streamUrl.isBlank() || option.streamUrl == state.activeVideoUri) return
+        if (option.id == VideoQualityOption.AUTO_OPTION_ID) {
+            selectAutoVideoQuality()
+            return
+        }
+        val liveIdx = state.queue.indexOfFirst { it.id == current.id }
+            .takeIf { it in 0 until ctrl.mediaItemCount }
+            ?: state.currentIndex
+        if (liveIdx !in 0 until ctrl.mediaItemCount) return
+        if (option.streamUrl.isBlank()) return
+        if (option.streamUrl == state.activeVideoUri && !state.isAutoVideoQuality) return
 
         videoResolveJob?.cancel()
         onVideoQualitySelected?.invoke(current, option)
@@ -1657,19 +1761,67 @@ class PlaybackManager(
             selectedVideoHeightById.remove(current.id)
         }
         videoRetryCountByTrackId[current.id] = 0
+        swappingVideoQualityTrackId = current.id
+        swappingVideoQualityAtMs = System.currentTimeMillis()
         if (!current.hasDirectVideoContainer && !current.isUnresolvedRemoteUri) {
             audioTrackBackupById.putIfAbsent(current.id, current)
         }
         val merged = current.copy(videoStreamUrl = option.streamUrl)
-        updateQueueTrackAt(idx, merged)
-        _uiState.value = state.copy(
+        updateQueueTrackAt(liveIdx, merged)
+        _uiState.value = _uiState.value.copy(
             isLoadingVideo = false,
             activeVideoUri = option.streamUrl,
             activeVideoHeightPx = option.heightPx,
             activeVideoQualityLabel = option.label,
+            isAutoVideoQuality = false,
             playbackError = null
         )
-        swapActiveMediaItemPreservingPosition(ctrl, idx, merged, useVideo = true)
+        swapActiveMediaItemPreservingPosition(ctrl, liveIdx, merged, useVideo = true)
+    }
+
+    fun selectAutoVideoQuality() {
+        val state = _uiState.value
+        val current = state.currentTrack ?: return
+        if (!state.isVideoModeActive || current.hasDirectVideoContainer) return
+        val ctrl = controller ?: return
+        val liveIdx = state.queue.indexOfFirst { it.id == current.id }
+            .takeIf { it in 0 until ctrl.mediaItemCount }
+            ?: state.currentIndex
+        if (liveIdx !in 0 until ctrl.mediaItemCount) return
+
+        selectedVideoHeightById.remove(current.id)
+        videoRetryCountByTrackId[current.id] = 0
+        val autoCandidate = VideoQualityOption.pickDefaultLowestQuality(state.availableVideoQualities)
+        if (autoCandidate != null && autoCandidate.streamUrl.isNotBlank()) {
+            onVideoQualitySelected?.invoke(current, autoCandidate)
+            resolvedVideoUrlById[current.id] = autoCandidate.streamUrl
+            val merged = current.copy(videoStreamUrl = autoCandidate.streamUrl)
+            updateQueueTrackAt(liveIdx, merged)
+            _uiState.value = _uiState.value.copy(
+                isLoadingVideo = false,
+                activeVideoUri = autoCandidate.streamUrl,
+                activeVideoHeightPx = autoCandidate.heightPx,
+                activeVideoQualityLabel = autoCandidate.label,
+                isAutoVideoQuality = true,
+                playbackError = null
+            )
+            if (ctrl.currentMediaItem?.localConfiguration?.uri?.toString() != autoCandidate.streamUrl) {
+                swapActiveMediaItemPreservingPosition(ctrl, liveIdx, merged, useVideo = true)
+            }
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            isLoadingVideo = true,
+            isAutoVideoQuality = true,
+            playbackError = null
+        )
+        resolveAndSwitchToVideo(
+            track = current,
+            index = liveIdx,
+            forceRefresh = false,
+            fallbackToAudioOnFailure = true,
+            preferredHeightPx = 0
+        )
     }
 
     private fun loadAvailableVideoQualities(track: Track, forceRefresh: Boolean = false) {
@@ -1980,7 +2132,9 @@ class PlaybackManager(
         scope.launch {
             val all = librarySnapshot.value
             val currentIds = _uiState.value.queue.map { it.id }.toSet()
-            val candidates = all.filter { it.id !in currentIds }
+            val excludedSessionIds = if (prefs.dontRepeatSongsInSession) sessionPlayedOrSuggestedIds else emptySet()
+            val candidates = all.filter { it.id !in currentIds && it.id !in excludedSessionIds }
+                .ifEmpty { if (prefs.dontRepeatSongsInSession) emptyList() else all.filter { it.id !in currentIds } }
             if (candidates.isEmpty()) return@launch
 
             if (prefs.continueToNextAlbum) {
@@ -1993,6 +2147,7 @@ class PlaybackManager(
                         .filter { it.album.equals(nextAlbumTrack.album, ignoreCase = true) }
                         .sortedBy { it.trackNumber }
                     val startTrack = albumTracks.firstOrNull() ?: nextAlbumTrack
+                    sessionPlayedOrSuggestedIds.add(startTrack.id)
                     enqueueLater(startTrack)
                     controller?.seekToNextMediaItem()
                     controller?.play()
@@ -2006,6 +2161,7 @@ class PlaybackManager(
                 AutoplayMode.OFF -> null
             } ?: return@launch
 
+            sessionPlayedOrSuggestedIds.add(nextTrack.id)
             enqueueLater(nextTrack)
             controller?.seekToNextMediaItem()
             controller?.play()
@@ -2145,5 +2301,6 @@ class PlaybackManager(
 
     companion object {
         private const val MAX_STREAM_FAILOVER_ATTEMPTS = 4
+        private const val MAX_QUEUE_HISTORY = 25
     }
 }

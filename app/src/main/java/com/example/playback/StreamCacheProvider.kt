@@ -18,8 +18,16 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.example.data.remote.InnerTubeClient
 import com.example.data.remote.StreamRequestHeadersRegistry
 import com.example.data.remote.YouTubeCipherSolver
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -28,6 +36,21 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+@Serializable
+data class OfflineCachedStreamEntry(
+    val videoId: String,
+    val cacheKey: String,
+    val streamUrl: String,
+    val codecName: String = "OPUS",
+    val bitrateKbps: Int = 128,
+    val sampleRateHz: Int = 48000,
+    val totalBytes: Long = 0L,
+    val cachedBytes: Long = 0L,
+    val isComplete: Boolean = false,
+    val isPinnedLiked: Boolean = false,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
 
 /**
  * Shared Media3 SimpleCache + OkHttp DataSource provider used by ExoPlayer playback,
@@ -53,6 +76,12 @@ class StreamCacheProvider(
     private val prewarmedStreamKeys = ConcurrentHashMap.newKeySet<String>()
     private val prewarmedHlsKeys = ConcurrentHashMap.newKeySet<String>()
     private val activePrewarmWriters = ConcurrentHashMap<String, CacheWriter>()
+    private val offlineIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val offlineIndexFile = File(context.filesDir, OFFLINE_INDEX_FILE_NAME)
+    private val offlineIndexJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val offlineStreamIndex = ConcurrentHashMap<String, OfflineCachedStreamEntry>()
+    private val activeFullCacheIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var offlineIndexLoaded = false
 
     private fun prewarmTrackingKey(videoId: String?, streamUrl: String): String {
         return computeCacheKey(videoId, streamUrl)
@@ -169,6 +198,11 @@ class StreamCacheProvider(
         runCatching {
             val targetBytes = configuredMaxCacheBytes
             if (cache.cacheSpace > targetBytes) {
+                ensureOfflineIndexLoaded()
+                val pinnedKeys = offlineStreamIndex.values
+                    .filter { it.isPinnedLiked }
+                    .map { it.cacheKey }
+                    .toSet()
                 val byAge = cache.keys.mapNotNull { key ->
                     val spans = runCatching { cache.getCachedSpans(key) }.getOrNull().orEmpty()
                     if (spans.isEmpty()) null else {
@@ -176,12 +210,16 @@ class StreamCacheProvider(
                         val totalBytes = spans.sumOf { it.length }
                         Triple(key, oldestTouch, totalBytes)
                     }
-                }.sortedBy { it.second }
+                }.sortedWith(
+                    compareBy<Triple<String, Long, Long>> { if (it.first in pinnedKeys) 1 else 0 }
+                        .thenBy { it.second }
+                )
                 var freed = 0L
                 val needToFree = cache.cacheSpace - targetBytes
                 for ((key, _, bytes) in byAge) {
                     if (freed >= needToFree) break
                     runCatching { cache.removeResource(key) }
+                    removeIndexByCacheKey(key)
                     freed += bytes
                 }
             }
@@ -212,6 +250,7 @@ class StreamCacheProvider(
     suspend fun evictByCacheKey(cacheKey: String) = withContext(Dispatchers.IO) {
         prewarmedStreamKeys.remove(cacheKey)
         prewarmedHlsKeys.remove(cacheKey)
+        removeIndexByCacheKey(cacheKey)
         val cache = cacheInstance ?: return@withContext
         runCatching { cache.removeResource(cacheKey) }
     }
@@ -220,6 +259,8 @@ class StreamCacheProvider(
         cancelAllPrewarms()
         prewarmedStreamKeys.clear()
         prewarmedHlsKeys.clear()
+        offlineStreamIndex.clear()
+        runCatching { if (offlineIndexFile.exists()) offlineIndexFile.delete() }
         val before = getCacheSizeBytes()
         val cache = cacheInstance
         if (cache != null) {
@@ -648,7 +689,204 @@ class StreamCacheProvider(
         prewarmedHlsKeys.remove(trackingKey)
         val cache = cacheInstance ?: return
         val key = computeCacheKey(videoId, streamUrl) ?: return
+        removeIndexByCacheKey(key)
         runCatching { cache.removeResource(key) }
+    }
+
+    private fun ensureOfflineIndexLoaded() {
+        if (offlineIndexLoaded) return
+        synchronized(offlineIndexFile) {
+            if (offlineIndexLoaded) return
+            offlineIndexLoaded = true
+            if (!offlineIndexFile.exists()) return
+            runCatching {
+                val decoded = offlineIndexJson.decodeFromString<Map<String, OfflineCachedStreamEntry>>(
+                    offlineIndexFile.readText()
+                )
+                offlineStreamIndex.putAll(decoded)
+            }
+        }
+    }
+
+    private fun persistOfflineIndexAsync() {
+        val snapshot = offlineStreamIndex.toMap()
+        offlineIndexScope.launch {
+            synchronized(offlineIndexFile) {
+                runCatching {
+                    offlineIndexFile.writeText(offlineIndexJson.encodeToString(snapshot))
+                }
+            }
+        }
+    }
+
+    private fun removeIndexByCacheKey(cacheKey: String) {
+        ensureOfflineIndexLoaded()
+        val toRemove = offlineStreamIndex.entries
+            .filter { it.value.cacheKey == cacheKey }
+            .map { it.key }
+        if (toRemove.isNotEmpty()) {
+            toRemove.forEach { offlineStreamIndex.remove(it) }
+            persistOfflineIndexAsync()
+        }
+    }
+
+    fun isDeviceOffline(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+            val active = cm.activeNetwork ?: return@runCatching true
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching true
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+    }
+
+    fun recordPlayedStreamMeta(
+        videoId: String?,
+        streamUrl: String,
+        codecName: String,
+        bitrateKbps: Int,
+        sampleRateHz: Int,
+        isPinnedLiked: Boolean? = null
+    ) {
+        val cleanId = videoId?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val key = computeCacheKey(cleanId, streamUrl) ?: return
+        ensureOfflineIndexLoaded()
+        val cache = runCatching { getOrCreateCache() }.getOrNull()
+        val contentLen = cache?.let {
+            runCatching { ContentMetadata.getContentLength(it.getContentMetadata(key)) }.getOrDefault(C.LENGTH_UNSET.toLong())
+        } ?: C.LENGTH_UNSET.toLong()
+        val cachedBytes = cache?.let {
+            runCatching {
+                it.getCachedSpans(key).sumOf { span -> span.length }
+            }.getOrDefault(0L)
+        } ?: 0L
+        val isComplete = contentLen > 0L && cachedBytes >= contentLen
+        val existing = offlineStreamIndex[cleanId]
+        offlineStreamIndex[cleanId] = OfflineCachedStreamEntry(
+            videoId = cleanId,
+            cacheKey = key,
+            streamUrl = streamUrl,
+            codecName = codecName.ifBlank { existing?.codecName ?: "OPUS" },
+            bitrateKbps = bitrateKbps.takeIf { it > 0 } ?: (existing?.bitrateKbps ?: 128),
+            sampleRateHz = sampleRateHz.takeIf { it > 0 } ?: (existing?.sampleRateHz ?: 48000),
+            totalBytes = if (contentLen > 0L) contentLen else (existing?.totalBytes ?: 0L),
+            cachedBytes = cachedBytes.coerceAtLeast(existing?.cachedBytes ?: 0L),
+            isComplete = isComplete || (existing?.isComplete == true && existing.cacheKey == key),
+            isPinnedLiked = isPinnedLiked ?: (existing?.isPinnedLiked == true),
+            cachedAtMs = System.currentTimeMillis()
+        )
+        persistOfflineIndexAsync()
+    }
+
+    fun setLikedPinned(videoId: String?, isLiked: Boolean) {
+        val cleanId = videoId?.trim()?.takeIf { it.isNotBlank() } ?: return
+        ensureOfflineIndexLoaded()
+        val existing = offlineStreamIndex[cleanId] ?: return
+        if (existing.isPinnedLiked != isLiked) {
+            offlineStreamIndex[cleanId] = existing.copy(isPinnedLiked = isLiked)
+            persistOfflineIndexAsync()
+        }
+    }
+
+    /**
+     * Returns an indexed cached stream for [videoId] if SimpleCache still holds a playable
+     * amount of its audio bytes (either complete or >= [MIN_OFFLINE_PLAYABLE_BYTES]).
+     */
+    fun findPlayableCachedStream(videoId: String?): OfflineCachedStreamEntry? {
+        val cleanId = videoId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        ensureOfflineIndexLoaded()
+        val entry = offlineStreamIndex[cleanId] ?: return null
+        val cache = runCatching { getOrCreateCache() }.getOrNull() ?: return null
+        val cachedBytes = runCatching {
+            cache.getCachedBytes(entry.cacheKey, 0L, Long.MAX_VALUE)
+        }.getOrDefault(0L)
+        if (cachedBytes <= 0L) {
+            // Check span sum in case cached data has gaps
+            val spanSum = runCatching {
+                cache.getCachedSpans(entry.cacheKey).sumOf { it.length }
+            }.getOrDefault(0L)
+            if (spanSum < MIN_OFFLINE_PLAYABLE_BYTES) return null
+            return entry.copy(cachedBytes = spanSum)
+        }
+        val contentLen = runCatching {
+            ContentMetadata.getContentLength(cache.getContentMetadata(entry.cacheKey))
+        }.getOrDefault(C.LENGTH_UNSET.toLong())
+        val isComplete = contentLen > 0L && cachedBytes >= contentLen
+        if (!isComplete && cachedBytes < MIN_OFFLINE_PLAYABLE_BYTES) {
+            return null
+        }
+        val refreshed = entry.copy(
+            totalBytes = if (contentLen > 0L) contentLen else entry.totalBytes,
+            cachedBytes = cachedBytes,
+            isComplete = isComplete
+        )
+        if (refreshed != entry) {
+            offlineStreamIndex[cleanId] = refreshed
+            persistOfflineIndexAsync()
+        }
+        return refreshed
+    }
+
+    /**
+     * Downloads the full audio stream into SimpleCache in the background so played and liked
+     * online tracks stay playable offline even without an explicit download.
+     */
+    fun cacheFullTrackForOffline(
+        videoId: String?,
+        streamUrl: String,
+        codecName: String,
+        bitrateKbps: Int,
+        sampleRateHz: Int,
+        isPinnedLiked: Boolean = false
+    ) {
+        val cleanId = videoId?.trim()?.takeIf { it.isNotBlank() } ?: return
+        if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) return
+        if (InnerTubeClient.isHlsStreamUrl(streamUrl)) return
+        val key = computeCacheKey(cleanId, streamUrl) ?: return
+
+        recordPlayedStreamMeta(
+            videoId = cleanId,
+            streamUrl = streamUrl,
+            codecName = codecName,
+            bitrateKbps = bitrateKbps,
+            sampleRateHz = sampleRateHz,
+            isPinnedLiked = if (isPinnedLiked) true else null
+        )
+
+        if (!activeFullCacheIds.add(cleanId)) return
+        offlineIndexScope.launch {
+            try {
+                val cache = runCatching { getOrCreateCache() }.getOrNull() ?: return@launch
+                val existingLen = runCatching {
+                    ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                }.getOrDefault(C.LENGTH_UNSET.toLong())
+                if (existingLen > 0L && runCatching { cache.getCachedBytes(key, 0L, existingLen) >= existingLen }.getOrDefault(false)) {
+                    recordPlayedStreamMeta(cleanId, streamUrl, codecName, bitrateKbps, sampleRateHz, isPinnedLiked = if (isPinnedLiked) true else null)
+                    return@launch
+                }
+                if (isDeviceOffline()) return@launch
+
+                val factory = buildCacheFactoryForClient(prewarmHttpClient)
+                val ds = factory.createDataSourceForDownloading()
+                val spec = DataSpec.Builder()
+                    .setUri(Uri.parse(streamUrl))
+                    .setPosition(0L)
+                    .setLength(MAX_FULL_OFFLINE_CACHE_BYTES)
+                    .setKey(key)
+                    .build()
+                val writer = CacheWriter(ds, spec, ByteArray(32 * 1024), null)
+                runCatching { writer.cache() }
+                recordPlayedStreamMeta(
+                    videoId = cleanId,
+                    streamUrl = streamUrl,
+                    codecName = codecName,
+                    bitrateKbps = bitrateKbps,
+                    sampleRateHz = sampleRateHz,
+                    isPinnedLiked = if (isPinnedLiked) true else null
+                )
+            } finally {
+                activeFullCacheIds.remove(cleanId)
+            }
+        }
     }
 
     fun release() {
@@ -661,12 +899,15 @@ class StreamCacheProvider(
 
     companion object {
         const val CACHE_DIR_NAME = "artsong_stream_cache"
+        private const val OFFLINE_INDEX_FILE_NAME = "offline_stream_index.json"
         private const val BYTES_PER_MB = 1024L * 1024L
         const val MIN_CACHE_LIMIT_MB = 64
         const val MAX_CACHE_LIMIT_MB = 2048
         private const val DEFAULT_MAX_CACHE_BYTES = 512L * BYTES_PER_MB
         private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
         private const val MAX_MANIFEST_BYTES = 512 * 1024
+        private const val MAX_FULL_OFFLINE_CACHE_BYTES = 48L * 1024L * 1024L
+        private const val MIN_OFFLINE_PLAYABLE_BYTES = 256L * 1024L
         const val VERIFY_SEED_BYTES = 64L * 1024L // ~3-4s seeded during verification probe
         const val FIRST_SECOND_PREFETCH_BYTES = 256L * 1024L // ~12-16s of Opus/M4A audio + container header
         const val NEXT_TRACK_PREFETCH_BYTES = 512L * 1024L // ~25-30s for next-in-queue seamless transitions

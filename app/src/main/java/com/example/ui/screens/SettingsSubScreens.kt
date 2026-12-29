@@ -24,21 +24,31 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HideImage
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,10 +90,12 @@ import com.example.data.model.KeepScreenOnMode
 import com.example.data.model.LibraryFastScrollMode
 import com.example.data.model.LyricsAnimationStyle
 import com.example.data.model.NowPlayingSkin
+import com.example.data.model.SecureDnsMode
 import com.example.data.model.SpeakerDesign
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.model.VinylFinish
+import com.example.data.remote.SecureDnsResolver
 import com.example.ui.components.WallpaperBackgroundLayer
 import com.example.ui.theme.AmbientPalette
 import com.example.ui.theme.CustomColorRole
@@ -1520,9 +1532,66 @@ internal fun BackupRestoreCategoryScreen(
 }
 
 @Composable
+private fun MiscToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 16.sp
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF28C864),
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
 internal fun MiscellaneousCategoryScreen(
     prefs: UserPreferences,
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    onOpenSecureDns: () -> Unit,
     onOpenPipelineInspector: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -1534,6 +1603,131 @@ internal fun MiscellaneousCategoryScreen(
         testTag = "settings_sub_misc",
         modifier = modifier
     ) {
+        item(key = "misc_primary_card") {
+            SettingsGroupedCard {
+                MiscToggleRow(
+                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                    title = stringResource(R.string.misc_play_next_on_swipe_title),
+                    subtitle = stringResource(R.string.misc_play_next_on_swipe_subtitle),
+                    checked = prefs.playNextOnSwipe,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(playNextOnSwipe = v) } },
+                    testTag = "misc_play_next_on_swipe_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.History,
+                    title = stringResource(R.string.misc_dont_repeat_session_title),
+                    subtitle = stringResource(R.string.misc_dont_repeat_session_subtitle),
+                    checked = prefs.dontRepeatSongsInSession,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(dontRepeatSongsInSession = v) } },
+                    testTag = "misc_dont_repeat_session_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.MusicOff,
+                    title = stringResource(R.string.misc_stop_on_recents_title),
+                    subtitle = stringResource(R.string.misc_stop_on_recents_subtitle),
+                    checked = prefs.stopMusicOnCloseFromRecents,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(stopMusicOnCloseFromRecents = v) } },
+                    testTag = "misc_stop_on_recents_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.Fullscreen,
+                    title = stringResource(R.string.misc_hide_status_bar_title),
+                    subtitle = stringResource(R.string.misc_hide_status_bar_subtitle),
+                    checked = prefs.hideStatusBarInPlayer,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(hideStatusBarInPlayer = v) } },
+                    testTag = "misc_hide_status_bar_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.History,
+                    title = stringResource(R.string.misc_show_queue_history_title),
+                    subtitle = stringResource(R.string.misc_show_queue_history_subtitle),
+                    checked = prefs.showQueueHistory,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(showQueueHistory = v) } },
+                    testTag = "misc_show_queue_history_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.VisibilityOff,
+                    title = stringResource(R.string.misc_hide_song_status_title),
+                    subtitle = stringResource(R.string.misc_hide_song_status_subtitle),
+                    checked = prefs.hideSongStatus,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(hideSongStatus = v) } },
+                    testTag = "misc_hide_song_status_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.GraphicEq,
+                    title = stringResource(R.string.misc_smart_audio_alignment_title),
+                    subtitle = stringResource(R.string.misc_smart_audio_alignment_subtitle),
+                    checked = prefs.smartAudioAlignment,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(smartAudioAlignment = v) } },
+                    testTag = "misc_smart_audio_alignment_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.MusicNote,
+                    title = stringResource(R.string.misc_best_part_button_title),
+                    subtitle = stringResource(R.string.misc_best_part_button_subtitle),
+                    checked = prefs.bestPartButton,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(bestPartButton = v) } },
+                    testTag = "misc_best_part_button_switch"
+                )
+                SettingsHairlineDivider(indented = true)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable(role = Role.Button, onClick = onOpenSecureDns)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("misc_secure_dns_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.misc_secure_dns_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = prefs.secureDnsMode.summarySubtitle(prefs.customDnsUrl),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = stringResource(R.string.misc_secure_dns_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                SettingsHairlineDivider(indented = true)
+                MiscToggleRow(
+                    icon = Icons.Filled.BarChart,
+                    title = stringResource(R.string.misc_stats_for_nerds_title),
+                    subtitle = stringResource(R.string.misc_stats_for_nerds_subtitle),
+                    checked = prefs.showStatsForNerds,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(showStatsForNerds = v) } },
+                    testTag = "misc_stats_for_nerds_switch"
+                )
+            }
+        }
         item(key = "misc_voice") {
             SettingsSectionLabel(stringResource(R.string.settings_voice_title))
             Spacer(Modifier.height(6.dp))
@@ -1568,6 +1762,176 @@ internal fun MiscellaneousCategoryScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun SecureDnsSettingsScreen(
+    prefs: UserPreferences,
+    onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showCustomDialog by remember { mutableStateOf(false) }
+    var customDraft by remember(prefs.customDnsUrl) { mutableStateOf(prefs.customDnsUrl) }
+    var customError by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = onBack)
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("settings_sub_secure_dns"),
+        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 148.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "secure_dns_header") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SettingsBackButton(
+                    onClick = onBack,
+                    testTag = "secure_dns_back_btn"
+                )
+                Text(
+                    text = stringResource(R.string.misc_secure_dns_title),
+                    style = MaterialTheme.typography.displayLarge.copy(
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        item(key = "secure_dns_options") {
+            SettingsGroupedCard {
+                SecureDnsMode.entries.forEachIndexed { index, mode ->
+                    val isSelected = prefs.secureDnsMode == mode
+                    val subtitleText = if (mode == SecureDnsMode.CUSTOM && prefs.customDnsUrl.isNotBlank()) {
+                        prefs.customDnsUrl
+                    } else {
+                        mode.subtitle
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable(role = Role.RadioButton) {
+                                if (mode == SecureDnsMode.CUSTOM) {
+                                    customDraft = prefs.customDnsUrl
+                                    customError = false
+                                    showCustomDialog = true
+                                } else {
+                                    onUpdatePrefs { it.copy(secureDnsMode = mode) }
+                                }
+                            }
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .testTag("secure_dns_option_${mode.name.lowercase(Locale.US)}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = mode.title,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = stringResource(R.string.cd_selected),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    if (index < SecureDnsMode.entries.lastIndex) {
+                        SettingsHairlineDivider(indented = false)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.secure_dns_footer),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+        }
+    }
+
+    if (showCustomDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomDialog = false },
+            title = { Text(stringResource(R.string.secure_dns_custom_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = customDraft,
+                        onValueChange = {
+                            customDraft = it
+                            if (customError) customError = false
+                        },
+                        label = { Text(stringResource(R.string.secure_dns_custom_dialog_label)) },
+                        placeholder = { Text(stringResource(R.string.secure_dns_custom_dialog_hint)) },
+                        isError = customError,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("secure_dns_custom_input")
+                    )
+                    if (customError) {
+                        Text(
+                            text = stringResource(R.string.secure_dns_custom_dialog_error),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = customDraft.trim()
+                        if (SecureDnsResolver.isValidCustomDohUrl(trimmed)) {
+                            onUpdatePrefs {
+                                it.copy(
+                                    secureDnsMode = SecureDnsMode.CUSTOM,
+                                    customDnsUrl = trimmed
+                                )
+                            }
+                            showCustomDialog = false
+                        } else {
+                            customError = true
+                        }
+                    },
+                    modifier = Modifier.testTag("secure_dns_custom_save_btn")
+                ) {
+                    Text(stringResource(R.string.action_done))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDialog = false }) {
+                    Text(stringResource(R.string.party_cancel))
+                }
+            }
+        )
     }
 }
 

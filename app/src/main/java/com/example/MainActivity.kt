@@ -16,6 +16,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -241,6 +244,16 @@ class MainActivity : ComponentActivity() {
                         },
                         onNowPlayingBarStyleChanged = { expandedDark ->
                             nowPlayingExpandedForBars = expandedDark
+                        },
+                        onHideStatusBarChanged = { hide ->
+                            val controller = WindowCompat.getInsetsController(window, window.decorView)
+                            controller.systemBarsBehavior =
+                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            if (hide) {
+                                controller.hide(WindowInsetsCompat.Type.statusBars())
+                            } else {
+                                controller.show(WindowInsetsCompat.Type.statusBars())
+                            }
                         }
                     )
                 }
@@ -287,7 +300,8 @@ fun ArtSongRootApp(
     externalAudioUri: Uri? = null,
     onExternalAudioUriConsumed: () -> Unit = {},
     onKeepScreenOnChanged: (Boolean) -> Unit,
-    onNowPlayingBarStyleChanged: (Boolean) -> Unit = {}
+    onNowPlayingBarStyleChanged: (Boolean) -> Unit = {},
+    onHideStatusBarChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -677,6 +691,10 @@ fun ArtSongRootApp(
     val useDarkOverlayBars = isExpandedPastMidpoint || voiceHost.isVisible
     LaunchedEffect(useDarkOverlayBars) {
         onNowPlayingBarStyleChanged(useDarkOverlayBars)
+    }
+    val shouldHideStatusBar = isExpandedPastMidpoint && prefs.hideStatusBarInPlayer && !voiceHost.isVisible
+    LaunchedEffect(shouldHideStatusBar) {
+        onHideStatusBarChanged(shouldHideStatusBar)
     }
     if (isNowPlayingVisible) {
         BackHandler { sheetController.close(prefs.reduceAnimation) }
@@ -1196,7 +1214,8 @@ fun ArtSongRootApp(
                                                     vm.deleteDownloadAndStorage(dl.id, targetTrack, savedUri)
                                                 },
                                                 requestedTab = requestedLibraryTab,
-                                                requestedTabToken = requestedLibraryTabToken
+                                                requestedTabToken = requestedLibraryTabToken,
+                                                playNextOnSwipe = prefs.playNextOnSwipe
                                             )
 
                                             TopTab.SEARCH -> SearchScreen(

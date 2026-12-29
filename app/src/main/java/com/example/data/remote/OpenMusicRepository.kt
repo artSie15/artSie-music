@@ -352,6 +352,42 @@ class OpenMusicRepository(
     /**
      * Zero-latency lookup for instant tap-to-play.
      */
+    private fun offlineCachedTrackFallback(track: Track, cacheId: String): Track? {
+        val entry = streamCacheProvider.findPlayableCachedStream(cacheId) ?: return null
+        val codec = com.example.data.model.AudioCodec.fromExtensionOrMime(entry.codecName)
+            .takeIf { it != com.example.data.model.AudioCodec.UNKNOWN } ?: track.codec
+        return track.copy(
+            uri = entry.streamUrl,
+            codec = codec,
+            bitrateKbps = entry.bitrateKbps.takeIf { it > 0 } ?: track.bitrateKbps,
+            sampleRateHz = entry.sampleRateHz.takeIf { it > 0 } ?: track.sampleRateHz
+        )
+    }
+
+    fun cacheTrackForOffline(track: Track, isPinnedLiked: Boolean = false) {
+        val cacheId = track.openMusicCacheId ?: return
+        val url = when {
+            track.uri.startsWith("http://") || track.uri.startsWith("https://") -> track.uri
+            else -> streamCache[cacheId]?.resolved?.streamUrl
+        } ?: return
+        streamCacheProvider.cacheFullTrackForOffline(
+            videoId = cacheId,
+            streamUrl = url,
+            codecName = track.codec.name,
+            bitrateKbps = track.bitrateKbps,
+            sampleRateHz = track.sampleRateHz,
+            isPinnedLiked = isPinnedLiked
+        )
+    }
+
+    fun updateOfflineLikedPin(track: Track, isLiked: Boolean) {
+        val cacheId = track.openMusicCacheId ?: return
+        streamCacheProvider.setLikedPinned(cacheId, isLiked)
+        if (isLiked) {
+            cacheTrackForOffline(track, isPinnedLiked = true)
+        }
+    }
+
     fun peekCachedTrack(track: Track): Track? {
         val provider = track.openMusicProvider ?: return null
         val cacheId = track.openMusicCacheId ?: return null
@@ -363,6 +399,10 @@ class OpenMusicRepository(
         if (entry != null && now - entry.cachedAtMs < STREAM_CACHE_TTL_MS) {
             val pick = pickPlayableUrl(entry.resolved, failed)
             if (pick != null) return applyResolved(normalized, entry.resolved, pick)
+        }
+
+        if (streamCacheProvider.isDeviceOffline()) {
+            offlineCachedTrackFallback(normalized, cacheId)?.let { return it }
         }
 
         // Subsonic & Jellyfin stream URLs are deterministic and computed locally with 0 network latency.
@@ -426,8 +466,18 @@ class OpenMusicRepository(
         val normalized = normalizeIncomingTrack(track)
         val failed = failedUrlsByTrackId[cacheId].orEmpty()
 
-        val resolved = resolveStreamDeduped(normalized, provider, cacheId, forceRefresh).getOrElse {
-            return@withContext Result.failure(it)
+        if (!forceRefresh && streamCacheProvider.isDeviceOffline()) {
+            offlineCachedTrackFallback(normalized, cacheId)?.let { cachedHit ->
+                return@withContext Result.success(cachedHit)
+            }
+        }
+
+        val resolved = resolveStreamDeduped(normalized, provider, cacheId, forceRefresh).getOrElse { err ->
+            offlineCachedTrackFallback(normalized, cacheId)?.let { cachedHit ->
+                logger.log("OpenMusic", "Serving offline cached stream for $cacheId")
+                return@withContext Result.success(cachedHit)
+            }
+            return@withContext Result.failure(err)
         }
         val candidates = (listOf(resolved.streamUrl) + resolved.fallbackStreamUrls)
             .distinct()
@@ -475,6 +525,9 @@ class OpenMusicRepository(
             return@withContext Result.success(updated)
         }
 
+        offlineCachedTrackFallback(normalized, cacheId)?.let { cachedHit ->
+            return@withContext Result.success(cachedHit)
+        }
         Result.failure(IOException("Could not open audio from ${provider.displayName}. Please try again."))
     }
 

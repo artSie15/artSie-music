@@ -550,11 +550,52 @@ class YouTubeMusicRepository(
         )
     }
 
+    private fun offlineCachedTrackFallback(track: Track, videoId: String): Track? {
+        val entry = streamCacheProvider?.findPlayableCachedStream(videoId) ?: return null
+        val codec = com.example.data.model.AudioCodec.fromExtensionOrMime(entry.codecName)
+            .takeIf { it != com.example.data.model.AudioCodec.UNKNOWN } ?: track.codec
+        val stream = ResolvedAudioStream(
+            url = entry.streamUrl,
+            codec = codec,
+            bitrateKbps = entry.bitrateKbps,
+            expiresAtMs = System.currentTimeMillis() + 60 * 60_000L,
+            clientUsed = "offline_cache"
+        )
+        return applyResolvedAudioToTrack(track, stream)
+    }
+
+    fun cacheTrackForOffline(track: Track, isPinnedLiked: Boolean = false) {
+        val vid = extractVideoId(track) ?: return
+        val url = when {
+            track.uri.startsWith("http://") || track.uri.startsWith("https://") -> track.uri
+            else -> streamCache[vid]?.url
+        } ?: return
+        streamCacheProvider?.cacheFullTrackForOffline(
+            videoId = vid,
+            streamUrl = url,
+            codecName = track.codec.name,
+            bitrateKbps = track.bitrateKbps,
+            sampleRateHz = track.sampleRateHz,
+            isPinnedLiked = isPinnedLiked
+        )
+    }
+
+    fun updateOfflineLikedPin(track: Track, isLiked: Boolean) {
+        val vid = extractVideoId(track) ?: return
+        streamCacheProvider?.setLikedPinned(vid, isLiked)
+        if (isLiked) {
+            cacheTrackForOffline(track, isPinnedLiked = true)
+        }
+    }
+
     fun peekCachedTrack(track: Track): Track? {
         val vid = extractVideoId(track) ?: return if (isTrackPlayableDirectly(track)) track else null
         val cached = streamCache[vid]
         if (cached != null && System.currentTimeMillis() < cached.expiresAtMs - 60_000L) {
             return applyResolvedAudioToTrack(track, cached)
+        }
+        if (streamCacheProvider?.isDeviceOffline() == true) {
+            offlineCachedTrackFallback(track, vid)?.let { return it }
         }
         return if (isTrackPlayableDirectly(track)) track else null
     }
@@ -758,15 +799,18 @@ class YouTubeMusicRepository(
     }
 
     suspend fun resolveTrackForPlaybackResult(track: Track, forceRefresh: Boolean = false): Result<Track> {
+        val videoId = extractVideoId(track)
         if (!forceRefresh) {
             peekCachedTrack(track)?.let { hit -> return Result.success(hit) }
+            if (videoId != null && streamCacheProvider?.isDeviceOffline() == true) {
+                offlineCachedTrackFallback(track, videoId)?.let { return Result.success(it) }
+            }
         }
         val needsResolution = forceRefresh ||
             track.uri.startsWith("ytm://") ||
             track.uri.contains("/streams/")
         if (!needsResolution) return Result.success(track)
 
-        val videoId = extractVideoId(track)
         if (videoId.isNullOrBlank()) return Result.success(track)
 
         return resolveAudioStream(
@@ -777,6 +821,13 @@ class YouTubeMusicRepository(
             trackDurationMs = track.durationMs
         ).map { resolved ->
             applyResolvedAudioToTrack(track, resolved)
+        }.recoverCatching { err ->
+            // Offline/network fallback: serve previously played or liked audio straight from SimpleCache.
+            offlineCachedTrackFallback(track, videoId)?.let { cachedHit ->
+                logger.log("YouTubeMusic", "Serving offline cached stream for $videoId")
+                return@recoverCatching cachedHit
+            }
+            throw err
         }
     }
 

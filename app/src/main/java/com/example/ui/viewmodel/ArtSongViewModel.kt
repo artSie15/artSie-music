@@ -828,6 +828,8 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val saved = container.youTubeMusicRepository.likeOrSaveSong(song)
+            container.playbackManager.updateLikedState(saved.id, saved.isLiked, saved.likeOrder)
+            container.youTubeMusicRepository.updateOfflineLikedPin(saved, saved.isLiked)
             if (saved.isLiked && preferences.value.appMode == AppMode.ONLINE_AND_LOCAL && preferences.value.downloadLikedSongs) {
                 enqueueAutoDownloadIfMissing(saved)
             }
@@ -1852,6 +1854,13 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             val currentlyLiked = existing?.isLiked ?: track.isLiked
             val nextLiked = !currentlyLiked
             val order = if (nextLiked) (likedTracks.value.maxOfOrNull { it.likeOrder } ?: 0) + 1 else 0
+            container.playbackManager.updateLikedState(track.id, nextLiked, order)
+            val targetForPin = existing ?: track
+            if (targetForPin.isOpenMusicTrack) {
+                container.openMusicRepository.updateOfflineLikedPin(targetForPin, nextLiked)
+            } else {
+                container.youTubeMusicRepository.updateOfflineLikedPin(targetForPin, nextLiked)
+            }
             if (existing == null && nextLiked) {
                 val stableUri = if (track.isOpenMusicTrack) {
                     container.openMusicRepository.canonicalUriFor(track)

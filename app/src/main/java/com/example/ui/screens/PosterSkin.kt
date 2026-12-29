@@ -133,8 +133,10 @@ fun PosterArtworkHeader(
     availableVideoQualities: List<VideoQualityOption> = emptyList(),
     activeVideoUri: String? = null,
     activeVideoQualityLabel: String? = null,
+    isAutoVideoQuality: Boolean = true,
     isLoadingVideoQualities: Boolean = false,
     onSelectVideoQuality: ((VideoQualityOption) -> Unit)? = null,
+    onBestPartClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeSlideState = coverSlideState ?: remember { CoverSlideState() }
@@ -292,7 +294,16 @@ fun PosterArtworkHeader(
             }
         }
 
-        if (onExitVideo != null) {
+        if (onBestPartClick != null) {
+            BestPartArtworkButton(
+                onClick = onBestPartClick,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 52.dp)
+            )
+        }
+
+        if (onExitVideo != null && onSelectVideoQuality != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -301,18 +312,14 @@ fun PosterArtworkHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (onSelectVideoQuality != null &&
-                    (availableVideoQualities.isNotEmpty() || isLoadingVideoQualities || !activeVideoQualityLabel.isNullOrBlank())
-                ) {
-                    PosterVideoQualityPill(
-                        availableQualities = availableVideoQualities,
-                        activeVideoUri = activeVideoUri,
-                        activeQualityLabel = activeVideoQualityLabel,
-                        isLoading = isLoadingVideoQualities,
-                        onSelectQuality = onSelectVideoQuality
-                    )
-                }
-                PosterAudioOnlyPill(onClick = onExitVideo)
+                PosterVideoQualityPill(
+                    availableQualities = availableVideoQualities,
+                    activeVideoUri = activeVideoUri,
+                    activeQualityLabel = activeVideoQualityLabel,
+                    isAutoQuality = isAutoVideoQuality,
+                    isLoading = isLoadingVideoQualities,
+                    onSelectQuality = onSelectVideoQuality
+                )
             }
         }
 
@@ -354,8 +361,10 @@ fun PosterLandscapeArtworkPanel(
     availableVideoQualities: List<VideoQualityOption> = emptyList(),
     activeVideoUri: String? = null,
     activeVideoQualityLabel: String? = null,
+    isAutoVideoQuality: Boolean = true,
     isLoadingVideoQualities: Boolean = false,
     onSelectVideoQuality: ((VideoQualityOption) -> Unit)? = null,
+    onBestPartClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeSlideState = coverSlideState ?: remember { CoverSlideState() }
@@ -461,7 +470,16 @@ fun PosterLandscapeArtworkPanel(
             }
         }
 
-        if (onExitVideo != null) {
+        if (onBestPartClick != null) {
+            BestPartArtworkButton(
+                onClick = onBestPartClick,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = 18.dp)
+            )
+        }
+
+        if (onExitVideo != null && onSelectVideoQuality != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -470,18 +488,14 @@ fun PosterLandscapeArtworkPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                PosterAudioOnlyPill(onClick = onExitVideo)
-                if (onSelectVideoQuality != null &&
-                    (availableVideoQualities.isNotEmpty() || isLoadingVideoQualities || !activeVideoQualityLabel.isNullOrBlank())
-                ) {
-                    PosterVideoQualityPill(
-                        availableQualities = availableVideoQualities,
-                        activeVideoUri = activeVideoUri,
-                        activeQualityLabel = activeVideoQualityLabel,
-                        isLoading = isLoadingVideoQualities,
-                        onSelectQuality = onSelectVideoQuality
-                    )
-                }
+                PosterVideoQualityPill(
+                    availableQualities = availableVideoQualities,
+                    activeVideoUri = activeVideoUri,
+                    activeQualityLabel = activeVideoQualityLabel,
+                    isAutoQuality = isAutoVideoQuality,
+                    isLoading = isLoadingVideoQualities,
+                    onSelectQuality = onSelectVideoQuality
+                )
             }
         }
 
@@ -499,18 +513,18 @@ fun PosterLandscapeArtworkPanel(
 }
 
 @Composable
-private fun PosterAudioOnlyPill(
+fun BestPartArtworkButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         onClick = onClick,
-        color = Color.Black.copy(alpha = 0.48f),
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
+        color = Color.Black.copy(alpha = 0.56f),
+        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
         shape = RoundedCornerShape(999.dp),
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .testTag("poster_video_audio_only_btn")
+            .testTag("best_part_btn")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -519,12 +533,12 @@ private fun PosterAudioOnlyPill(
         ) {
             Icon(
                 imageVector = Icons.Filled.MusicNote,
-                contentDescription = stringResource(R.string.cd_exit_video_mode),
+                contentDescription = stringResource(R.string.cd_best_part_button),
                 tint = Color.White,
                 modifier = Modifier.size(14.dp)
             )
             Text(
-                text = stringResource(R.string.video_mode_audio_only),
+                text = stringResource(R.string.best_part_label),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = Color.White,
                 maxLines = 1
@@ -538,6 +552,7 @@ private fun PosterVideoQualityPill(
     availableQualities: List<VideoQualityOption>,
     activeVideoUri: String?,
     activeQualityLabel: String?,
+    isAutoQuality: Boolean,
     isLoading: Boolean,
     onSelectQuality: (VideoQualityOption) -> Unit,
     modifier: Modifier = Modifier
@@ -546,14 +561,17 @@ private fun PosterVideoQualityPill(
     val activeOption = remember(availableQualities, activeVideoUri) {
         availableQualities.firstOrNull { !activeVideoUri.isNullOrBlank() && it.streamUrl == activeVideoUri }
     }
-    val displayText = activeOption?.shortPillLabel
-        ?: activeQualityLabel?.takeIf { it.isNotBlank() }
-        ?: if (isLoading) "…" else stringResource(R.string.video_quality_auto)
+    val displayText = when {
+        isAutoQuality -> stringResource(R.string.video_quality_auto)
+        activeOption != null -> activeOption.shortPillLabel
+        !activeQualityLabel.isNullOrBlank() -> activeQualityLabel
+        isLoading -> "…"
+        else -> stringResource(R.string.video_quality_auto)
+    }
 
     Box(modifier = modifier) {
         Surface(
-            onClick = { if (availableQualities.isNotEmpty()) expanded = true },
-            enabled = availableQualities.isNotEmpty(),
+            onClick = { expanded = true },
             color = Color.Black.copy(alpha = 0.48f),
             border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
             shape = RoundedCornerShape(999.dp),
@@ -579,14 +597,12 @@ private fun PosterVideoQualityPill(
                     color = Color.White,
                     maxLines = 1
                 )
-                if (availableQualities.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.cd_video_quality_selector),
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.cd_video_quality_selector),
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
 
@@ -602,6 +618,43 @@ private fun PosterVideoQualityPill(
                 color = Color.White.copy(alpha = 0.65f),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
             )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.video_quality_auto),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isAutoQuality) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (isAutoQuality) Color.White else Color.White.copy(alpha = 0.88f)
+                        )
+                        Text(
+                            text = stringResource(R.string.video_quality_auto_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.56f)
+                        )
+                    }
+                },
+                trailingIcon = if (isAutoQuality) {
+                    {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = stringResource(R.string.video_quality_auto),
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    null
+                },
+                onClick = {
+                    expanded = false
+                    onSelectQuality(VideoQualityOption.autoOption())
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("video_quality_option_auto")
+            )
             if (isLoading && availableQualities.isEmpty()) {
                 DropdownMenuItem(
                     text = {
@@ -615,9 +668,10 @@ private fun PosterVideoQualityPill(
                 )
             } else {
                 availableQualities.forEachIndexed { index, option ->
-                    val isSelected = option.streamUrl == activeVideoUri ||
-                        (activeOption == null && index == 0 && activeQualityLabel == option.shortPillLabel)
-                    val isLowestDefault = index == 0 && option.heightPx > 0
+                    val isSelected = !isAutoQuality && (
+                        option.streamUrl == activeVideoUri ||
+                            (activeOption == null && index == 0 && activeQualityLabel == option.shortPillLabel)
+                        )
                     DropdownMenuItem(
                         text = {
                             Row(
@@ -636,13 +690,6 @@ private fun PosterVideoQualityPill(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = 0.56f)
                                 )
-                                if (isLowestDefault) {
-                                    Text(
-                                        text = stringResource(R.string.video_quality_default_badge),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF9EE7B7)
-                                    )
-                                }
                             }
                         },
                         trailingIcon = if (isSelected) {

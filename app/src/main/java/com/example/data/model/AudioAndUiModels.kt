@@ -97,6 +97,52 @@ enum class AutoplayMode(val label: String) {
 }
 
 @Serializable
+enum class SecureDnsMode(
+    val title: String,
+    val subtitle: String,
+    val endpointUrl: String?
+) {
+    OFF(
+        title = "Off (System default)",
+        subtitle = "Use your device or network's default DNS",
+        endpointUrl = null
+    ),
+    CLOUDFLARE(
+        title = "Cloudflare",
+        subtitle = "cloudflare-dns.com/dns-query",
+        endpointUrl = "https://cloudflare-dns.com/dns-query"
+    ),
+    GOOGLE(
+        title = "Google",
+        subtitle = "dns.google/dns-query",
+        endpointUrl = "https://dns.google/dns-query"
+    ),
+    QUAD9(
+        title = "Quad9",
+        subtitle = "dns.quad9.net/dns-query",
+        endpointUrl = "https://dns.quad9.net/dns-query"
+    ),
+    ADGUARD(
+        title = "AdGuard",
+        subtitle = "dns.adguard-dns.com/dns-query",
+        endpointUrl = "https://dns.adguard-dns.com/dns-query"
+    ),
+    CUSTOM(
+        title = "Custom",
+        subtitle = "Enter a custom DNS-over-HTTPS URL",
+        endpointUrl = null
+    );
+
+    fun summarySubtitle(customUrl: String): String {
+        return when (this) {
+            CUSTOM -> customUrl.trim().removePrefix("https://").ifBlank { subtitle }
+            OFF -> title
+            else -> title
+        }
+    }
+}
+
+@Serializable
 enum class LyricsAnimationStyle(val label: String) {
     KARAOKE_GLOW("Rise & Glow"),
     SPRING_SLIDE("Spring Slide"),
@@ -274,6 +320,17 @@ data class UserPreferences(
     val ignoreShortAudioSeconds: Int = 15,
     val songCacheLimitMb: Int = 512,
     val showCachedSongsFolder: Boolean = false,
+    val playNextOnSwipe: Boolean = false,
+    val dontRepeatSongsInSession: Boolean = false,
+    val stopMusicOnCloseFromRecents: Boolean = true,
+    val hideStatusBarInPlayer: Boolean = false,
+    val showQueueHistory: Boolean = false,
+    val hideSongStatus: Boolean = false,
+    val smartAudioAlignment: Boolean = true,
+    val bestPartButton: Boolean = false,
+    val secureDnsMode: SecureDnsMode = SecureDnsMode.OFF,
+    val customDnsUrl: String = "",
+    val showStatsForNerds: Boolean = true,
     val partyServerUrl: String = "",
     val activeProfileName: String = "Primary Listener"
 ) {

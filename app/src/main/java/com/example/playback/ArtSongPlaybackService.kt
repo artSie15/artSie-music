@@ -317,8 +317,14 @@ class ArtSongPlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val stopOnRecents = (applicationContext as? ArtSongApplication)
+            ?.container?.latestPreferences?.stopMusicOnCloseFromRecents ?: true
         val p = mediaLibrarySession?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
+        if (stopOnRecents) {
+            p?.pause()
+            p?.stop()
+            stopSelf()
+        } else if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
             stopSelf()
         }
     }

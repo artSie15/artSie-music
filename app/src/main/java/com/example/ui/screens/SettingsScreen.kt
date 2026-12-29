@@ -102,6 +102,7 @@ private enum class SettingsSubScreen {
     STORAGE,
     BACKUP_RESTORE,
     MISCELLANEOUS,
+    SECURE_DNS,
     DIAGNOSTICS,
     LANGUAGE,
     CREDITS
@@ -465,8 +466,17 @@ fun SettingsScreen(
                 MiscellaneousCategoryScreen(
                     prefs = prefs,
                     onUpdatePrefs = onUpdatePrefs,
+                    onOpenSecureDns = { settingsSubScreen = SettingsSubScreen.SECURE_DNS },
                     onOpenPipelineInspector = onOpenPipelineInspector,
                     onBack = { settingsSubScreen = SettingsSubScreen.MAIN },
+                    modifier = modifier
+                )
+            }
+            SettingsSubScreen.SECURE_DNS -> {
+                SecureDnsSettingsScreen(
+                    prefs = prefs,
+                    onUpdatePrefs = onUpdatePrefs,
+                    onBack = { settingsSubScreen = SettingsSubScreen.MISCELLANEOUS },
                     modifier = modifier
                 )
             }
@@ -605,10 +615,22 @@ fun SettingsScreen(
                 SettingsSearchEntry(
                     id = "misc",
                     title = "Miscellaneous",
-                    subtitle = "Voice control, spoken feedback & audio pipeline",
+                    subtitle = "Swipe, session repeat, queue history, Best Part, Secure DNS & stats",
                     icon = Icons.Outlined.Pending,
-                    keywords = listOf("misc", "miscellaneous", "voice", "microphone", "tts", "spoken", "pipeline"),
+                    keywords = listOf(
+                        "misc", "miscellaneous", "swipe", "play next", "repeat", "session",
+                        "recents", "status bar", "queue history", "song status", "waveform",
+                        "alignment", "best part", "dns", "https", "stats", "nerds", "voice", "pipeline"
+                    ),
                     onOpen = { settingsSubScreen = SettingsSubScreen.MISCELLANEOUS }
+                ),
+                SettingsSearchEntry(
+                    id = "secure_dns",
+                    title = "Secure DNS",
+                    subtitle = prefs.secureDnsMode.summarySubtitle(prefs.customDnsUrl),
+                    icon = Icons.Outlined.Pending,
+                    keywords = listOf("dns", "doh", "cloudflare", "google", "quad9", "adguard", "https", "custom", "privacy"),
+                    onOpen = { settingsSubScreen = SettingsSubScreen.SECURE_DNS }
                 ),
                 SettingsSearchEntry(
                     id = "diagnostics",

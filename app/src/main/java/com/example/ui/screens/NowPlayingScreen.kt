@@ -1277,6 +1277,7 @@ fun NowPlayingScreen(
                             onOpenAudioOutput = onOpenAudioOutput,
                             onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
+                            onSeekToMs = onSeekTo,
                             onTogglePlayPause = onTogglePlayPause,
                             onCycleRepeat = onCycleRepeat,
                             onToggleVideoMode = onToggleVideoMode,
@@ -1315,6 +1316,7 @@ fun NowPlayingScreen(
                             onOpenAudioOutput = onOpenAudioOutput,
                             onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
+                            onSeekToMs = onSeekTo,
                             onTogglePlayPause = onTogglePlayPause,
                             onCycleRepeat = onCycleRepeat,
                             onToggleVideoMode = onToggleVideoMode,
@@ -1393,6 +1395,7 @@ fun NowPlayingScreen(
                             onOpenAudioOutput = onOpenAudioOutput,
                             onOpenVoiceCommand = onOpenVoiceCommand,
                             onOpenQueue = { showQueueSheet = true },
+                            onSeekToMs = onSeekTo,
                             onTogglePlayPause = onTogglePlayPause,
                             onToggleVideoMode = onToggleVideoMode,
                             onCycleRepeat = onCycleRepeat,
@@ -1518,6 +1521,8 @@ fun NowPlayingScreen(
             BackHandler { showQueueSheet = false }
             NowPlayingQueueOverlay(
                 queue = playbackState.queue,
+                queueHistory = playbackState.queueHistory,
+                showQueueHistory = prefs.showQueueHistory,
                 currentIndex = playbackState.currentIndex,
                 accentTint = animatedPalette.dominant,
                 reduceAnimation = prefs.reduceAnimation,
@@ -1821,18 +1826,31 @@ private fun DefaultNowPlayingSkin(
     onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
     onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
+    onSeekToMs: (Long) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSetVolumePercent: (Int) -> Unit
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val landscapeCornerPx = remember(density) { with(density) { 22.dp.toPx() } }
     val audioSpecLabel = "${track.codec.label} • ${
         if (track.sampleRateHz % 1000 == 0) "${track.sampleRateHz / 1000}.0 kHz"
         else String.format(java.util.Locale.US, "%.1f kHz", track.sampleRateHz / 1000f)
     } • ${if (track.channels == 1) "Mono" else "Stereo"}"
+    val toggleOrientation: () -> Unit = {
+        val activity = context as? Activity
+        activity?.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+    val bestPartPosMs = remember(lyricsDoc, seekState.durationMs, track.id) {
+        estimateBestPartPositionMs(lyricsDoc, seekState.durationMs)
+    }
 
     if (isLandscape) {
         Row(
@@ -1896,14 +1914,24 @@ private fun DefaultNowPlayingSkin(
                             targetArtworkAlphaProvider = targetArtworkAlphaProvider,
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (prefs.bestPartButton) {
+                            BestPartArtworkButton(
+                                onClick = { onSeekToMs(bestPartPosMs) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp)
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = audioSpecLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = foregroundTint.copy(alpha = 0.72f)
-                )
+                if (prefs.showStatsForNerds) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = audioSpecLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = foregroundTint.copy(alpha = 0.72f)
+                    )
+                }
             }
 
             Column(
@@ -1916,6 +1944,7 @@ private fun DefaultNowPlayingSkin(
                 TopNowPlayingBar(
                     playingFromText = playingFromText,
                     foregroundTint = foregroundTint,
+                    showSongStatus = !prefs.hideSongStatus,
                     onBack = onBack,
                     modifier = headerModifier
                 )
@@ -1928,7 +1957,6 @@ private fun DefaultNowPlayingSkin(
                     lyricsDoc = lyricsDoc,
                     seekState = seekState,
                     accentColor = palette.vibrant,
-                    secondaryAccentColor = palette.glow,
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
                     lyricsAnimationStyle = prefs.lyricsAnimationStyle,
@@ -1940,6 +1968,7 @@ private fun DefaultNowPlayingSkin(
                     onOpenAudioOutput = onOpenAudioOutput,
                     onOpenVoiceCommand = onOpenVoiceCommand,
                     onOpenQueue = onOpenQueue,
+                    onToggleOrientation = toggleOrientation,
                     onTogglePlayPause = onTogglePlayPause,
                     onCycleRepeat = onCycleRepeat,
                     onToggleVideoMode = onToggleVideoMode,
@@ -2016,14 +2045,25 @@ private fun DefaultNowPlayingSkin(
                         )
                 )
 
-                Text(
-                    text = audioSpecLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = foregroundTint.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 42.dp)
-                )
+                if (prefs.bestPartButton) {
+                    BestPartArtworkButton(
+                        onClick = { onSeekToMs(bestPartPosMs) },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 18.dp, bottom = 68.dp)
+                    )
+                }
+
+                if (prefs.showStatsForNerds) {
+                    Text(
+                        text = audioSpecLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = foregroundTint.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 42.dp)
+                    )
+                }
             }
 
             Column(
@@ -2036,6 +2076,7 @@ private fun DefaultNowPlayingSkin(
                 TopNowPlayingBar(
                     playingFromText = playingFromText,
                     foregroundTint = foregroundTint,
+                    showSongStatus = !prefs.hideSongStatus,
                     onBack = onBack,
                     modifier = headerModifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
@@ -2050,7 +2091,6 @@ private fun DefaultNowPlayingSkin(
                     lyricsDoc = lyricsDoc,
                     seekState = seekState,
                     accentColor = palette.vibrant,
-                    secondaryAccentColor = palette.glow,
                     foregroundTint = foregroundTint,
                     reduceAnimation = prefs.reduceAnimation,
                     lyricsAnimationStyle = prefs.lyricsAnimationStyle,
@@ -2062,6 +2102,7 @@ private fun DefaultNowPlayingSkin(
                     onOpenAudioOutput = onOpenAudioOutput,
                     onOpenVoiceCommand = onOpenVoiceCommand,
                     onOpenQueue = onOpenQueue,
+                    onToggleOrientation = toggleOrientation,
                     onTogglePlayPause = onTogglePlayPause,
                     onCycleRepeat = onCycleRepeat,
                     onToggleVideoMode = onToggleVideoMode,
@@ -2083,7 +2124,6 @@ private fun DefaultControlsBody(
     lyricsDoc: LyricsDocument?,
     seekState: SmoothSeekState,
     accentColor: Color,
-    secondaryAccentColor: Color = accentColor,
     foregroundTint: Color,
     reduceAnimation: Boolean,
     lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
@@ -2095,6 +2135,7 @@ private fun DefaultControlsBody(
     onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
     onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
+    onToggleOrientation: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleVideoMode: () -> Unit,
@@ -2102,12 +2143,11 @@ private fun DefaultControlsBody(
     onSetVolumePercent: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val secondaryAccent = lerp(accentColor, secondaryAccentColor, 0.55f)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 12.dp)
     ) {
-        // Title, Artist, Like & (...) Menu
+        // Title, Artist, Like, Rotate & (...) Menu
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -2139,7 +2179,25 @@ private fun DefaultControlsBody(
                 }
             }
 
-            IconButton(onClick = onToggleLike, modifier = Modifier.minimumInteractiveComponentSize()) {
+            IconButton(
+                onClick = onToggleOrientation,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("default_rotate_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ScreenRotation,
+                    contentDescription = "Toggle orientation",
+                    tint = foregroundTint.copy(alpha = 0.85f)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("now_playing_like_btn")
+            ) {
                 Icon(
                     imageVector = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                     contentDescription = "Like track",
@@ -2151,6 +2209,7 @@ private fun DefaultControlsBody(
                 color = foregroundTint.copy(alpha = 0.14f),
                 shape = CircleShape,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(40.dp)
                     .clip(CircleShape)
                     .clickable { onOpenMoreMenu() }
@@ -2162,7 +2221,7 @@ private fun DefaultControlsBody(
             }
         }
 
-        // Lyrics & offline rhythm quick bar
+        // Lyrics & offline rhythm quick bar — unified with foregroundTint like Vinyl/Poster/Speaker
         QuickLyricsRhythmPill(
             lyricsDoc = lyricsDoc,
             positionMs = playbackState.positionMs,
@@ -2171,21 +2230,20 @@ private fun DefaultControlsBody(
             reduceAnimation = reduceAnimation,
             animationStyle = lyricsAnimationStyle,
             fallbackLabel = "Lyrics & Rhythm",
-            accentColor = accentColor,
+            accentColor = foregroundTint,
             textColor = foregroundTint,
             onClick = onOpenLyrics
         )
 
-        // Thin Capsule Scrubber
+        // Thin Capsule Scrubber — unified with foregroundTint
         SlimCapsuleScrubber(
             seekState = seekState,
-            accentColor = accentColor
+            accentColor = foregroundTint
         )
 
         // Main Transport Controls (Repeat | Play/Pause | Audio/Video switch)
         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
         val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
-        val repeatDesc = repeatModeContentDescription(playbackState.repeatMode)
         val canToggleVideo = track.canPlayVideoMode && !playbackState.isCurrentTrackArtTrackOnly
         val isVideoActive = playbackState.isVideoModeActive
         val videoToggleIcon = if (isVideoActive) Icons.Filled.MusicNote else Icons.Filled.OndemandVideo
@@ -2201,8 +2259,8 @@ private fun DefaultControlsBody(
             ) {
                 Icon(
                     imageVector = repeatIcon,
-                    contentDescription = repeatDesc,
-                    tint = if (repeatActive) accentColor else foregroundTint.copy(alpha = 0.56f),
+                    contentDescription = repeatDesc(playbackState.repeatMode),
+                    tint = if (repeatActive) accentColor else foregroundTint.copy(alpha = 0.65f),
                     modifier = Modifier.size(if (isCompact) 28.dp else 32.dp)
                 )
             }
@@ -2216,7 +2274,7 @@ private fun DefaultControlsBody(
                 Icon(
                     imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = "Play or pause",
-                    tint = accentColor,
+                    tint = foregroundTint,
                     modifier = Modifier.size(if (isCompact) 42.dp else 50.dp)
                 )
             }
@@ -2227,7 +2285,7 @@ private fun DefaultControlsBody(
                 ) {
                     if (playbackState.isLoadingVideo) {
                         CircularProgressIndicator(
-                            color = accentColor,
+                            color = foregroundTint,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(if (isCompact) 22.dp else 24.dp)
                         )
@@ -2243,17 +2301,17 @@ private fun DefaultControlsBody(
             }
         }
 
-        // Volume Bar
+        // Volume Bar — unified with foregroundTint
         if (showVolumeSlider) {
             SlimVolumeBar(
                 volumePercent = playbackState.volumePercent,
-                accentColor = secondaryAccent,
+                accentColor = foregroundTint,
                 trackColor = foregroundTint.copy(alpha = 0.20f),
                 onVolumeChange = onSetVolumePercent
             )
         }
 
-        // Bottom Utility Bar (Lyrics | Output Route | Queue) + Device Name
+        // Bottom Utility Bar (Lyrics | Output Route | Mic | Queue) + Device Name
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2264,27 +2322,27 @@ private fun DefaultControlsBody(
                     onClick = onOpenLyrics,
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("open_lyrics_btn")
                 ) {
-                    Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = secondaryAccent.copy(alpha = 0.88f))
+                    Icon(Icons.Filled.Lyrics, contentDescription = "Lyrics", tint = foregroundTint.copy(alpha = 0.86f))
                 }
                 IconButton(
                     onClick = onOpenAudioOutput,
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_pipeline_badge")
                 ) {
-                    Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = secondaryAccent.copy(alpha = 0.88f))
+                    Icon(Icons.Filled.Headphones, contentDescription = "Audio output", tint = foregroundTint.copy(alpha = 0.86f))
                 }
                 if (onOpenVoiceCommand != null) {
                     IconButton(
                         onClick = onOpenVoiceCommand,
                         modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_voice_btn")
                     ) {
-                        Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = secondaryAccent.copy(alpha = 0.88f))
+                        Icon(Icons.Filled.Mic, contentDescription = stringResource(R.string.cd_voice_command), tint = foregroundTint.copy(alpha = 0.86f))
                     }
                 }
                 IconButton(
                     onClick = onOpenQueue,
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_queue_btn")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue", tint = secondaryAccent.copy(alpha = 0.88f))
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue", tint = foregroundTint.copy(alpha = 0.86f))
                 }
             }
             Text(
@@ -2296,6 +2354,32 @@ private fun DefaultControlsBody(
             )
         }
     }
+}
+
+@Composable
+private fun repeatDesc(mode: RepeatModeState): String = repeatModeContentDescription(mode)
+
+private fun estimateBestPartPositionMs(lyricsDoc: LyricsDocument?, durationMs: Long): Long {
+    val safeDuration = durationMs.coerceAtLeast(0L)
+    if (safeDuration <= 30_000L) return (safeDuration / 3L).coerceAtLeast(0L)
+    val lines = lyricsDoc?.lines.orEmpty()
+    if (lines.size >= 6) {
+        val grouped = lines
+            .filter { it.timestampMs >= 10_000L && it.text.trim().length >= 8 }
+            .groupBy { it.text.trim().lowercase().replace(Regex("[^a-z0-9\\s]"), "") }
+            .filterKeys { it.isNotBlank() }
+        val chorusEntry = grouped.entries
+            .filter { it.value.size >= 2 }
+            .maxWithOrNull(
+                compareBy<Map.Entry<String, List<com.example.data.model.LyricLine>>> { it.value.size }
+                    .thenBy { -it.value.first().timestampMs }
+            )
+        val chorusTs = chorusEntry?.value?.firstOrNull()?.timestampMs
+        if (chorusTs != null && chorusTs in 10_000L..(safeDuration - 10_000L)) {
+            return chorusTs
+        }
+    }
+    return (safeDuration * 0.36f).toLong().coerceIn(15_000L, (safeDuration - 15_000L).coerceAtLeast(15_000L))
 }
 
 @Composable
@@ -2330,6 +2414,7 @@ private fun VinylNowPlayingSkin(
     onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
     onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
+    onSeekToMs: (Long) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleVideoMode: () -> Unit,
@@ -2342,6 +2427,9 @@ private fun VinylNowPlayingSkin(
         if (track.sampleRateHz % 1000 == 0) "${track.sampleRateHz / 1000}.0 kHz"
         else String.format(java.util.Locale.US, "%.1f kHz", track.sampleRateHz / 1000f)
     } • ${if (track.channels == 1) "Mono" else "Stereo"}"
+    val bestPartPosMs = remember(lyricsDoc, seekState.durationMs, track.id) {
+        estimateBestPartPositionMs(lyricsDoc, seekState.durationMs)
+    }
 
     val toggleOrientation: () -> Unit = {
         val activity = context as? Activity
@@ -2456,13 +2544,15 @@ private fun VinylNowPlayingSkin(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = playingFromText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = foregroundTint.copy(alpha = 0.70f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (!prefs.hideSongStatus) {
+                                Text(
+                                    text = playingFromText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = foregroundTint.copy(alpha = 0.70f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
                             QuickLyricsRhythmPill(
                                 lyricsDoc = lyricsDoc,
@@ -2538,16 +2628,18 @@ private fun VinylNowPlayingSkin(
                             )
                         }
 
-                        Text(
-                            text = audioSpecLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = foregroundTint.copy(alpha = 0.72f),
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { onOpenPipelineInspector() }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        if (prefs.showStatsForNerds) {
+                            Text(
+                                text = audioSpecLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = foregroundTint.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onOpenPipelineInspector() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
 
                         if (prefs.showNowPlayingVolumeSlider) {
                             SlimVolumeBar(
@@ -2637,6 +2729,16 @@ private fun VinylNowPlayingSkin(
                         .testTag("now_playing_back_btn")
                 )
 
+                if (prefs.bestPartButton) {
+                    BestPartArtworkButton(
+                        onClick = { onSeekToMs(bestPartPosMs) },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = 12.dp, end = 14.dp)
+                    )
+                }
+
                 // Bottom metadata + right vertical 6-button stack + spec + ambient volume + bottom 3 icons
                 Column(
                     modifier = controlsModifier
@@ -2680,13 +2782,15 @@ private fun VinylNowPlayingSkin(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = playingFromText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = foregroundTint.copy(alpha = 0.70f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (!prefs.hideSongStatus) {
+                                        Text(
+                                            text = playingFromText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = foregroundTint.copy(alpha = 0.70f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -2765,16 +2869,18 @@ private fun VinylNowPlayingSkin(
                         }
                     }
 
-                    Text(
-                        text = audioSpecLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = foregroundTint.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onOpenPipelineInspector() }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+                    if (prefs.showStatsForNerds) {
+                        Text(
+                            text = audioSpecLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = foregroundTint.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onOpenPipelineInspector() }
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
 
                     if (prefs.showNowPlayingVolumeSlider) {
                         SlimVolumeBar(
@@ -2867,6 +2973,7 @@ private fun SpeakerNowPlayingSkin(
     onOpenAudioOutput: () -> Unit = onOpenPipelineInspector,
     onOpenVoiceCommand: (() -> Unit)? = null,
     onOpenQueue: () -> Unit,
+    onSeekToMs: (Long) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onToggleVideoMode: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -2882,6 +2989,9 @@ private fun SpeakerNowPlayingSkin(
         String.format(java.util.Locale.US, "%.1f kHz", track.sampleRateHz / 1000f)
     }
     val audioSpecLabel = "${track.codec.label} • ${track.bitDepth}-bit • $sampleKhz$bitratePart • ${if (track.channels == 1) "Mono" else "Stereo"}"
+    val bestPartPosMs = remember(lyricsDoc, seekState.durationMs, track.id) {
+        estimateBestPartPositionMs(lyricsDoc, seekState.durationMs)
+    }
 
     val toggleOrientation: () -> Unit = {
         val activity = context as? Activity
@@ -3056,18 +3166,20 @@ private fun SpeakerNowPlayingSkin(
                             }
                         }
 
-                        Text(
-                            text = audioSpecLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = foregroundTint.copy(alpha = 0.70f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { onOpenPipelineInspector() }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        if (prefs.showStatsForNerds) {
+                            Text(
+                                text = audioSpecLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = foregroundTint.copy(alpha = 0.70f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onOpenPipelineInspector() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
 
                         if (prefs.showNowPlayingVolumeSlider) {
                             SlimVolumeBar(
@@ -3151,6 +3263,16 @@ private fun SpeakerNowPlayingSkin(
                         .clickable { onBack() }
                         .testTag("now_playing_back_btn")
                 )
+
+                if (prefs.bestPartButton) {
+                    BestPartArtworkButton(
+                        onClick = { onSeekToMs(bestPartPosMs) },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = 12.dp, end = 14.dp)
+                    )
+                }
 
                 // Bottom scrolling marquee title, artist, quick lyrics + right vertical button stack matching Vinyl/Poster
                 Column(
@@ -3285,28 +3407,30 @@ private fun SpeakerNowPlayingSkin(
                     }
 
                     // Audio spec + Lossless tag centered just like the video reference
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenPipelineInspector() }
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = audioSpecLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = foregroundTint.copy(alpha = 0.68f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (track.isLossless || track.isHiRes) {
-                            Spacer(Modifier.height(2.dp))
+                    if (prefs.showStatsForNerds) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenPipelineInspector() }
+                                .padding(vertical = 2.dp)
+                        ) {
                             Text(
-                                text = if (track.isHiRes) "Hi-Res Lossless" else "Lossless",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = foregroundTint.copy(alpha = 0.86f)
+                                text = audioSpecLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = foregroundTint.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (track.isLossless || track.isHiRes) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = if (track.isHiRes) "Hi-Res Lossless" else "Lossless",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = foregroundTint.copy(alpha = 0.86f)
+                                )
+                            }
                         }
                     }
 
@@ -3522,8 +3646,12 @@ private fun PosterNowPlayingSkin(
                     availableVideoQualities = playbackState.availableVideoQualities,
                     activeVideoUri = playbackState.activeVideoUri,
                     activeVideoQualityLabel = playbackState.activeVideoShortLabel,
+                    isAutoVideoQuality = playbackState.isAutoVideoQuality,
                     isLoadingVideoQualities = playbackState.isLoadingVideoQualities,
                     onSelectVideoQuality = onSelectVideoQuality,
+                    onBestPartClick = if (prefs.bestPartButton) {
+                        { onSeekToMs(estimateBestPartPositionMs(lyricsDoc, seekState.durationMs)) }
+                    } else null,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3581,13 +3709,15 @@ private fun PosterNowPlayingSkin(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = playingFromText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = foregroundTint.copy(alpha = 0.54f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (!prefs.hideSongStatus) {
+                            Text(
+                                text = playingFromText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = foregroundTint.copy(alpha = 0.54f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -3690,18 +3820,20 @@ private fun PosterNowPlayingSkin(
                         )
                     }
 
-                    Text(
-                        text = audioSpecLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = foregroundTint.copy(alpha = 0.64f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onOpenPipelineInspector() }
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
-                            .testTag("poster_audio_spec_label")
-                    )
+                    if (prefs.showStatsForNerds) {
+                        Text(
+                            text = audioSpecLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = foregroundTint.copy(alpha = 0.64f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onOpenPipelineInspector() }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                .testTag("poster_audio_spec_label")
+                        )
+                    }
 
                     if (prefs.showNowPlayingVolumeSlider) {
                         SlimVolumeBar(
@@ -3791,8 +3923,12 @@ private fun PosterNowPlayingSkin(
                 availableVideoQualities = playbackState.availableVideoQualities,
                 activeVideoUri = playbackState.activeVideoUri,
                 activeVideoQualityLabel = playbackState.activeVideoShortLabel,
+                isAutoVideoQuality = playbackState.isAutoVideoQuality,
                 isLoadingVideoQualities = playbackState.isLoadingVideoQualities,
                 onSelectVideoQuality = onSelectVideoQuality,
+                onBestPartClick = if (prefs.bestPartButton) {
+                    { onSeekToMs(estimateBestPartPositionMs(lyricsDoc, seekState.durationMs)) }
+                } else null,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -3913,19 +4049,21 @@ private fun PosterNowPlayingSkin(
 
                 Spacer(Modifier.height(4.dp))
 
-                Text(
-                    text = audioSpecLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = foregroundTint.copy(alpha = 0.66f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onOpenPipelineInspector() }
-                        .padding(horizontal = 10.dp, vertical = 2.dp)
-                        .testTag("poster_audio_spec_label")
-                )
+                if (prefs.showStatsForNerds) {
+                    Text(
+                        text = audioSpecLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = foregroundTint.copy(alpha = 0.66f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onOpenPipelineInspector() }
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                            .testTag("poster_audio_spec_label")
+                    )
+                }
 
                 if (prefs.showNowPlayingVolumeSlider) {
                     SlimVolumeBar(
@@ -4002,6 +4140,7 @@ private fun PosterNowPlayingSkin(
             TopNowPlayingBar(
                 playingFromText = playingFromText,
                 foregroundTint = foregroundTint,
+                showSongStatus = !prefs.hideSongStatus,
                 onBack = onBack,
                 modifier = headerModifier
                     .statusBarsPadding()
@@ -4015,6 +4154,7 @@ private fun PosterNowPlayingSkin(
 private fun TopNowPlayingBar(
     playingFromText: String,
     foregroundTint: Color = Color.White,
+    showSongStatus: Boolean = true,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -4032,18 +4172,20 @@ private fun TopNowPlayingBar(
                 .clickable { onBack() }
                 .testTag("now_playing_back_btn")
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = playingFromText,
-            style = MaterialTheme.typography.labelSmall,
-            color = foregroundTint.copy(alpha = 0.80f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
+        if (showSongStatus) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = playingFromText,
+                style = MaterialTheme.typography.labelSmall,
+                color = foregroundTint.copy(alpha = 0.80f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
     }
 }
 
@@ -4558,6 +4700,8 @@ private fun MenuActionRow(
 @Composable
 private fun NowPlayingQueueOverlay(
     queue: List<Track>,
+    queueHistory: List<Track> = emptyList(),
+    showQueueHistory: Boolean = false,
     currentIndex: Int,
     accentTint: Color? = null,
     reduceAnimation: Boolean = false,
@@ -4567,14 +4711,20 @@ private fun NowPlayingQueueOverlay(
     onSelectTrack: (Track) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val visibleHistory = remember(queueHistory, showQueueHistory) {
+        if (showQueueHistory) queueHistory.takeLast(25) else emptyList()
+    }
+    val historyOffset = if (visibleHistory.isNotEmpty()) visibleHistory.size + 2 else 0
     val queueListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = currentIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+        initialFirstVisibleItemIndex = (historyOffset + currentIndex.coerceAtLeast(0))
+            .coerceIn(0, (historyOffset + queue.size - 1).coerceAtLeast(0))
     )
-    LaunchedEffect(queue, queueListState) {
+    LaunchedEffect(queue, visibleHistory, queueListState) {
         if (queue.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             queueListState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                queue.getOrNull(info.index)
+                val queueIdx = info.index - historyOffset
+                if (queueIdx >= 0) queue.getOrNull(queueIdx) else null
             }
         }
             .distinctUntilChanged()
@@ -4644,6 +4794,63 @@ private fun NowPlayingQueueOverlay(
                         .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (visibleHistory.isNotEmpty()) {
+                        item(key = "history_header") {
+                            Text(
+                                text = stringResource(R.string.queue_history_header, visibleHistory.size),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.62f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(
+                            count = visibleHistory.size,
+                            key = { idx -> "hist_${idx}_${visibleHistory[idx].id}" },
+                            contentType = { "queue_history_track" }
+                        ) { idx ->
+                            val item = visibleHistory[idx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectTrack(item) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ArtworkImage(
+                                    artworkUri = item.artworkUri,
+                                    contentDescription = item.title,
+                                    targetSizePx = 128,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.50f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "now_playing_divider") {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp)
+                            )
+                        }
+                    }
                     items(
                         count = queue.size,
                         key = { idx -> "${idx}_${queue[idx].id}" },

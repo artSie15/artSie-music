@@ -29,6 +29,21 @@ data class VideoQualityOption(
         }
 
     companion object {
+        const val AUTO_OPTION_ID = "auto"
+
+        fun autoOption(): VideoQualityOption = VideoQualityOption(
+            id = AUTO_OPTION_ID,
+            heightPx = 0,
+            label = "Auto",
+            container = "AUTO",
+            ext = "",
+            mimeType = "",
+            bitrateKbps = 0,
+            streamUrl = "",
+            isAdaptive = true,
+            isHls = true
+        )
+
         fun fromDownloadFormat(
             option: DownloadFormatOption,
             expiresAtMs: Long

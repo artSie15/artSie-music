@@ -16,6 +16,7 @@ import com.example.data.remote.DiscordPresenceClient
 import com.example.data.remote.InnerTubeClient
 import com.example.data.remote.ListenBrainzClient
 import com.example.data.remote.OpenMusicRepository
+import com.example.data.remote.SecureDnsResolver
 import com.example.data.remote.SpotifyIntegrationClient
 import com.example.data.repository.DownloadManager
 import com.example.data.repository.LocalBackupRepository
@@ -51,7 +52,10 @@ class AppContainer(application: Application) {
     val recentPlaysStore = RecentPlaysStore(application)
     val excludedTracksStore = ExcludedTracksStore(application)
 
+    val secureDnsResolver = SecureDnsResolver()
+
     val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(secureDnsResolver)
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 48
@@ -206,6 +210,13 @@ class AppContainer(application: Application) {
                 openMusicRepository.prebufferNextTrack(track)
             } else {
                 youTubeMusicRepository.prebufferNextTrack(track)
+            }
+        }
+        onCachePlayedTrackForOffline = { track ->
+            if (track.isOpenMusicTrack) {
+                openMusicRepository.cacheTrackForOffline(track, isPinnedLiked = track.isLiked)
+            } else {
+                youTubeMusicRepository.cacheTrackForOffline(track, isPinnedLiked = track.isLiked)
             }
         }
     }.also { pm ->
@@ -415,10 +426,12 @@ class ArtSongApplication : Application(), ImageLoaderFactory {
             val initialPrefs = runCatching { container.prefsRepo.preferencesFlow.first() }.getOrNull()
             if (initialPrefs != null) {
                 container.latestPreferences = initialPrefs
+                container.secureDnsResolver.updateConfig(initialPrefs.secureDnsMode, initialPrefs.customDnsUrl)
             }
             container.streamCacheProvider.warmupCache(initialLimitMb = initialPrefs?.songCacheLimitMb)
             container.prefsRepo.preferencesFlow.collect { latest ->
                 container.latestPreferences = latest
+                container.secureDnsResolver.updateConfig(latest.secureDnsMode, latest.customDnsUrl)
             }
         }
         appScope.launch { container.innerTubeClient.warmupForInstantPlayback() }

@@ -401,6 +401,7 @@ fun LibraryScreen(
     onDeleteDownloadFromStorage: (DownloadTask, Track, String?) -> Unit = { dl, _, _ -> onRemoveDownload(dl) },
     requestedTab: LibraryTab? = null,
     requestedTabToken: Int = 0,
+    playNextOnSwipe: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -818,7 +819,8 @@ fun LibraryScreen(
                             SwipeToHideTrackRow(
                                 enabled = !selectionMode,
                                 onHide = { onHideTrack(track) },
-                                onAddToQueue = { onAddToQueue(track) }
+                                onAddToQueue = { if (playNextOnSwipe) onPlayNext(track) else onAddToQueue(track) },
+                                playNextMode = playNextOnSwipe
                             ) {
                                 TrackRowItem(
                                     track = track,
@@ -973,7 +975,8 @@ fun LibraryScreen(
                             SwipeToHideTrackRow(
                                 enabled = !selectionMode,
                                 onHide = { onHideTrack(track) },
-                                onAddToQueue = { onAddToQueue(track) }
+                                onAddToQueue = { if (playNextOnSwipe) onPlayNext(track) else onAddToQueue(track) },
+                                playNextMode = playNextOnSwipe
                             ) {
                                 TrackRowItem(
                                     track = track,
@@ -1426,7 +1429,8 @@ fun LibraryScreen(
                                     SwipeToHideTrackRow(
                                         enabled = true,
                                         onHide = { onHideTrack(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { if (playNextOnSwipe) onPlayNext(track) else onAddToQueue(track) },
+                                        playNextMode = playNextOnSwipe
                                     ) {
                                         TrackRowItem(
                                             track = track,
@@ -3323,6 +3327,7 @@ private fun SwipeToHideTrackRow(
     enabled: Boolean,
     onHide: () -> Unit,
     onAddToQueue: (() -> Unit)? = null,
+    playNextMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
     if (!enabled) {
@@ -3392,8 +3397,9 @@ private fun SwipeToHideTrackRow(
                         maxLines = 1
                     )
                 } else if (isQueue) {
+                    val queueLabel = stringResource(if (playNextMode) R.string.swipe_play_next else R.string.swipe_add_to_queue)
                     Text(
-                        text = stringResource(R.string.swipe_add_to_queue),
+                        text = queueLabel,
                         style = MaterialTheme.typography.labelLarge,
                         color = contentColor,
                         fontWeight = FontWeight.SemiBold,
@@ -3402,7 +3408,7 @@ private fun SwipeToHideTrackRow(
                     Spacer(Modifier.width(10.dp))
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = stringResource(R.string.swipe_add_to_queue),
+                        contentDescription = queueLabel,
                         tint = contentColor,
                         modifier = Modifier.size(20.dp)
                     )
