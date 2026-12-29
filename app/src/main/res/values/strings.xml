@@ -532,4 +532,6 @@
     <string name="swipe_play_next">Play Next</string>
     <string name="queue_history_header">Previously Played</string>
     <string name="video_quality_auto_subtitle">Fastest start &amp; adaptive fallback</string>
+    <string name="cd_like_track">Like %1$s</string>
+    <string name="cd_unlike_track">Remove %1$s from liked</string>
 </resources>

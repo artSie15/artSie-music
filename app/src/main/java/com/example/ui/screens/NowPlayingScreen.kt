@@ -1458,9 +1458,6 @@ fun NowPlayingScreen(
                 track = track,
                 prefs = prefs,
                 palette = animatedPalette,
-                isVideoMode = playbackState.isVideoModeActive,
-                isLoadingVideo = playbackState.isLoadingVideo,
-                isCurrentTrackArtTrackOnly = playbackState.isCurrentTrackArtTrackOnly,
                 isStoredOnDevice = isStoredOnDevice,
                 sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
                 backdropLayer = if (shouldCaptureNowPlayingBackdrop) nowPlayingBackdropLayer else null,
@@ -1483,15 +1480,10 @@ fun NowPlayingScreen(
                     showMoreMenu = false
                     showCoverArtSearch = true
                 },
-                onToggleVideoMode = { showMoreMenu = false; onToggleVideoMode() },
                 onShare = { showMoreMenu = false; shareCurrentTrack() },
                 onDownload = { showMoreMenu = false; onDownload(track) },
-                onOpenLyrics = { showMoreMenu = false; showLyricsDialog = true },
                 onOpenSleepTimer = { showMoreMenu = false; showSleepTimerDialog = true },
-                onOpenPipelineInspector = { showMoreMenu = false; onOpenPipelineInspector() },
-                onOpenQueue = { showMoreMenu = false; showQueueSheet = true },
                 onToggleShuffle = { onToggleShuffle() },
-                onCycleRepeat = { onCycleRepeat() },
                 onCopyLog = {
                     clipboard.setText(
                         AnnotatedString(
@@ -4491,9 +4483,6 @@ private fun NowPlayingMoreMenuOverlay(
     track: Track,
     prefs: UserPreferences,
     palette: AmbientPalette,
-    isVideoMode: Boolean,
-    isLoadingVideo: Boolean,
-    isCurrentTrackArtTrackOnly: Boolean = false,
     isStoredOnDevice: Boolean,
     sleepTimerRemainingMs: Long?,
     backdropLayer: GraphicsLayer?,
@@ -4504,15 +4493,10 @@ private fun NowPlayingMoreMenuOverlay(
     onOpenSpeakerAppearance: () -> Unit = {},
     onEditTags: () -> Unit,
     onSearchCoverArt: () -> Unit,
-    onToggleVideoMode: () -> Unit,
     onShare: () -> Unit,
     onDownload: () -> Unit,
-    onOpenLyrics: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    onOpenPipelineInspector: () -> Unit,
-    onOpenQueue: () -> Unit,
     onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
     onCopyLog: () -> Unit,
     onRemoveFromLibrary: () -> Unit,
     onDeleteFromMobile: () -> Unit
@@ -4578,18 +4562,6 @@ private fun NowPlayingMoreMenuOverlay(
                         onClick = onOpenSpeakerAppearance
                     )
                 }
-                if (track.canPlayVideoMode && !isCurrentTrackArtTrackOnly) {
-                    MenuActionRow(
-                        icon = Icons.Filled.OndemandVideo,
-                        title = "Video mode",
-                        subtitle = when {
-                            isLoadingVideo -> "Loading video…"
-                            isVideoMode -> "Active"
-                            else -> "Music-only"
-                        },
-                        onClick = onToggleVideoMode
-                    )
-                }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
                 MenuActionRow(
                     icon = Icons.Filled.Edit,
@@ -4609,23 +4581,14 @@ private fun NowPlayingMoreMenuOverlay(
                 if (!isStoredOnDevice && track.sourceType != SourceType.LOCAL) {
                     MenuActionRow(icon = Icons.Filled.Download, title = "Download", onClick = onDownload)
                 }
-                MenuActionRow(icon = Icons.AutoMirrored.Filled.QueueMusic, title = "Queue", onClick = onOpenQueue)
                 MenuActionRow(icon = Icons.Filled.Shuffle, title = "Toggle shuffle", onClick = onToggleShuffle)
-                MenuActionRow(icon = Icons.Filled.Repeat, title = "Cycle repeat", onClick = onCycleRepeat)
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
-                MenuActionRow(
-                    icon = Icons.Filled.Tune,
-                    title = "Audio pipeline & DAC",
-                    subtitle = track.formatBadge,
-                    onClick = onOpenPipelineInspector
-                )
                 MenuActionRow(
                     icon = Icons.Filled.Nightlight,
                     title = "Sleep timer",
                     subtitle = sleepTimerRemainingMs?.let { formatDuration(it) } ?: "Off",
                     onClick = onOpenSleepTimer
                 )
-                MenuActionRow(icon = Icons.Filled.Lyrics, title = "Lyrics offset & sync", onClick = onOpenLyrics)
                 MenuActionRow(icon = Icons.Filled.BugReport, title = "Copy log", onClick = onCopyLog)
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
                 MenuActionRow(

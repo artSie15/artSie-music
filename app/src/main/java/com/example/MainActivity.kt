@@ -1378,7 +1378,8 @@ fun ArtSongRootApp(
                                                 vm.openShelfOrBrowse(title, browseId, params)
                                             },
                                             onPrewarmVisibleShelfItems = vm::prewarmVisibleShelfItems,
-                                            downloadStatusByTrackId = downloadStatusByTrackId
+                                            downloadStatusByTrackId = downloadStatusByTrackId,
+                                            likedTrackIds = likedTrackIds
                                         )
 
                                         // Inline Local Playlist detail view (keeps MiniPlayerBar visible!)

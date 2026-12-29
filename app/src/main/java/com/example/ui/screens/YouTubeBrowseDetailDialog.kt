@@ -25,12 +25,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -95,7 +95,8 @@ fun YouTubeBrowseDetailDialog(
     onDownload: (HomeShelfItem) -> Unit,
     onOpenSubBrowse: (title: String, browseId: String?, params: String?) -> Unit,
     onPrewarmVisibleShelfItems: (List<HomeShelfItem>) -> Unit = {},
-    downloadStatusByTrackId: Map<String, DownloadStatus> = emptyMap()
+    downloadStatusByTrackId: Map<String, DownloadStatus> = emptyMap(),
+    likedTrackIds: Set<String> = emptySet()
 ) {
     if (state is BrowseDetailUiState.Hidden) return
 
@@ -376,32 +377,23 @@ fun YouTubeBrowseDetailDialog(
                                         }
                                     }
                                     if (isSong) {
+                                        val isLiked = item.trackId in likedTrackIds
                                         IconButton(
-                                            onClick = { onDownload(item) },
-                                            modifier = Modifier.testTag("detail_download_${item.id}")
+                                            onClick = { onToggleLike(item) },
+                                            modifier = Modifier.testTag("detail_like_${item.id}")
                                         ) {
-                                            when (itemDownloadStatus) {
-                                                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
-                                                    CircularProgressIndicator(
-                                                        strokeWidth = 2.dp,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
+                                            Icon(
+                                                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = stringResource(
+                                                    if (isLiked) R.string.cd_unlike_track else R.string.cd_like_track,
+                                                    item.title
+                                                ),
+                                                tint = if (isLiked) {
+                                                    MaterialTheme.colorScheme.tertiary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
                                                 }
-                                                DownloadStatus.COMPLETED -> {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.DownloadDone,
-                                                        contentDescription = stringResource(R.string.cd_downloaded_track, item.title),
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                                else -> {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.Download,
-                                                        contentDescription = stringResource(R.string.cd_download_track, item.title),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
+                                            )
                                         }
                                         Box {
                                             IconButton(onClick = { menuOpen = true }) {
