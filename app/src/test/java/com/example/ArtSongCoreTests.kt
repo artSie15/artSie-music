@@ -2440,12 +2440,22 @@ class ArtSongCoreTests {
     fun downloadFileTypeResolutionAndSubtitleFormattingWork() {
         val engine = com.example.data.repository.DownloadTemplateEngine
 
-        // WebM/Opus must resolve to .webm / audio/webm rather than mislabeling as .opus / audio/ogg
+        // Opus audio downloads (including Opus-in-WebM streams) must resolve to .opus / audio/ogg
         assertEquals(
-            "webm" to "audio/webm",
+            "opus" to "audio/ogg",
             engine.resolveExtensionAndMime(
                 codec = com.example.data.model.AudioCodec.OPUS,
                 contentType = "audio/webm; codecs=\"opus\"",
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+                fallbackFileName = "track.m4a",
+                isVideo = false
+            )
+        )
+        assertEquals(
+            "webm" to "audio/webm",
+            engine.resolveExtensionAndMime(
+                codec = com.example.data.model.AudioCodec.WEBM,
+                contentType = "audio/webm",
                 url = "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
                 fallbackFileName = "track.m4a",
                 isVideo = false
