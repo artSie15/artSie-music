@@ -1605,10 +1605,10 @@ class InnerTubeClient(
             val isOgg = baseMime.contains("ogg")
             val (ext, container, codec, mimeOut, codecLabel) = when {
                 isWebm -> AudioFormatSpec(
-                    ext = "webm",
-                    container = "WEBM",
+                    ext = if (isOpus) "opus" else "webm",
+                    container = if (isOpus) "OPUS" else "WEBM",
                     codec = if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM,
-                    mimeType = "audio/webm",
+                    mimeType = if (isOpus) "audio/ogg" else "audio/webm",
                     codecLabel = if (isOpus) "Opus" else "WebM"
                 )
                 isOgg -> AudioFormatSpec(
@@ -1953,7 +1953,13 @@ class InnerTubeClient(
             b.size >= 8 && b[4] == 0x66.toByte() && b[5] == 0x74.toByte() && b[6] == 0x79.toByte() && b[7] == 0x70.toByte() ->
                 AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
             b.size >= 4 && b[0] == 0x1A.toByte() && b[1] == 0x45.toByte() && b[2] == 0xDF.toByte() && b[3] == 0xA3.toByte() ->
-                AudioFormatSpec("webm", "WEBM", if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM")
+                AudioFormatSpec(
+                    ext = if (opt.codec == AudioCodec.OPUS) "opus" else "webm",
+                    container = if (opt.codec == AudioCodec.OPUS) "OPUS" else "WEBM",
+                    codec = if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM,
+                    mimeType = if (opt.codec == AudioCodec.OPUS) "audio/ogg" else "audio/webm",
+                    codecLabel = if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM"
+                )
             else -> null
         }
         val mimeSpec: AudioFormatSpec? = if (magicSpec == null && serverMime.isNotBlank() &&
@@ -1961,7 +1967,13 @@ class InnerTubeClient(
         ) {
             when {
                 serverMime.contains("flac") -> AudioFormatSpec("flac", "FLAC", AudioCodec.FLAC, "audio/flac", "FLAC")
-                serverMime.contains("webm") -> AudioFormatSpec("webm", "WEBM", if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM")
+                serverMime.contains("webm") -> AudioFormatSpec(
+                    ext = if (opt.codec == AudioCodec.OPUS) "opus" else "webm",
+                    container = if (opt.codec == AudioCodec.OPUS) "OPUS" else "WEBM",
+                    codec = if (opt.codec == AudioCodec.OPUS) AudioCodec.OPUS else AudioCodec.WEBM,
+                    mimeType = if (opt.codec == AudioCodec.OPUS) "audio/ogg" else "audio/webm",
+                    codecLabel = if (opt.codec == AudioCodec.OPUS) "Opus" else "WebM"
+                )
                 serverMime.contains("ogg") || serverMime.contains("opus") -> AudioFormatSpec("opus", "OPUS", AudioCodec.OPUS, "audio/ogg", "Opus")
                 serverMime.contains("mpeg") || serverMime.contains("mp3") -> AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
                 serverMime.contains("mp4") || serverMime.contains("m4a") || serverMime.contains("aac") -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
@@ -2276,7 +2288,13 @@ class InnerTubeClient(
                     val isWebm = mime.contains("webm", ignoreCase = true)
                     val isOgg = mime.contains("ogg", ignoreCase = true)
                     val (ext, container, codec, mimeOut, codecLabel) = when {
-                        isWebm -> AudioFormatSpec("webm", "WEBM", if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (isOpus) "Opus" else "WebM")
+                        isWebm -> AudioFormatSpec(
+                            ext = if (isOpus) "opus" else "webm",
+                            container = if (isOpus) "OPUS" else "WEBM",
+                            codec = if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM,
+                            mimeType = if (isOpus) "audio/ogg" else "audio/webm",
+                            codecLabel = if (isOpus) "Opus" else "WebM"
+                        )
                         isOgg -> AudioFormatSpec(if (isOpus) "opus" else "ogg", if (isOpus) "OPUS" else "OGG", AudioCodec.OPUS, "audio/ogg", if (isOpus) "Opus" else "Vorbis")
                         mime.contains("mp3") || mime.contains("mpeg") -> AudioFormatSpec("mp3", "MP3", AudioCodec.MP3, "audio/mpeg", "MP3")
                         else -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
@@ -2436,7 +2454,13 @@ class InnerTubeClient(
                     val isWebm = baseType.contains("webm", ignoreCase = true)
                     val isOgg = baseType.contains("ogg", ignoreCase = true)
                     val (ext, container, codec, mimeOut, codecLabel) = when {
-                        isWebm -> AudioFormatSpec("webm", "WEBM", if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM, "audio/webm", if (isOpus) "Opus" else "WebM")
+                        isWebm -> AudioFormatSpec(
+                            ext = if (isOpus) "opus" else "webm",
+                            container = if (isOpus) "OPUS" else "WEBM",
+                            codec = if (isOpus) AudioCodec.OPUS else AudioCodec.WEBM,
+                            mimeType = if (isOpus) "audio/ogg" else "audio/webm",
+                            codecLabel = if (isOpus) "Opus" else "WebM"
+                        )
                         isOgg -> AudioFormatSpec(if (isOpus) "opus" else "ogg", if (isOpus) "OPUS" else "OGG", AudioCodec.OPUS, "audio/ogg", if (isOpus) "Opus" else "Vorbis")
                         else -> AudioFormatSpec("m4a", "M4A", AudioCodec.M4A, "audio/mp4", "AAC")
                     }
@@ -4190,7 +4214,12 @@ class InnerTubeClient(
         ): DownloadFormatOption? {
             val matching = if (targetExt.equals("webm", ignoreCase = true)) {
                 audioCandidates.filter {
-                    !it.isVideo && (it.ext.equals("webm", ignoreCase = true) || it.mimeType.equals("audio/webm", ignoreCase = true))
+                    !it.isVideo && (
+                        it.ext.equals("webm", ignoreCase = true) ||
+                            it.ext.equals("opus", ignoreCase = true) ||
+                            it.codec == AudioCodec.OPUS ||
+                            it.mimeType.equals("audio/webm", ignoreCase = true)
+                        )
                 }
             } else {
                 audioCandidates.filter {

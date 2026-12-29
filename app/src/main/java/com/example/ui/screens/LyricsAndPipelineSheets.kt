@@ -5,10 +5,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -18,6 +24,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +65,9 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.IconButton
+import com.example.data.model.FidelityTier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1071,6 +1082,41 @@ fun ExpandedLyricsDialog(
     }
 }
 
+private data class FidelityVisualStyle(
+    val ringColor: Color,
+    val pillTextColor: Color,
+    val captionColor: Color
+)
+
+private fun fidelityStyleFor(tier: FidelityTier): FidelityVisualStyle = when (tier) {
+    FidelityTier.BIT_PERFECT -> FidelityVisualStyle(
+        ringColor = Color(0xFF7BE09B),
+        pillTextColor = Color(0xFF8EF0AC),
+        captionColor = Color(0xFF7CE09B)
+    )
+    FidelityTier.DIRECT_OUTPUT -> FidelityVisualStyle(
+        ringColor = Color(0xFF69C9FF),
+        pillTextColor = Color(0xFF8AD7FF),
+        captionColor = Color(0xFF69C9FF)
+    )
+    FidelityTier.ORIGINAL_QUALITY -> FidelityVisualStyle(
+        ringColor = Color(0xFFF0F3F8),
+        pillTextColor = Color(0xFFE6EBF2),
+        captionColor = Color(0xFFD5DCE5)
+    )
+    FidelityTier.BLUETOOTH -> FidelityVisualStyle(
+        ringColor = Color(0xFF9EB2FF),
+        pillTextColor = Color(0xFFB5C5FF),
+        captionColor = Color(0xFF9EB2FF)
+    )
+    FidelityTier.MODIFIED -> FidelityVisualStyle(
+        ringColor = Color(0xFFF4B25A),
+        pillTextColor = Color(0xFFFFC97A),
+        captionColor = Color(0xFFF4B25A)
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioPipelineInspectorDialog(
     pipelineState: AudioPipelineState,
@@ -1085,16 +1131,27 @@ fun AudioPipelineInspectorDialog(
     onOpenAudioSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    val greenAccent = Color(0xFF58C472)
-    val greenPillText = Color(0xFF7BE092)
     val mutedLabel = Color(0xFF9EA5B0)
     val sectionHeaderColor = Color(0xFF98A0AB)
     val dividerColor = Color.White.copy(alpha = 0.09f)
+    val tierStyle = fidelityStyleFor(pipelineState.fidelityTier)
+    val scoreColor = tierStyle.ringColor
+    var showFidelityGuide by remember { mutableStateOf(false) }
 
-    val scoreColor = when {
-        pipelineState.fidelityScore >= 85 -> greenAccent
-        pipelineState.fidelityScore >= 65 -> Color(0xFFE9B949)
-        else -> Color(0xFFEB7566)
+    val pulseProgress = if (reduceAnimation) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "pipeline_running_light")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "pipeline_pulse_phase"
+        )
+        animated
     }
 
     val outputIcon = when {
@@ -1103,7 +1160,9 @@ fun AudioPipelineInspectorDialog(
         else -> Icons.Filled.Speaker
     }
 
-    BackHandler { onDismiss() }
+    BackHandler {
+        if (showFidelityGuide) showFidelityGuide = false else onDismiss()
+    }
 
     Box(
         modifier = Modifier
@@ -1118,12 +1177,12 @@ fun AudioPipelineInspectorDialog(
     ) {
         Surface(
             color = Color(0xFF1F2227).copy(alpha = 0.96f),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 460.dp)
-                .heightIn(max = 660.dp)
+                .fillMaxWidth(0.84f)
+                .widthIn(max = 356.dp)
+                .heightIn(max = 620.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1135,7 +1194,7 @@ fun AudioPipelineInspectorDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 22.dp, bottom = 18.dp),
+                        .padding(top = 18.dp, bottom = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Centered Header
@@ -1143,7 +1202,7 @@ fun AudioPipelineInspectorDialog(
                         text = stringResource(R.string.audio_pipeline_title),
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 21.sp
+                            fontSize = 18.sp
                         ),
                         color = Color.White,
                         textAlign = TextAlign.Center
@@ -1151,43 +1210,47 @@ fun AudioPipelineInspectorDialog(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(R.string.audio_pipeline_subtitle),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = mutedLabel,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     // Scrollable body
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .padding(horizontal = 18.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp),
+                            .padding(horizontal = 14.dp),
+                        contentPadding = PaddingValues(bottom = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        // Fidelity Card
+                        // Fidelity Card (tap to open Fidelity Guide)
                         item {
                             Surface(
                                 color = Color.White.copy(alpha = 0.06f),
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                                modifier = Modifier.fillMaxWidth()
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showFidelityGuide = true }
+                                    .testTag("audio_pipeline_fidelity_card")
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .padding(start = 12.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     // Circular Fidelity Gauge
                                     Box(
-                                        modifier = Modifier.size(68.dp),
+                                        modifier = Modifier.size(58.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val strokePx = 6.dp.toPx()
+                                            val strokePx = 5.dp.toPx()
                                             val inset = strokePx / 2f
                                             val arcSize = Size(size.width - strokePx, size.height - strokePx)
                                             val arcTopLeft = Offset(inset, inset)
@@ -1216,69 +1279,85 @@ fun AudioPipelineInspectorDialog(
                                                 text = "${pipelineState.fidelityScore}",
                                                 style = MaterialTheme.typography.titleMedium.copy(
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 18.sp
+                                                    fontSize = 15.sp
                                                 ),
                                                 color = Color.White
                                             )
                                             Text(
                                                 text = "/100",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                                 color = mutedLabel
                                             )
                                         }
                                     }
 
-                                    Spacer(Modifier.width(16.dp))
+                                    Spacer(Modifier.width(12.dp))
 
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
                                             text = stringResource(R.string.audio_pipeline_fidelity_label),
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                letterSpacing = 1.2.sp,
+                                                letterSpacing = 1.1.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                fontSize = 10.5.sp
+                                                fontSize = 9.5.sp
                                             ),
                                             color = mutedLabel
                                         )
                                         Text(
-                                            text = pipelineState.badge.label,
+                                            text = pipelineState.fidelityTitle,
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
-                                                fontSize = 18.sp
+                                                fontSize = 15.sp,
+                                                lineHeight = 18.sp
                                             ),
                                             color = Color.White
                                         )
-                                        Surface(
-                                            color = scoreColor.copy(alpha = 0.16f),
-                                            border = BorderStroke(1.dp, scoreColor.copy(alpha = 0.42f)),
-                                            shape = RoundedCornerShape(999.dp)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Text(
+                                            FidelityPillBadge(
                                                 text = pipelineState.fidelityPillLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 11.sp
-                                                ),
-                                                color = if (pipelineState.fidelityScore >= 85) greenPillText else scoreColor,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                                accentColor = scoreColor,
+                                                textColor = tierStyle.pillTextColor
                                             )
+                                            pipelineState.fidelitySecondaryPill?.let { secondary ->
+                                                FidelityPillBadge(
+                                                    text = secondary,
+                                                    accentColor = scoreColor,
+                                                    textColor = tierStyle.pillTextColor
+                                                )
+                                            }
                                         }
+                                    }
+
+                                    IconButton(
+                                        onClick = { showFidelityGuide = true },
+                                        modifier = Modifier.testTag("audio_pipeline_fidelity_info_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = stringResource(R.string.cd_fidelity_guide),
+                                            tint = mutedLabel,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
 
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(8.dp))
 
                             Text(
                                 text = pipelineState.fidelityCaption,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                color = mutedLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = tierStyle.captionColor,
                                 modifier = Modifier.padding(horizontal = 4.dp)
                             )
 
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                         }
 
                         // 1. TRACK INFO
@@ -1290,6 +1369,10 @@ fun AudioPipelineInspectorDialog(
                                 labelColor = mutedLabel,
                                 dividerColor = dividerColor,
                                 showConnectorBelow = true,
+                                pulseProgress = pulseProgress,
+                                stageIndex = 0,
+                                pulseColor = scoreColor,
+                                reduceAnimation = reduceAnimation,
                                 rows = listOf(
                                     "Source:" to pipelineState.sourceLabel,
                                     "Format:" to pipelineState.formatLabel,
@@ -1311,6 +1394,10 @@ fun AudioPipelineInspectorDialog(
                                 labelColor = mutedLabel,
                                 dividerColor = dividerColor,
                                 showConnectorBelow = true,
+                                pulseProgress = pulseProgress,
+                                stageIndex = 1,
+                                pulseColor = scoreColor,
+                                reduceAnimation = reduceAnimation,
                                 rows = listOf(
                                     "Decoder Name:" to pipelineState.decoderName
                                 )
@@ -1326,6 +1413,10 @@ fun AudioPipelineInspectorDialog(
                                 labelColor = mutedLabel,
                                 dividerColor = dividerColor,
                                 showConnectorBelow = true,
+                                pulseProgress = pulseProgress,
+                                stageIndex = 2,
+                                pulseColor = scoreColor,
+                                reduceAnimation = reduceAnimation,
                                 rows = listOf(
                                     "I/O Rate:" to pipelineState.resamplerIoRate,
                                     "Type:" to pipelineState.resamplerType,
@@ -1344,6 +1435,10 @@ fun AudioPipelineInspectorDialog(
                                 labelColor = mutedLabel,
                                 dividerColor = dividerColor,
                                 showConnectorBelow = true,
+                                pulseProgress = pulseProgress,
+                                stageIndex = 3,
+                                pulseColor = scoreColor,
+                                reduceAnimation = reduceAnimation,
                                 rows = listOf(
                                     "PCM Format:" to pipelineState.dspPcmFormat,
                                     "Sample Rate:" to pipelineState.dspSampleRate,
@@ -1363,6 +1458,10 @@ fun AudioPipelineInspectorDialog(
                                 labelColor = mutedLabel,
                                 dividerColor = dividerColor,
                                 showConnectorBelow = false,
+                                pulseProgress = pulseProgress,
+                                stageIndex = 4,
+                                pulseColor = scoreColor,
+                                reduceAnimation = reduceAnimation,
                                 rows = listOf(
                                     "Device Name:" to pipelineState.outputDeviceName,
                                     "Route:" to pipelineState.outputRoute,
@@ -1374,14 +1473,14 @@ fun AudioPipelineInspectorDialog(
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     // Pinned bottom action buttons: Audio Settings | Done
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
                             onClick = {
@@ -1396,7 +1495,7 @@ fun AudioPipelineInspectorDialog(
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp),
+                            contentPadding = PaddingValues(vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -1404,6 +1503,7 @@ fun AudioPipelineInspectorDialog(
                         ) {
                             Text(
                                 text = stringResource(R.string.audio_pipeline_settings_btn),
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1
                             )
@@ -1415,7 +1515,7 @@ fun AudioPipelineInspectorDialog(
                                 contentColor = Color(0xFF15181C)
                             ),
                             shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp),
+                            contentPadding = PaddingValues(vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -1423,6 +1523,7 @@ fun AudioPipelineInspectorDialog(
                         ) {
                             Text(
                                 text = stringResource(R.string.action_done),
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
@@ -1431,6 +1532,35 @@ fun AudioPipelineInspectorDialog(
                 }
             }
         }
+    }
+
+    if (showFidelityGuide) {
+        AudioFidelityGuideDialog(
+            onDismiss = { showFidelityGuide = false }
+        )
+    }
+}
+
+@Composable
+private fun FidelityPillBadge(
+    text: String,
+    accentColor: Color,
+    textColor: Color
+) {
+    Surface(
+        color = accentColor.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.sp
+            ),
+            color = textColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+        )
     }
 }
 
@@ -1442,61 +1572,127 @@ private fun PipelineTimelineSection(
     labelColor: Color,
     dividerColor: Color,
     showConnectorBelow: Boolean,
+    pulseProgress: Float,
+    stageIndex: Int,
+    pulseColor: Color,
+    reduceAnimation: Boolean,
     rows: List<Pair<String, String>>
 ) {
+    // Stagger running light cleanly across the 4 connector segments
+    val stageCount = 4f
+    val localPhase = ((pulseProgress * stageCount) - stageIndex).coerceIn(-0.4f, 1.4f)
+    val nodeGlow = if (!reduceAnimation && localPhase in -0.25f..0.25f) {
+        1f - kotlin.math.abs(localPhase) / 0.25f
+    } else {
+        0f
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
     ) {
-        // Left timeline node + vertical line
+        // Left timeline node + animated running-light vertical connector
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.width(32.dp)
+            modifier = Modifier.width(28.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(25.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .background(
+                        lerp(
+                            Color.White.copy(alpha = 0.08f),
+                            pulseColor.copy(alpha = 0.30f),
+                            nodeGlow
+                        )
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = header,
-                    tint = Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier.size(15.dp)
+                    tint = lerp(
+                        Color.White.copy(alpha = 0.78f),
+                        pulseColor,
+                        nodeGlow
+                    ),
+                    modifier = Modifier.size(13.5.dp)
                 )
             }
             if (showConnectorBelow) {
-                Box(
+                Canvas(
                     modifier = Modifier
-                        .width(1.5.dp)
+                        .width(8.dp)
                         .weight(1f)
-                        .padding(vertical = 4.dp)
-                        .background(Color.White.copy(alpha = 0.14f))
-                )
+                        .padding(vertical = 3.dp)
+                ) {
+                    val centerX = size.width / 2f
+                    val trackWidth = 1.6.dp.toPx()
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.14f),
+                        start = Offset(centerX, 0f),
+                        end = Offset(centerX, size.height),
+                        strokeWidth = trackWidth,
+                        cap = StrokeCap.Round
+                    )
+                    if (!reduceAnimation && localPhase in -0.35f..1.35f && size.height > 4f) {
+                        val headY = (localPhase * size.height).coerceIn(0f, size.height)
+                        val beamHalf = (size.height * 0.28f).coerceIn(10.dp.toPx(), 34.dp.toPx())
+                        val segStart = (headY - beamHalf).coerceAtLeast(0f)
+                        val segEnd = (headY + beamHalf * 0.35f).coerceAtMost(size.height)
+                        if (segEnd > segStart) {
+                            drawLine(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        pulseColor.copy(alpha = 0.92f),
+                                        Color.White.copy(alpha = 0.95f),
+                                        Color.Transparent
+                                    ),
+                                    startY = segStart,
+                                    endY = segEnd
+                                ),
+                                start = Offset(centerX, segStart),
+                                end = Offset(centerX, segEnd),
+                                strokeWidth = 2.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawCircle(
+                                color = pulseColor.copy(alpha = 0.32f),
+                                radius = 4.dp.toPx(),
+                                center = Offset(centerX, headY)
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.95f),
+                                radius = 1.6.dp.toPx(),
+                                center = Offset(centerX, headY)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
 
         // Right section header + key-value rows
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(bottom = if (showConnectorBelow) 14.dp else 4.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(bottom = if (showConnectorBelow) 11.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = header,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    letterSpacing = 1.0.sp,
+                    letterSpacing = 0.9.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp
+                    fontSize = 10.sp
                 ),
                 color = headerColor,
-                modifier = Modifier.padding(top = 5.dp, bottom = 3.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
             )
             rows.forEach { (label, value) ->
                 Text(
@@ -1510,13 +1706,13 @@ private fun PipelineTimelineSection(
                         }
                     },
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
                     )
                 )
             }
             if (showConnectorBelow) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1527,4 +1723,271 @@ private fun PipelineTimelineSection(
         }
     }
 }
+
+private data class FidelityGuideItem(
+    val tier: FidelityTier,
+    val score: Int,
+    val pills: List<String>,
+    val titleRes: Int,
+    val captionRes: Int,
+    val note1Res: Int,
+    val note2Res: Int
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AudioFidelityGuideDialog(
+    onDismiss: () -> Unit
+) {
+    val items = remember {
+        listOf(
+            FidelityGuideItem(
+                tier = FidelityTier.BIT_PERFECT,
+                score = 100,
+                pills = listOf("Direct USB", "Native DSD", "USB DoP", "Android 14+ USB", "Direct PCM", "AAudio Exclusive"),
+                titleRes = R.string.fidelity_tier_bit_perfect_title,
+                captionRes = R.string.fidelity_tier_bit_perfect_caption,
+                note1Res = R.string.fidelity_tier_bit_perfect_note_1,
+                note2Res = R.string.fidelity_tier_bit_perfect_note_2
+            ),
+            FidelityGuideItem(
+                tier = FidelityTier.DIRECT_OUTPUT,
+                score = 100,
+                pills = listOf("Direct USB (Host-paced)", "Wired Hi-Res", "HDMI Hi-Res", "USB Audio"),
+                titleRes = R.string.fidelity_tier_direct_title,
+                captionRes = R.string.fidelity_tier_direct_caption,
+                note1Res = R.string.fidelity_tier_direct_note_1,
+                note2Res = R.string.fidelity_tier_direct_note_2
+            ),
+            FidelityGuideItem(
+                tier = FidelityTier.ORIGINAL_QUALITY,
+                score = 100,
+                pills = listOf("Standard Output"),
+                titleRes = R.string.fidelity_tier_original_title,
+                captionRes = R.string.fidelity_tier_original_caption,
+                note1Res = R.string.fidelity_tier_original_note_1,
+                note2Res = R.string.fidelity_tier_original_note_2
+            ),
+            FidelityGuideItem(
+                tier = FidelityTier.BLUETOOTH,
+                score = 88,
+                pills = listOf("Bluetooth"),
+                titleRes = R.string.fidelity_tier_bt_title,
+                captionRes = R.string.fidelity_tier_bt_caption,
+                note1Res = R.string.fidelity_tier_bt_note_1,
+                note2Res = R.string.fidelity_tier_bt_note_2
+            ),
+            FidelityGuideItem(
+                tier = FidelityTier.MODIFIED,
+                score = 92,
+                pills = listOf("Modified", "Converted"),
+                titleRes = R.string.fidelity_tier_modified_title,
+                captionRes = R.string.fidelity_tier_modified_caption,
+                note1Res = R.string.fidelity_tier_modified_note_1,
+                note2Res = R.string.fidelity_tier_modified_note_2
+            )
+        )
+    }
+
+    BackHandler { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFF0D1117),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
+                .heightIn(max = 680.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .testTag("audio_fidelity_guide_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 18.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.fidelity_guide_title),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    ),
+                    color = Color.White
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.fidelity_guide_subtitle),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    color = Color(0xFF8B949E)
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(items) { _, item ->
+                        val style = fidelityStyleFor(item.tier)
+                        Surface(
+                            color = Color(0xFF151B23),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Ring score gauge matching the reference photo
+                                Box(
+                                    modifier = Modifier.size(62.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val strokePx = 6.dp.toPx()
+                                        val inset = strokePx / 2f
+                                        val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                                        val arcTopLeft = Offset(inset, inset)
+                                        drawArc(
+                                            color = Color.White.copy(alpha = 0.14f),
+                                            startAngle = -90f,
+                                            sweepAngle = 360f,
+                                            useCenter = false,
+                                            topLeft = arcTopLeft,
+                                            size = arcSize,
+                                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                        )
+                                        drawArc(
+                                            color = style.ringColor,
+                                            startAngle = -90f,
+                                            sweepAngle = (item.score / 100f) * 360f,
+                                            useCenter = false,
+                                            topLeft = arcTopLeft,
+                                            size = arcSize,
+                                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${item.score}",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 19.sp
+                                        ),
+                                        color = Color.White
+                                    )
+                                }
+
+                                Spacer(Modifier.width(12.dp))
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        item.pills.forEach { pill ->
+                                            FidelityPillBadge(
+                                                text = pill,
+                                                accentColor = style.ringColor,
+                                                textColor = style.pillTextColor
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(1.dp))
+                                    Text(
+                                        text = stringResource(item.titleRes),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp
+                                        ),
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = stringResource(item.captionRes),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = style.captionColor
+                                    )
+                                    Spacer(Modifier.height(1.dp))
+                                    Text(
+                                        text = "• ${stringResource(item.note1Res)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp
+                                        ),
+                                        color = Color(0xFFB3BCC8)
+                                    )
+                                    Text(
+                                        text = "• ${stringResource(item.note2Res)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp
+                                        ),
+                                        color = Color(0xFFB3BCC8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = stringResource(R.string.fidelity_guide_footer),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = Color(0xFF7D8590),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFE6E9EE),
+                        contentColor = Color(0xFF15181C)
+                    ),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("fidelity_guide_done_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_done),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
 

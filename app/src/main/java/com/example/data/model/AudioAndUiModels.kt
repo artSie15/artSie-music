@@ -324,15 +324,27 @@ data class LookAheadEntry(
 )
 
 @Serializable
+enum class FidelityTier {
+    BIT_PERFECT,
+    DIRECT_OUTPUT,
+    ORIGINAL_QUALITY,
+    BLUETOOTH,
+    MODIFIED
+}
+
+@Serializable
 data class AudioPipelineState(
     val sourceStage: PipelineStage = PipelineStage("Source", "Idle", "—"),
     val decoderStage: PipelineStage = PipelineStage("Decoder", "Standby", "PCM Float"),
     val dspStage: PipelineStage = PipelineStage("DSP", "Bit-Perfect Bypass", "0 dB Gain", isBypassed = true),
     val outputStage: PipelineStage = PipelineStage("Output", "Device Speaker", "24b/48kHz"),
     val badge: QualityBadge = QualityBadge.ORIGINAL_QUALITY,
-    val fidelityScore: Int = 92,
+    val fidelityTier: FidelityTier = FidelityTier.BIT_PERFECT,
+    val fidelityTitle: String = "Bit-Perfect",
+    val fidelityScore: Int = 100,
     val fidelityPillLabel: String = "Direct PCM",
-    val fidelityCaption: String = "Direct path to DAC • Matched rate & depth",
+    val fidelitySecondaryPill: String? = null,
+    val fidelityCaption: String = "Verified bit-perfect • Matched rate & depth",
     val usbDacConnected: Boolean = false,
     val usbDacName: String? = null,
     val activeSampleRateHz: Int = 48000,

@@ -14,6 +14,7 @@ import com.example.data.local.DacProfileDao
 import com.example.data.model.AudioCodec
 import com.example.data.model.AudioPipelineState
 import com.example.data.model.DacProfile
+import com.example.data.model.FidelityTier
 import com.example.data.model.LookAheadEntry
 import com.example.data.model.PipelineStage
 import com.example.data.model.QualityBadge
@@ -239,33 +240,56 @@ class AudioPipelineEngine(
 
         val targetRate = effectiveSampleRate.coerceAtMost(device.maxSampleRateHz)
         val targetBits = effectiveBitDepth.coerceAtMost(device.maxBitDepth)
-        val isRateMatched = targetRate == effectiveSampleRate && targetBits == effectiveBitDepth
+        val isResampled = targetRate != effectiveSampleRate
+        val isBitDepthReduced = targetBits < effectiveBitDepth
+        val isRateMatched = !isResampled && !isBitDepthReduced
         val rateChanged = (targetRate != lastSampleRateHz || targetBits != lastBitDepth)
         lastSampleRateHz = targetRate
         lastBitDepth = targetBits
 
+        val isBluetooth = device.typeLabel.contains("Bluetooth", ignoreCase = true) ||
+            device.typeLabel.contains("LE Audio", ignoreCase = true)
+        val isWired = device.typeLabel.contains("Wired", ignoreCase = true)
+        val isHdmi = device.typeLabel.contains("HDMI", ignoreCase = true)
         val dspActive = prefs.hasActiveStudioDsp
-        val isDirectPcmPath = !dspActive && isRateMatched && prefs.bitPerfectMode
+        val usbSwVolActive = device.isUsbDac && !prefs.directUsbDacEnabled && !dspActive
+        val isDirectPcmPath = !dspActive && isRateMatched && !isBluetooth && prefs.bitPerfectMode
         val isBitPerfect = isDirectPcmPath &&
-            (effectiveCodec.isLossless || device.typeLabel.contains("Wired") || device.isUsbDac)
+            !usbSwVolActive &&
+            (device.isUsbDac || isWired || effectiveCodec.isLossless)
+
+        val deductions = buildList {
+            if (isBitDepthReduced) add("Bit-depth reduced (-12)" to 12)
+            if (isResampled) add("Resampled (-8)" to 8)
+            if (dspActive) add("EQ / DSP (-8)" to 8)
+            if (usbSwVolActive) add("USB SW Vol (-4)" to 4)
+        }
+        val totalDeduction = deductions.sumOf { it.second }
+
+        val fidelityTier = when {
+            isBitPerfect -> FidelityTier.BIT_PERFECT
+            isBluetooth && deductions.isEmpty() -> FidelityTier.BLUETOOTH
+            deductions.isNotEmpty() -> FidelityTier.MODIFIED
+            device.isUsbDac || isHdmi || (isWired && (effectiveBitDepth >= 24 || effectiveSampleRate >= 88200)) ->
+                FidelityTier.DIRECT_OUTPUT
+            else -> FidelityTier.ORIGINAL_QUALITY
+        }
 
         val badge = when {
             upgraded -> QualityBadge.LOSSLESS_UPGRADED
-            isBitPerfect -> QualityBadge.BIT_PERFECT
-            effectiveCodec.isLossless || isRateMatched -> QualityBadge.ORIGINAL_QUALITY
+            fidelityTier == FidelityTier.BIT_PERFECT -> QualityBadge.BIT_PERFECT
+            fidelityTier == FidelityTier.DIRECT_OUTPUT || fidelityTier == FidelityTier.ORIGINAL_QUALITY ->
+                QualityBadge.ORIGINAL_QUALITY
             else -> QualityBadge.ADAPTIVE_MIX
         }
 
-        val fidelityScore = computeFidelityScore(
-            codec = effectiveCodec,
-            sampleRateHz = targetRate,
-            bitDepth = targetBits,
-            bitPerfect = isBitPerfect,
-            usbDac = device.isUsbDac,
-            upgraded = upgraded,
-            directPcm = isDirectPcmPath,
-            dspActive = dspActive
-        )
+        val fidelityScore = when (fidelityTier) {
+            FidelityTier.BIT_PERFECT,
+            FidelityTier.DIRECT_OUTPUT,
+            FidelityTier.ORIGINAL_QUALITY -> 100
+            FidelityTier.BLUETOOTH -> 88
+            FidelityTier.MODIFIED -> (100 - totalDeduction - if (isBluetooth) 12 else 0).coerceIn(40, 99)
+        }
 
         val lookAhead = upcomingTracks.take(prefs.losslessLookAheadCount.coerceIn(1, 3)).map { next ->
             val hasFlacUpgrade = prefs.seamlessQualityUpgrade && !next.upgradeFlacUri.isNullOrBlank()
@@ -374,17 +398,47 @@ class AudioPipelineEngine(
             !isRateMatched -> "No — Resampled"
             else -> "No — Mixer Path"
         }
-        val fidelityPillLabel = when {
-            isDirectPcmPath -> outputApi
-            dspActive -> "Studio DSP"
-            !isRateMatched -> "Resampled"
-            else -> "Standard"
+        val fidelityTitle = when (fidelityTier) {
+            FidelityTier.BIT_PERFECT -> "Bit-Perfect"
+            FidelityTier.DIRECT_OUTPUT -> "Direct Output / Original Quality"
+            FidelityTier.ORIGINAL_QUALITY -> "Original Quality"
+            FidelityTier.BLUETOOTH -> "High fidelity"
+            FidelityTier.MODIFIED -> "Reference / High fidelity"
         }
-        val fidelityCaption = when {
-            isDirectPcmPath -> "Direct path to DAC • Matched rate & depth"
-            dspActive -> "Signal shaped by active DSP • $dspSpec"
-            !isRateMatched -> "Sample rate matched to output device ($outRateStr)"
-            else -> "Standard Android audio mixer path"
+        val fidelityPillLabel = when (fidelityTier) {
+            FidelityTier.BIT_PERFECT -> when {
+                device.isUsbDac && prefs.directUsbDacEnabled -> "Direct USB"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && device.isUsbDac -> "Android 14+ USB"
+                else -> "Direct PCM"
+            }
+            FidelityTier.DIRECT_OUTPUT -> when {
+                device.isUsbDac -> "Direct USB (Host-paced)"
+                isHdmi -> "HDMI Hi-Res"
+                isWired -> "Wired Hi-Res"
+                else -> "USB Audio"
+            }
+            FidelityTier.ORIGINAL_QUALITY -> "Standard Output"
+            FidelityTier.BLUETOOTH -> "Bluetooth"
+            FidelityTier.MODIFIED -> "Modified"
+        }
+        val fidelitySecondaryPill = if (fidelityTier == FidelityTier.MODIFIED && (isBitDepthReduced || isResampled)) {
+            "Converted"
+        } else {
+            null
+        }
+        val fidelityCaption = when (fidelityTier) {
+            FidelityTier.BIT_PERFECT -> "Verified bit-perfect • Matched rate & depth"
+            FidelityTier.DIRECT_OUTPUT -> if (device.isUsbDac) {
+                "Direct USB • Host-paced • Handled by Android"
+            } else {
+                "Handled by Android"
+            }
+            FidelityTier.ORIGINAL_QUALITY -> "Handled by Android"
+            FidelityTier.BLUETOOTH -> "Bluetooth re-encodes PCM (-12)"
+            FidelityTier.MODIFIED -> buildList {
+                if (isBluetooth) add("Bluetooth re-encodes PCM (-12)")
+                deductions.forEach { add(it.first) }
+            }.joinToString(" • ").ifBlank { "Signal modified by active processing" }
         }
         val decodedPcmBits = if (effectiveCodec.isLossless) effectiveBitDepth else 16
         val activePcmBits = if (effectiveCodec.isLossless) targetBits else 16
@@ -414,8 +468,11 @@ class AudioPipelineEngine(
                 spec = "${targetBits}-bit / $outRateStr"
             ),
             badge = badge,
+            fidelityTier = fidelityTier,
+            fidelityTitle = fidelityTitle,
             fidelityScore = fidelityScore,
             fidelityPillLabel = fidelityPillLabel,
+            fidelitySecondaryPill = fidelitySecondaryPill,
             fidelityCaption = fidelityCaption,
             usbDacConnected = device.isUsbDac,
             usbDacName = device.takeIf { it.isUsbDac }?.name,

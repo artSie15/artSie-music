@@ -1,0 +1,6 @@
+when i search online and played it the video mode is shown but when i click it its not working the video is not showing maybe because it is in webm format? it is possible to play online a webm format just like mp4?
+in online tab if the opus tracks has no video only the artwork then the app read it as .opus format not webm, so the video mode button will not show up, but if the opus tracks has a video the app read it as ,webm so the video mode button will show up to switch video mode,
+if i download the opus audio it will save as .opus format not .webm.
+the download progress bar is restart a lot that's why the download is slowed, is it possible to not restart the download progress so it will improve the download speed?
+reduce the audio pipeline layout wide just like on the video reference,  and also add the running lights in the line just like the video reference,
+add this features see photo reference,

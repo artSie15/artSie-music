@@ -350,14 +350,28 @@ class PlaybackManager(
                 }
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
                 val artTrackOnly = isTrackArtTrackOnly(current)
-                val keepVideoForNext = false
+                val sameTrack = current?.id != null && current.id == _uiState.value.currentTrack?.id
+                val transitioningUri = mediaItem?.localConfiguration?.uri?.toString()
+                val expectedVideoUri = if (current != null) {
+                    resolvedVideoUrlById[current.id]
+                        ?: _uiState.value.activeVideoUri
+                        ?: current.videoStreamUrl?.takeIf { !InnerTubeClient.isWatchPageUrl(it) && it.isNotBlank() }
+                } else {
+                    null
+                }
+                val isSwappingSameTrackToVideo = sameTrack &&
+                    _uiState.value.isVideoModeActive &&
+                    !artTrackOnly &&
+                    (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
+                            (!expectedVideoUri.isNullOrBlank() && transitioningUri == expectedVideoUri)
+                        )
+                val keepVideoForNext = isSwappingSameTrackToVideo
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
                     current.hasDirectVideoContainer -> current.uri
-                    else -> resolvedVideoUrlById[current.id]
-                        ?: current.videoStreamUrl?.takeIf { !InnerTubeClient.isWatchPageUrl(it) && it.isNotBlank() }
+                    else -> expectedVideoUri
                 }
-                val sameTrack = current?.id != null && current.id == _uiState.value.currentTrack?.id
                 if (!sameTrack) {
                     videoQualitiesJob?.cancel()
                 }
@@ -440,16 +454,28 @@ class PlaybackManager(
                 artTrackOnlyVideoIds.add(current.id)
                 resolvedVideoUrlById.remove(current.id)
                 val wasVideoActive = _uiState.value.isVideoModeActive
+                val normalizedTrack = if (current.codec == AudioCodec.WEBM || current.codec == AudioCodec.OPUS) {
+                    val base = current.fileName.substringBeforeLast('.', current.title.take(40)).ifBlank { current.title.take(40) }
+                    val opusTrack = current.copy(codec = AudioCodec.OPUS, fileName = "$base.opus", videoStreamUrl = null)
+                    updateQueueTrackAt(_uiState.value.currentIndex, opusTrack)
+                    opusTrack
+                } else {
+                    current
+                }
                 if (wasVideoActive && !current.hasDirectVideoContainer) {
                     fallBackVideoToAudio(
-                        track = current,
+                        track = normalizedTrack,
                         index = _uiState.value.currentIndex,
                         resumePosMs = player.currentPosition.coerceAtLeast(0L),
                         message = "Album cover only — no music video available."
                     )
-                    _uiState.value = _uiState.value.copy(isCurrentTrackArtTrackOnly = true)
+                    _uiState.value = _uiState.value.copy(
+                        currentTrack = normalizedTrack,
+                        isCurrentTrackArtTrackOnly = true
+                    )
                 } else {
                     _uiState.value = _uiState.value.copy(
+                        currentTrack = normalizedTrack,
                         isVideoModeActive = false,
                         isLoadingVideo = false,
                         activeVideoUri = null,
@@ -1191,10 +1217,23 @@ class PlaybackManager(
         StreamCacheProvider.computeCacheKey(extractVideoId(track), effectiveUri)?.let { cacheKey ->
             builder.setCustomCacheKey(cacheKey)
         }
-        // Only tag HLS when the effective URI is actually an HLS stream (prevents ParserException
-        // when switching between HLS audio and progressive MP4 video, or vice versa).
-        if (InnerTubeClient.isHlsStreamUrl(effectiveUri) || (!isPlayingVideoOverride && track.codec == AudioCodec.HLS)) {
-            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        // Explicitly tag MIME type for HLS and extensionless GoogleVideo WebM/MP4 streams so
+        // Media3 selects the exact extractor (Matroska/WebM, MP4, or HLS) immediately.
+        val queryMime = runCatching {
+            Uri.parse(effectiveUri).getQueryParameter("mime")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.US)
+        }.getOrNull().orEmpty()
+        val cleanPath = effectiveUri.substringBefore('?').substringBefore('#').lowercase(java.util.Locale.US)
+        when {
+            InnerTubeClient.isHlsStreamUrl(effectiveUri) || (!isPlayingVideoOverride && track.codec == AudioCodec.HLS) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            queryMime == "video/webm" || (isPlayingVideoOverride && cleanPath.endsWith(".webm")) ->
+                builder.setMimeType(MimeTypes.VIDEO_WEBM)
+            queryMime == "video/mp4" || (isPlayingVideoOverride && cleanPath.endsWith(".mp4")) ->
+                builder.setMimeType(MimeTypes.VIDEO_MP4)
+            queryMime == "audio/webm" ->
+                builder.setMimeType(MimeTypes.AUDIO_WEBM)
+            queryMime == "audio/mp4" ->
+                builder.setMimeType(MimeTypes.AUDIO_MP4)
         }
         return builder.build()
     }
@@ -1695,7 +1734,16 @@ class PlaybackManager(
                 .takeIf { it >= 0 } ?: latestState.currentIndex
             if (resolved != null && videoUrl != null && isTrackArtTrackOnly(track)) {
                 resolvedVideoUrlById.remove(track.id)
+                val normalizedTrack = if (track.codec == AudioCodec.WEBM || track.codec == AudioCodec.OPUS) {
+                    val base = track.fileName.substringBeforeLast('.', track.title.take(40)).ifBlank { track.title.take(40) }
+                    val opusTrack = track.copy(codec = AudioCodec.OPUS, fileName = "$base.opus", videoStreamUrl = null)
+                    updateQueueTrackAt(liveIdx, opusTrack)
+                    opusTrack
+                } else {
+                    track
+                }
                 _uiState.value = _uiState.value.copy(
+                    currentTrack = normalizedTrack,
                     isVideoModeActive = false,
                     isLoadingVideo = false,
                     activeVideoUri = null,

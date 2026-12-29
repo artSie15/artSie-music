@@ -193,6 +193,7 @@ object DownloadTemplateEngine {
         if (baseMime.isNotBlank() && baseMime != "application/octet-stream" && baseMime != "binary/octet-stream") {
             when {
                 baseMime.contains("flac") -> return "flac" to "audio/flac"
+                baseMime.contains("webm") && (codec == AudioCodec.OPUS || baseMime.contains("opus")) -> return "opus" to "audio/ogg"
                 baseMime.contains("webm") -> return "webm" to "audio/webm"
                 baseMime.contains("opus") -> return "opus" to "audio/ogg"
                 baseMime == "audio/ogg" || baseMime == "application/ogg" -> return "ogg" to "audio/ogg"
@@ -1081,20 +1082,21 @@ class DownloadManager(
                     val onProgress: suspend (Int) -> Unit = { pct ->
                         control.checkActive()
                         val clamped = pct.coerceIn(0, 99)
-                        control.lastProgress = clamped
+                        val monotonic = maxOf(lastReportedPct, clamped)
+                        control.lastProgress = monotonic
                         val now = System.currentTimeMillis()
-                        if (clamped != lastReportedPct && (clamped - lastReportedPct >= 2 || clamped < lastReportedPct || now - lastReportMs >= 300L)) {
-                            lastReportedPct = clamped
+                        if (monotonic > lastReportedPct && (monotonic - lastReportedPct >= 1 || now - lastReportMs >= 200L || monotonic >= 99)) {
+                            lastReportedPct = monotonic
                             lastReportMs = now
-                            currentTask = currentTask.copy(progressPercent = clamped, status = DownloadStatus.DOWNLOADING)
+                            currentTask = currentTask.copy(progressPercent = monotonic, status = DownloadStatus.DOWNLOADING)
                             control.currentTask = currentTask
-                            downloadDao.updateProgress(taskId, clamped, DownloadStatus.DOWNLOADING, null)
-                            if (now - lastNotifMs >= 450L || clamped >= 99) {
+                            downloadDao.updateProgress(taskId, monotonic, DownloadStatus.DOWNLOADING, null)
+                            if (now - lastNotifMs >= 450L || monotonic >= 99) {
                                 lastNotifMs = now
                                 updateDownloadNotification(
                                     task = currentTask,
                                     status = DownloadStatus.DOWNLOADING,
-                                    progress = clamped
+                                    progress = monotonic
                                 )
                             }
                         }
@@ -1173,7 +1175,7 @@ class DownloadManager(
                             displayDest = finalDisplayDest
                             currentTask = currentTask.copy(
                                 destinationPath = finalDisplayDest,
-                                progressPercent = 4
+                                progressPercent = lastReportedPct.coerceAtLeast(4)
                             )
                             control.currentTask = currentTask
                             downloadDao.upsertTask(currentTask)
@@ -1244,7 +1246,11 @@ class DownloadManager(
                         }
 
                         val magicCodec = if (options.isVideo) null else detectCodecFromMagic(sniffedBytes)
-                        val effectiveCodec = magicCodec ?: opened.resolvedTrack.codec
+                        val effectiveCodec = when {
+                            magicCodec == AudioCodec.WEBM && opened.resolvedTrack.codec == AudioCodec.OPUS -> AudioCodec.OPUS
+                            magicCodec != null -> magicCodec
+                            else -> opened.resolvedTrack.codec
+                        }
                         val serverMime = opened.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
                         val hasConcreteServerMime = serverMime.isNotBlank() &&
                             serverMime != "application/octet-stream" &&
@@ -1267,7 +1273,7 @@ class DownloadManager(
                             }
                             magicCodec != null -> {
                                 DownloadTemplateEngine.resolveExtensionAndMime(
-                                    codec = magicCodec,
+                                    codec = effectiveCodec,
                                     contentType = null,
                                     url = "",
                                     fallbackFileName = "",
@@ -1302,7 +1308,7 @@ class DownloadManager(
                             displayDest = finalDisplayDest
                             currentTask = currentTask.copy(
                                 destinationPath = finalDisplayDest,
-                                progressPercent = 5
+                                progressPercent = lastReportedPct.coerceAtLeast(5)
                             )
                             control.currentTask = currentTask
                             downloadDao.upsertTask(currentTask)
@@ -1574,21 +1580,48 @@ class DownloadManager(
                 pruneStaleTempFiles(tmpDir, stamp)
                 File(tmpDir, "aud_dl_$stamp.$tmpExt")
             }
+            val previousStreamUrl = control?.activeStreamUrl
             if (control != null) {
+                if (existingResumeFile == null && previousStreamUrl != null && previousStreamUrl != candidate.streamUrl && tmpAudio.exists()) {
+                    runCatching { deletePartialWithSidecar(tmpAudio) }
+                }
                 control.activePartialPath = tmpAudio.absolutePath
                 control.activeStreamUrl = candidate.streamUrl
             }
             try {
                 control?.checkActive()
-                downloadDirectToTempFile(
-                    url = candidate.streamUrl,
-                    target = tmpAudio,
-                    isVideo = false,
-                    knownHintBytes = candidate.estimatedSizeBytes,
-                    allowResume = existingResumeFile != null,
-                    control = control
-                ) { frac ->
-                    onProgress((4 + (frac * 88f)).toInt().coerceIn(4, 92))
+                val allowResumeThisAttempt = existingResumeFile != null ||
+                    (tmpAudio.exists() && tmpAudio.length() > 0L && previousStreamUrl == candidate.streamUrl)
+                val maxFractionScaled = AtomicInteger(0)
+                var retrySameUrlOnce = true
+                while (true) {
+                    try {
+                        downloadDirectToTempFile(
+                            url = candidate.streamUrl,
+                            target = tmpAudio,
+                            isVideo = false,
+                            knownHintBytes = candidate.estimatedSizeBytes,
+                            allowResume = allowResumeThisAttempt || (tmpAudio.exists() && tmpAudio.length() > 0L),
+                            control = control
+                        ) { frac ->
+                            val scaled = (frac * 1000f).toInt().coerceIn(0, 1000)
+                            val prev = maxFractionScaled.get()
+                            if (scaled > prev) {
+                                maxFractionScaled.compareAndSet(prev, scaled)
+                                onProgress((4 + (scaled * 88f / 1000f)).toInt().coerceIn(4, 92))
+                            }
+                        }
+                        break
+                    } catch (ioe: IOException) {
+                        control?.checkActive()
+                        if (retrySameUrlOnce && tmpAudio.exists() && tmpAudio.length() > 0L) {
+                            retrySameUrlOnce = false
+                            logger.log("Downloads", "Resuming audio stream for ${track.title} from ${tmpAudio.length()} bytes")
+                            delay(retryBackoffMs(0))
+                            continue
+                        }
+                        throw ioe
+                    }
                 }
                 val sniffed = readFileMagicBytes(tmpAudio)
                 if (sniffed.isEmpty()) {
@@ -1605,10 +1638,19 @@ class DownloadManager(
                 }
 
                 val magicCodec = detectCodecFromMagic(sniffed)
-                val effectiveCodec = magicCodec ?: candidate.codec
+                val isOpusCandidate = candidate.codec == AudioCodec.OPUS ||
+                    candidate.ext.equals("opus", ignoreCase = true) ||
+                    candidate.container.equals("OPUS", ignoreCase = true) ||
+                    candidate.codecLabel.equals("Opus", ignoreCase = true) ||
+                    track.codec == AudioCodec.OPUS
+                val effectiveCodec = when {
+                    magicCodec == AudioCodec.WEBM && isOpusCandidate -> AudioCodec.OPUS
+                    magicCodec != null -> magicCodec
+                    else -> candidate.codec
+                }
                 val (actualExt, actualMime) = when {
                     magicCodec != null -> DownloadTemplateEngine.resolveExtensionAndMime(
-                        codec = magicCodec,
+                        codec = effectiveCodec,
                         contentType = null,
                         url = "",
                         fallbackFileName = "",
@@ -2629,7 +2671,10 @@ class DownloadManager(
                                 val isMatching = if (vidMagic.first == "mp4") {
                                     opt.ext.equals("m4a", ignoreCase = true)
                                 } else {
-                                    opt.ext.equals("webm", ignoreCase = true) || opt.mimeType.equals("audio/webm", ignoreCase = true)
+                                    opt.ext.equals("webm", ignoreCase = true) ||
+                                        opt.ext.equals("opus", ignoreCase = true) ||
+                                        opt.codec == AudioCodec.OPUS ||
+                                        opt.mimeType.equals("audio/webm", ignoreCase = true)
                                 }
                                 isMatching && opt.streamUrl !in triedAudioUrls
                             }
@@ -2989,6 +3034,14 @@ class DownloadManager(
                                 )
                                 val bodyLen = body.contentLength()
                                 if (!isPartialChunk && startForAttempt > 0L) {
+                                    // Avoid wiping partial progress and restarting from byte 0 when
+                                    // a range-capable strategy is still available to resume cleanly.
+                                    val hasRemainingRangeCandidate = (strategy.useRangeHeader || strategy.useQueryRange) &&
+                                        candidates.dropWhile { it != strategy }.drop(1).any { it.useRangeHeader || it.useQueryRange }
+                                    if (hasRemainingRangeCandidate) {
+                                        lastChunkErr = IOException("Server ignored byte range at offset $startForAttempt")
+                                        return@use
+                                    }
                                     output.flush()
                                     output.channel.truncate(0L)
                                     output.channel.position(0L)
@@ -3809,12 +3862,12 @@ class DownloadManager(
         private const val MAGIC_PEEK_BYTES = 64
         private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1000L
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
-        internal const val INITIAL_DOWNLOAD_CHUNK_BYTES = 512L * 1024L
-        internal const val STEADY_DOWNLOAD_CHUNK_BYTES = 3L * 1024L * 1024L
+        internal const val INITIAL_DOWNLOAD_CHUNK_BYTES = 1024L * 1024L
+        internal const val STEADY_DOWNLOAD_CHUNK_BYTES = 4L * 1024L * 1024L
         private const val PARALLEL_DOWNLOAD_THRESHOLD_BYTES = 1024L * 1024L
         private const val PARALLEL_MIN_REMAINING_BYTES = 512L * 1024L
-        private const val PARALLEL_MAX_WORKERS_DEFAULT = 4
-        private const val PARALLEL_MAX_WORKERS_VIDEO = 6
+        private const val PARALLEL_MAX_WORKERS_DEFAULT = 6
+        private const val PARALLEL_MAX_WORKERS_VIDEO = 8
         private val HARD_REDIRECT_HTTP_CODES = setOf(401, 403, 404, 410, 416)
         private val RETRYABLE_HTTP_CODES = setOf(401, 403, 404, 408, 410, 416, 429)
         private val CLEN_QUERY_REGEX = Regex("""(?:^|[?&])clen=(\d+)""")

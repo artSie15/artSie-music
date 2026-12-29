@@ -513,7 +513,22 @@ class YouTubeMusicRepository(
     }
 
     private fun applyResolvedAudioToTrack(track: Track, resolved: ResolvedAudioStream): Track {
-        val ext = when (resolved.codec) {
+        val vid = extractVideoId(track)
+        val cachedVideo = vid?.let { videoStreamCache[it] }
+        val hasRealCachedVideo = cachedVideo != null &&
+            !com.example.data.remote.YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(
+                cachedVideo.widthPx,
+                cachedVideo.heightPx
+            )
+        val effectiveCodec = when {
+            (resolved.codec == com.example.data.model.AudioCodec.OPUS ||
+                resolved.codec == com.example.data.model.AudioCodec.WEBM) && hasRealCachedVideo ->
+                com.example.data.model.AudioCodec.WEBM
+            resolved.codec == com.example.data.model.AudioCodec.WEBM && !resolved.isVideo ->
+                com.example.data.model.AudioCodec.OPUS
+            else -> resolved.codec
+        }
+        val ext = when (effectiveCodec) {
             com.example.data.model.AudioCodec.M4A -> "m4a"
             com.example.data.model.AudioCodec.WEBM -> "webm"
             com.example.data.model.AudioCodec.OPUS -> "opus"
@@ -523,12 +538,12 @@ class YouTubeMusicRepository(
         }
         val baseName = track.fileName.substringBeforeLast('.', track.title.take(40)).ifBlank { track.title.take(40) }
         val resolvedSampleRate = when {
-            resolved.codec == com.example.data.model.AudioCodec.M4A && track.sampleRateHz == 48000 -> 44100
+            effectiveCodec == com.example.data.model.AudioCodec.M4A && track.sampleRateHz == 48000 -> 44100
             else -> track.sampleRateHz
         }
         return track.copy(
             uri = resolved.url,
-            codec = resolved.codec,
+            codec = effectiveCodec,
             bitrateKbps = resolved.bitrateKbps.takeIf { it > 0 } ?: track.bitrateKbps,
             sampleRateHz = resolvedSampleRate,
             fileName = "$baseName.$ext"

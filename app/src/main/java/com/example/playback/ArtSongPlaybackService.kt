@@ -207,13 +207,38 @@ class ArtSongPlaybackService : MediaLibraryService() {
                 val videoUri = mediaItem.localConfiguration?.uri?.toString()
                 val companion = VideoCompanionAudioRegistry.get(videoUri)
                     ?: return baseMediaSourceFactory.createMediaSource(mediaItem)
-                val videoSource = baseMediaSourceFactory.createMediaSource(mediaItem)
+                val videoItemToPlay = if (mediaItem.localConfiguration?.mimeType.isNullOrBlank() && !videoUri.isNullOrBlank()) {
+                    val vQueryMime = runCatching {
+                        Uri.parse(videoUri).getQueryParameter("mime")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.US)
+                    }.getOrNull().orEmpty()
+                    val vCleanPath = videoUri.substringBefore('?').substringBefore('#').lowercase(java.util.Locale.US)
+                    val explicitVideoMime = when {
+                        vQueryMime == "video/webm" || vCleanPath.endsWith(".webm") -> MimeTypes.VIDEO_WEBM
+                        vQueryMime == "video/mp4" || vCleanPath.endsWith(".mp4") -> MimeTypes.VIDEO_MP4
+                        else -> null
+                    }
+                    if (explicitVideoMime != null) {
+                        mediaItem.buildUpon().setMimeType(explicitVideoMime).build()
+                    } else {
+                        mediaItem
+                    }
+                } else {
+                    mediaItem
+                }
+                val videoSource = baseMediaSourceFactory.createMediaSource(videoItemToPlay)
                 val audioItemBuilder = MediaItem.Builder()
                     .setMediaId("${mediaItem.mediaId}_video_audio")
                     .setUri(Uri.parse(companion.url))
                 companion.cacheKey?.let { audioItemBuilder.setCustomCacheKey(it) }
-                if (companion.isHls) {
-                    audioItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                val aQueryMime = runCatching {
+                    Uri.parse(companion.url).getQueryParameter("mime")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.US)
+                }.getOrNull().orEmpty()
+                val aCleanPath = companion.url.substringBefore('?').substringBefore('#').lowercase(java.util.Locale.US)
+                when {
+                    companion.isHls -> audioItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                    aQueryMime == "audio/webm" || aCleanPath.endsWith(".webm") -> audioItemBuilder.setMimeType(MimeTypes.AUDIO_WEBM)
+                    aQueryMime == "audio/mp4" || aCleanPath.endsWith(".m4a") -> audioItemBuilder.setMimeType(MimeTypes.AUDIO_MP4)
+                    aQueryMime == "audio/ogg" || aCleanPath.endsWith(".opus") -> audioItemBuilder.setMimeType(MimeTypes.AUDIO_OPUS)
                 }
                 val audioSource = baseMediaSourceFactory.createMediaSource(audioItemBuilder.build())
                 return MergingMediaSource(/* adjustPeriodTimeOffsets = */ true, videoSource, audioSource)
