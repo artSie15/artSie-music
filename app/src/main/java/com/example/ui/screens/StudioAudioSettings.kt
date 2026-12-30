@@ -224,7 +224,7 @@ fun EqualizerAndSpatialSection(
     onUpdatePrefs: ((UserPreferences) -> UserPreferences) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val teal = MaterialTheme.colorScheme.secondary
+    val teal = MaterialTheme.colorScheme.primary
     val inAppEqEnabled = !prefs.useSystemEqualizer
     val bands = prefs.normalizedEqBands
 
@@ -666,7 +666,7 @@ fun EqualizerStudioDialog(
     onDismiss: () -> Unit,
     dynamicAmbientPalette: AmbientPalette? = null
 ) {
-    val teal = MaterialTheme.colorScheme.secondary
+    val teal = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val outlineColor = onSurface.copy(alpha = 0.28f)
     val inAppEqEnabled = !prefs.useSystemEqualizer

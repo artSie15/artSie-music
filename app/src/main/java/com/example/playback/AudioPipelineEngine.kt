@@ -38,7 +38,8 @@ data class DetectedOutputDevice(
     val isUsbDac: Boolean,
     val maxSampleRateHz: Int,
     val maxBitDepth: Int,
-    val supportsBitPerfectDirect: Boolean
+    val supportsBitPerfectDirect: Boolean,
+    val androidDeviceId: Int? = null
 )
 
 class AudioPipelineEngine(
@@ -62,6 +63,8 @@ class AudioPipelineEngine(
     private var lastSampleRateHz: Int = 48000
     private var lastBitDepth: Int = 24
     private var volumePersistJob: Job? = null
+    @Volatile
+    private var userSelectedDeviceId: String? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -96,7 +99,8 @@ class AudioPipelineEngine(
                             isUsbDac = true,
                             maxSampleRateHz = maxRate.coerceAtLeast(192000),
                             maxBitDepth = 32,
-                            supportsBitPerfectDirect = true
+                            supportsBitPerfectDirect = true,
+                            androidDeviceId = info.id
                         )
                     }
                     AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
@@ -107,7 +111,8 @@ class AudioPipelineEngine(
                         isUsbDac = false,
                         maxSampleRateHz = info.sampleRates.maxOrNull() ?: 96000,
                         maxBitDepth = 24,
-                        supportsBitPerfectDirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                        supportsBitPerfectDirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                        androidDeviceId = info.id
                     )
                     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                     AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -118,7 +123,8 @@ class AudioPipelineEngine(
                         isUsbDac = false,
                         maxSampleRateHz = info.sampleRates.maxOrNull() ?: 96000,
                         maxBitDepth = 24,
-                        supportsBitPerfectDirect = false
+                        supportsBitPerfectDirect = false,
+                        androidDeviceId = info.id
                     )
                     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> DetectedOutputDevice(
                         id = "speaker_builtin",
@@ -127,14 +133,23 @@ class AudioPipelineEngine(
                         isUsbDac = false,
                         maxSampleRateHz = 48000,
                         maxBitDepth = 24,
-                        supportsBitPerfectDirect = false
+                        supportsBitPerfectDirect = false,
+                        androidDeviceId = info.id
                     )
                     else -> null
                 }
             }.distinctBy { it.id }
 
-            _availableOutputs.value = mapped.ifEmpty { listOf(defaultSpeakerDevice()) }
-            val preferred = mapped.firstOrNull { it.isUsbDac }
+            val allOutputs = mapped.ifEmpty { listOf(defaultSpeakerDevice()) }
+            _availableOutputs.value = allOutputs
+            val manualMatch = userSelectedDeviceId?.let { selectedId ->
+                allOutputs.firstOrNull { it.id == selectedId }
+            }
+            if (userSelectedDeviceId != null && manualMatch == null) {
+                userSelectedDeviceId = null
+            }
+            val preferred = manualMatch
+                ?: mapped.firstOrNull { it.isUsbDac }
                 ?: mapped.firstOrNull { it.typeLabel.contains("Wired") }
                 ?: mapped.firstOrNull { it.typeLabel.contains("Bluetooth") || it.typeLabel.contains("LE Audio") }
                 ?: detectPrimaryOutputDevice()
@@ -211,8 +226,9 @@ class AudioPipelineEngine(
     }
 
     fun selectOutputDevice(device: DetectedOutputDevice) {
+        userSelectedDeviceId = device.id
         _activeDevice.value = device
-        logger.log("AudioPipeline", "User selected output route: ${device.name}")
+        logger.log("AudioPipeline", "User selected output route: ${device.name} (id=${device.id}, androidId=${device.androidDeviceId})")
     }
 
     /**
@@ -327,18 +343,20 @@ class AudioPipelineEngine(
                     kotlin.math.abs(prefs.toneTrebleDb) > 0.05f
                 ) -> "Dolby Atmos + Studio DSP (${prefs.eqPreset.label})"
             prefs.dolbyAtmosEnabled -> "Dolby Atmos Spatial"
+            prefs.spatialAudioEnabled -> if (systemSpatializerActive) "Spatial Audio (3D + System)" else "Spatial Audio (3D Wide)"
             dspActive -> "Studio DSP (${prefs.eqPreset.label})"
             prefs.bitPerfectMode -> "Bit-Perfect Bypass"
             else -> "Safe Headroom (-1.0 dB)"
         }
-        val dspSpec = if (dspActive) {
+        val dspSpec = if (dspActive || prefs.spatialAudioEnabled || prefs.dolbyAtmosEnabled) {
             buildList {
                 if (prefs.dolbyAtmosEnabled) {
                     add(if (systemSpatializerActive) "Atmos • Spatializer" else "Atmos 3D Surround")
+                } else if (prefs.spatialAudioEnabled) {
+                    add(if (systemSpatializerActive) "Spatial 3D • Spatializer" else "Spatial 3D Wide")
                 }
                 if (!prefs.useSystemEqualizer) {
                     if (prefs.normalizedEqBands.any { kotlin.math.abs(it) > 0.05f }) add("10-Band EQ")
-                    if (prefs.spatialAudioEnabled && !prefs.dolbyAtmosEnabled) add("Spatial")
                     if (prefs.replayGainMode.name != "OFF") add("RG ${prefs.replayGainMode.label}")
                     if (prefs.loudnessNormalizationEnabled) add("Norm")
                 }

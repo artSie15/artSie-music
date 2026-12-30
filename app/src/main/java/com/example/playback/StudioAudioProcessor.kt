@@ -34,7 +34,7 @@ data class StudioDspConfig(
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF
 ) {
     val isNeutral: Boolean
-        get() = !dolbyAtmosEnabled && (
+        get() = !dolbyAtmosEnabled && !spatialAudioEnabled && (
             useSystemEqualizer || (
                 abs(eqPreampDb) < 0.05f &&
                     eqBandGainsDb.all { abs(it) < 0.05f } &&
@@ -42,7 +42,6 @@ data class StudioDspConfig(
                     abs(toneMidDb) < 0.05f &&
                     abs(toneTrebleDb) < 0.05f &&
                     abs(stereoBalance) < 0.01f &&
-                    !spatialAudioEnabled &&
                     !loudnessNormalizationEnabled &&
                     replayGainMode == ReplayGainMode.OFF
                 )
@@ -648,6 +647,16 @@ class StudioAudioProcessor : BaseAudioProcessor() {
     private var atmosDelayPosL = 0
     private var atmosDelayPosR = 0
 
+    // Dedicated Spatial Audio 3D soundstage filters & Haas early-reflection buffers
+    private val spatialLowSplit = Biquad()
+    private val spatialSideAirShelf = Biquad()
+    private val spatialRefDampL = Biquad()
+    private val spatialRefDampR = Biquad()
+    private var spatialDelayBufL = DoubleArray(384)
+    private var spatialDelayBufR = DoubleArray(640)
+    private var spatialDelayPosL = 0
+    private var spatialDelayPosR = 0
+
     private var lastConfigVersion = -1
     private var cachedConfig = StudioDspConfig()
     private var rmsEnergy = 0.04
@@ -799,6 +808,21 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         if (atmosDelayBufR.size != lenR) atmosDelayBufR = DoubleArray(lenR) else atmosDelayBufR.fill(0.0)
         atmosDelayPosL = 0
         atmosDelayPosR = 0
+
+        spatialLowSplit.ensureChannels(2)
+        spatialSideAirShelf.ensureChannels(1)
+        spatialRefDampL.ensureChannels(1)
+        spatialRefDampR.ensureChannels(1)
+        spatialLowSplit.configureLowPass(sr, 145.0, q = 0.7071)
+        spatialSideAirShelf.configureHighShelf(sr, 5200.0, 3.8)
+        spatialRefDampL.configureLowPass(sr, 4800.0, q = 0.7071)
+        spatialRefDampR.configureLowPass(sr, 4800.0, q = 0.7071)
+        val spLenL = AtmosSpatialMath.delayLengthSamples(sampleRateHz, delayMs = 7.8, minSamples = 24, maxSamples = 2048)
+        val spLenR = AtmosSpatialMath.delayLengthSamples(sampleRateHz, delayMs = 12.6, minSamples = 36, maxSamples = 3072)
+        if (spatialDelayBufL.size != spLenL) spatialDelayBufL = DoubleArray(spLenL) else spatialDelayBufL.fill(0.0)
+        if (spatialDelayBufR.size != spLenR) spatialDelayBufR = DoubleArray(spLenR) else spatialDelayBufR.fill(0.0)
+        spatialDelayPosL = 0
+        spatialDelayPosR = 0
     }
 
     override fun onFlush() {
@@ -818,6 +842,14 @@ class StudioAudioProcessor : BaseAudioProcessor() {
         atmosDelayBufR.fill(0.0)
         atmosDelayPosL = 0
         atmosDelayPosR = 0
+        spatialLowSplit.resetState()
+        spatialSideAirShelf.resetState()
+        spatialRefDampL.resetState()
+        spatialRefDampR.resetState()
+        spatialDelayBufL.fill(0.0)
+        spatialDelayBufR.fill(0.0)
+        spatialDelayPosL = 0
+        spatialDelayPosR = 0
         bassAccumSq = 0.0
         bassAccumPeak = 0.0
         waveAccumSq = 0.0
@@ -985,14 +1017,26 @@ class StudioAudioProcessor : BaseAudioProcessor() {
                 )
                 sampleBuffer[0] = atmosL
                 sampleBuffer[1] = atmosR
-            } else if (runEqAndTone && cfg.spatialAudioEnabled && channels >= 2 && !cfg.dolbyAtmosEnabled) {
-                // Spatial Audio Mid/Side widening for stereo streams
+            } else if (cfg.spatialAudioEnabled && channels >= 2 && !cfg.dolbyAtmosEnabled) {
+                // Audible 3D Spatial Audio virtualizer: anchor lows in center, boost airy stereo width,
+                // and add subtle damped Haas cross-channel early reflections for real depth even on small drivers.
                 val l = sampleBuffer[0]
                 val r = sampleBuffer[1]
-                val mid = (l + r) * 0.5 * 0.94
-                val side = (l - r) * 0.5 * 1.48
-                sampleBuffer[0] = mid + side
-                sampleBuffer[1] = mid - side
+                val lowL = spatialLowSplit.process(0, l)
+                val lowR = spatialLowSplit.process(1, r)
+                val hiL = l - lowL
+                val hiR = r - lowR
+                val lowMid = (lowL + lowR) * 0.5
+                val hiMid = (hiL + hiR) * 0.5 * 0.88
+                val hiSide = spatialSideAirShelf.process(0, (hiL - hiR) * 0.5 * 1.92)
+                val refFromL = spatialRefDampL.process(0, spatialDelayBufL[spatialDelayPosL])
+                val refFromR = spatialRefDampR.process(0, spatialDelayBufR[spatialDelayPosR])
+                spatialDelayBufL[spatialDelayPosL] = hiL
+                spatialDelayBufR[spatialDelayPosR] = hiR
+                spatialDelayPosL = if (spatialDelayPosL + 1 >= spatialDelayBufL.size) 0 else spatialDelayPosL + 1
+                spatialDelayPosR = if (spatialDelayPosR + 1 >= spatialDelayBufR.size) 0 else spatialDelayPosR + 1
+                sampleBuffer[0] = (lowL * 0.55 + lowMid * 0.50) + hiMid + hiSide + refFromR * 0.22 - refFromL * 0.06
+                sampleBuffer[1] = (lowR * 0.55 + lowMid * 0.50) + hiMid - hiSide + refFromL * 0.22 - refFromR * 0.06
             }
 
             // Gentle Loudness Normalization / Smart ReplayGain envelope follower

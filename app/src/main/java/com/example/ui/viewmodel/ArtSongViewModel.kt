@@ -1839,6 +1839,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectOutputDevice(device: DetectedOutputDevice) {
         container.audioPipeline.selectOutputDevice(device)
+        container.playbackManager.applyPreferredOutputDevice(device)
         container.audioPipeline.planPath(
             track = container.playbackManager.uiState.value.currentTrack,
             upcomingTracks = emptyList(),

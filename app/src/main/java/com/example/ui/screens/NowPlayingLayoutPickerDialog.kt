@@ -509,7 +509,7 @@ fun NowPlayingLayoutPickerDialog(
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.SemiBold
                                         ),
-                                        color = PickerCyanAccent
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                                 Slider(
@@ -518,7 +518,7 @@ fun NowPlayingLayoutPickerDialog(
                                     valueRange = 18f..60f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = Color.White,
-                                        activeTrackColor = PickerCyanAccent,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
                                         inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                                     ),
                                     modifier = Modifier.testTag("poster_lyrics_size_slider")
@@ -715,7 +715,7 @@ fun NowPlayingLayoutPickerDialog(
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.layout_picker_choose),
-                                                color = PickerCyanAccent,
+                                                color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
@@ -739,7 +739,7 @@ fun NowPlayingLayoutPickerDialog(
                                         label = "vinyl_chip_bg"
                                     )
                                     val chipBorder by animateColorAsState(
-                                        targetValue = if (isChipSelected) PickerCyanAccent else Color.White.copy(alpha = 0.14f),
+                                        targetValue = if (isChipSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
                                         label = "vinyl_chip_border"
                                     )
                                     Box(
@@ -819,8 +819,8 @@ fun NowPlayingLayoutPickerDialog(
                                     checked = pendingSpinCoverArt,
                                     onCheckedChange = { pendingSpinCoverArt = it },
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = PickerCyanAccent,
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
                                         checkedBorderColor = Color.Transparent,
                                         uncheckedThumbColor = Color(0xFFD1D5DB),
                                         uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
@@ -863,8 +863,8 @@ fun NowPlayingLayoutPickerDialog(
                                     checked = pendingVinylCoverDynamicBlur,
                                     onCheckedChange = { pendingVinylCoverDynamicBlur = it },
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = PickerCyanAccent,
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
                                         checkedBorderColor = Color.Transparent,
                                         uncheckedThumbColor = Color(0xFFD1D5DB),
                                         uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
@@ -950,7 +950,7 @@ fun NowPlayingLayoutPickerDialog(
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.layout_picker_choose),
-                                                color = PickerCyanAccent,
+                                                color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
@@ -973,7 +973,7 @@ fun NowPlayingLayoutPickerDialog(
                                         label = "speaker_chip_bg"
                                     )
                                     val chipBorder by animateColorAsState(
-                                        targetValue = if (isChipSelected) PickerCyanAccent else Color.White.copy(alpha = 0.14f),
+                                        targetValue = if (isChipSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
                                         label = "speaker_chip_border"
                                     )
                                     Box(

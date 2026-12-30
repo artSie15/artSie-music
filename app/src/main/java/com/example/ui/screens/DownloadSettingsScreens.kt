@@ -317,8 +317,9 @@ fun DownloadsSettingsHubScreen(
     val palette = LocalThemePalette.current
     val locationLabel = resolveDownloadLocationLabel(prefs)
     val switchColors = SwitchDefaults.colors(
-        checkedThumbColor = Color.White,
-        checkedTrackColor = palette.teal,
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        checkedTrackColor = MaterialTheme.colorScheme.primary,
+        checkedBorderColor = Color.Transparent,
         uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
         uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
         uncheckedBorderColor = Color.Transparent

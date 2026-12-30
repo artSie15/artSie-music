@@ -85,6 +85,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -730,8 +731,9 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(LibraryTab.entries) { tab ->
+                val isSelected = activeTab == tab
                 FilterChip(
-                    selected = activeTab == tab,
+                    selected = isSelected,
                     onClick = {
                         activeTab = tab
                         if (tab != LibraryTab.FOLDERS) {
@@ -739,7 +741,19 @@ fun LibraryScreen(
                             openedCachedFolder = false
                         }
                     },
-                    label = { Text(tab.label) },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    border = null,
                     modifier = Modifier.testTag("lib_tab_${tab.name.lowercase()}")
                 )
             }

@@ -146,6 +146,7 @@ class PlaybackManager(
     private var volumeFadeJob: Job? = null
     private var lastSkipSilenceApplied: Boolean? = null
     private var lastDolbyAtmosApplied: Boolean? = null
+    private var pendingPreferredOutputDevice: DetectedOutputDevice? = null
     private var lastSpeedApplied: Float? = null
     private var sleepFadeMultiplier: Float = 1f
     private var lastCrossfadeInTrackId: String? = null
@@ -264,7 +265,7 @@ class PlaybackManager(
                 StudioDspController.updateFromPreferences(latest)
                 applyPlaybackSpeed(latest.playbackSpeed)
                 applySkipSilence(latest.skipSilenceEnabled)
-                applyDolbyAtmos(latest.dolbyAtmosEnabled)
+                applyDolbyAtmos(latest.dolbyAtmosEnabled || latest.spatialAudioEnabled)
                 updatePipelineForCurrent()
             }
         }
@@ -320,7 +321,8 @@ class PlaybackManager(
                 lastDolbyAtmosApplied = null
                 applyPlaybackSpeed(prefs.playbackSpeed)
                 applySkipSilence(prefs.skipSilenceEnabled)
-                applyDolbyAtmos(prefs.dolbyAtmosEnabled)
+                applyDolbyAtmos(prefs.dolbyAtmosEnabled || prefs.spatialAudioEnabled)
+                pendingPreferredOutputDevice?.let { sendPreferredOutputDeviceCommand(ctrl, it) }
                 logger.log("Playback", "Connected to ArtSongPlaybackService MediaController")
             }.onFailure { err ->
                 logger.log("Playback", "Controller connect error: ${err.message}")
@@ -433,7 +435,8 @@ class PlaybackManager(
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
                             (!expectedVideoUri.isNullOrBlank() && transitioningUri == expectedVideoUri)
                         )
-                val keepVideoForNext = isSwappingSameTrackToVideo
+                val autoStartVideo = !sameTrack && current != null && current.canPlayVideoMode && !artTrackOnly
+                val keepVideoForNext = isSwappingSameTrackToVideo || autoStartVideo
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
                     current.hasDirectVideoContainer -> current.uri
@@ -482,7 +485,13 @@ class PlaybackManager(
                 if (current != null) {
                     if (keepVideoForNext && !current.hasDirectVideoContainer) {
                         if (nextActiveVideoUri == null) {
-                            resolveAndSwitchToVideo(current, idx, forceRefresh = false)
+                            resolveAndSwitchToVideo(
+                                track = current,
+                                index = idx,
+                                forceRefresh = false,
+                                fallbackToAudioOnFailure = autoStartVideo,
+                                silentFallback = autoStartVideo
+                            )
                         } else if (!sameTrack || _uiState.value.availableVideoQualities.isEmpty()) {
                             loadAvailableVideoQualities(current, forceRefresh = false)
                         }
@@ -944,7 +953,7 @@ class PlaybackManager(
         initialCurrent?.let { extractVideoId(it) }?.let { onCancelPrewarmForVideo?.invoke(it) }
         val needsRemoteStart = isRemoteTrack(initialCurrent)
         val artTrackOnly = isTrackArtTrackOnly(initialCurrent)
-        val startInVideoMode = false
+        val startInVideoMode = initialCurrent != null && initialCurrent.canPlayVideoMode && !artTrackOnly
         val initialVideoUri = when {
             !startInVideoMode || initialCurrent == null -> null
             initialCurrent.hasDirectVideoContainer -> initialCurrent.uri
@@ -1037,7 +1046,13 @@ class PlaybackManager(
                     val liveVideoActive = _uiState.value.isVideoModeActive && current.canPlayVideoMode
                     val liveVideoUri = _uiState.value.activeVideoUri ?: initialVideoUri
                     if (liveVideoActive && !current.hasDirectVideoContainer && liveVideoUri == null) {
-                        resolveAndSwitchToVideo(current, startIndex, forceRefresh = false)
+                        resolveAndSwitchToVideo(
+                            track = current,
+                            index = startIndex,
+                            forceRefresh = false,
+                            fallbackToAudioOnFailure = true,
+                            silentFallback = true
+                        )
                     }
                     handleDacLeadInAndPipeline(current, workingQueue, startIndex)
                     scheduleLookahead(startIndex, delayMs = 650L)
@@ -1853,7 +1868,8 @@ class PlaybackManager(
         index: Int,
         forceRefresh: Boolean,
         fallbackToAudioOnFailure: Boolean = false,
-        preferredHeightPx: Int = 0
+        preferredHeightPx: Int = 0,
+        silentFallback: Boolean = false
     ) {
         val hasResolver = streamingVideoByHeightResolver != null || streamingVideoResolver != null
         if (!hasResolver) {
@@ -1865,7 +1881,7 @@ class PlaybackManager(
                 isLoadingVideoQualities = false,
                 activeVideoHeightPx = 0,
                 activeVideoQualityLabel = null,
-                playbackError = "Video streaming is not available for this track."
+                playbackError = if (silentFallback) null else "Video streaming is not available for this track."
             )
             return
         }
@@ -1904,7 +1920,7 @@ class PlaybackManager(
                     activeVideoHeightPx = 0,
                     activeVideoQualityLabel = null,
                     isCurrentTrackArtTrackOnly = true,
-                    playbackError = "Album cover only — no music video available."
+                    playbackError = if (silentFallback) null else "Album cover only — no music video available."
                 )
                 return@launch
             }
@@ -1955,7 +1971,7 @@ class PlaybackManager(
                         ?: "Could not load video — playing audio only."
                 }
                 if (fallbackToAudioOnFailure) {
-                    fallBackVideoToAudio(track, index, ctrl?.currentPosition ?: 0L, msg)
+                    fallBackVideoToAudio(track, index, ctrl?.currentPosition ?: 0L, if (silentFallback) null else msg)
                 } else {
                     _uiState.value = _uiState.value.copy(
                         isVideoModeActive = false,
@@ -1965,7 +1981,7 @@ class PlaybackManager(
                         isLoadingVideoQualities = false,
                         activeVideoHeightPx = 0,
                         activeVideoQualityLabel = null,
-                        playbackError = msg
+                        playbackError = if (silentFallback) null else msg
                     )
                 }
             }
@@ -2124,6 +2140,24 @@ class PlaybackManager(
         }
         ctrl.sendCustomCommand(
             SessionCommand(ArtSongPlaybackService.CMD_SET_DOLBY_ATMOS, Bundle.EMPTY),
+            args
+        )
+    }
+
+    fun applyPreferredOutputDevice(device: DetectedOutputDevice) {
+        pendingPreferredOutputDevice = device
+        val ctrl = controller ?: return
+        sendPreferredOutputDeviceCommand(ctrl, device)
+    }
+
+    private fun sendPreferredOutputDeviceCommand(ctrl: MediaController, device: DetectedOutputDevice) {
+        val isBuiltinSpeaker = device.id == "speaker_builtin"
+        val args = Bundle().apply {
+            putInt(ArtSongPlaybackService.ARG_OUTPUT_DEVICE_ID, device.androidDeviceId ?: -1)
+            putBoolean(ArtSongPlaybackService.ARG_OUTPUT_IS_BUILTIN_SPEAKER, isBuiltinSpeaker)
+        }
+        ctrl.sendCustomCommand(
+            SessionCommand(ArtSongPlaybackService.CMD_SET_PREFERRED_OUTPUT_DEVICE, Bundle.EMPTY),
             args
         )
     }

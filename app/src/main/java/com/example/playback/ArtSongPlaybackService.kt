@@ -3,7 +3,10 @@ package com.example.playback
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.net.Uri
@@ -78,6 +81,29 @@ class ArtSongPlaybackService : MediaLibraryService() {
         const val ARG_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
         const val CMD_SET_DOLBY_ATMOS = "com.artsong.CMD_SET_DOLBY_ATMOS"
         const val ARG_DOLBY_ATMOS_ENABLED = "dolby_atmos_enabled"
+        const val CMD_SET_PREFERRED_OUTPUT_DEVICE = "com.artsong.CMD_SET_PREFERRED_OUTPUT_DEVICE"
+        const val ARG_OUTPUT_DEVICE_ID = "output_device_id"
+        const val ARG_OUTPUT_IS_BUILTIN_SPEAKER = "output_is_builtin_speaker"
+    }
+
+    private fun applyPreferredOutputDevice(androidDeviceId: Int, isBuiltinSpeaker: Boolean) {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val targetDevice: AudioDeviceInfo? = when {
+            isBuiltinSpeaker -> outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            androidDeviceId > 0 -> outputs.firstOrNull { it.id == androidDeviceId }
+            else -> null
+        }
+        runCatching {
+            if (isBuiltinSpeaker && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            }
+            if (targetDevice != null) {
+                player.setPreferredAudioDevice(targetDevice)
+            } else {
+                player.setPreferredAudioDevice(null)
+            }
+        }
     }
 
     private fun buildAudioAttributes(dolbyAtmosEnabled: Boolean): AudioAttributes {
@@ -122,7 +148,8 @@ class ArtSongPlaybackService : MediaLibraryService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val audioAttributes = buildAudioAttributes(StudioDspController.activeConfig.dolbyAtmosEnabled)
+        val cfg = StudioDspController.activeConfig
+        val audioAttributes = buildAudioAttributes(cfg.dolbyAtmosEnabled || cfg.spatialAudioEnabled)
 
         val appContainer = (applicationContext as? ArtSongApplication)?.container
         val dataSourceFactory = if (appContainer != null) {
@@ -367,6 +394,7 @@ class ArtSongPlaybackService : MediaLibraryService() {
                 .add(SessionCommand(CMD_TOGGLE_BIT_PERFECT, Bundle.EMPTY))
                 .add(SessionCommand(CMD_SET_SKIP_SILENCE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_SET_DOLBY_ATMOS, Bundle.EMPTY))
+                .add(SessionCommand(CMD_SET_PREFERRED_OUTPUT_DEVICE, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -387,6 +415,11 @@ class ArtSongPlaybackService : MediaLibraryService() {
                 CMD_SET_DOLBY_ATMOS -> {
                     val enabled = args.getBoolean(ARG_DOLBY_ATMOS_ENABLED, false)
                     player.setAudioAttributes(buildAudioAttributes(enabled), true)
+                }
+                CMD_SET_PREFERRED_OUTPUT_DEVICE -> {
+                    val deviceId = args.getInt(ARG_OUTPUT_DEVICE_ID, -1)
+                    val isBuiltinSpeaker = args.getBoolean(ARG_OUTPUT_IS_BUILTIN_SPEAKER, false)
+                    applyPreferredOutputDevice(deviceId, isBuiltinSpeaker)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

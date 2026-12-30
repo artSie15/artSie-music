@@ -1649,7 +1649,11 @@ fun ArtSongRootApp(
                             showAudioOutputSheet = false
                             showPipelineInspector = true
                         },
-                        onDismiss = { showAudioOutputSheet = false }
+                        onDismiss = { showAudioOutputSheet = false },
+                        backdropLayer = if (shouldCaptureRootBackdrop) rootBackdropLayer else null,
+                        backdropCoordsProvider = { rootBackdropCoords },
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        reduceAnimation = prefs.reduceAnimation
                     )
                 }
 

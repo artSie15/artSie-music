@@ -327,18 +327,18 @@ internal fun SettingsToggleRow(
     testTag: String? = null
 ) {
     val palette = LocalThemePalette.current
-    val switchColors = if (palette.isLight) {
-        SwitchDefaults.colors()
-    } else {
-        SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f),
-            checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-            uncheckedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-        )
-    }
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        checkedTrackColor = MaterialTheme.colorScheme.primary,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+        uncheckedTrackColor = if (palette.isLight) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+        },
+        uncheckedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+    )
 
     Row(
         modifier = modifier

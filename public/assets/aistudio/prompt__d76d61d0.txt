@@ -1,0 +1,7 @@
+in audio output, when i choose "This phone" the sound did not switch to phone speaker it stay on my earphone,
+spatial audio is not working? there's no sounds enhancement happening when i turn it on/off,
+use Liquid glass as card bg of this Audio output/Audio pipeline layout.
+upgrade the edit lyrics/up next layout to be look like voice command layout, frosted glass bg full screen layout 
+some button/switch is stayed gray color even if its on or activated and some is using the teal color, make it use the accent color so it will much the themes.
+the tabs in offline change the active tab use accent color, and use the card bg color for the inactive tab instead of border line.
+set video mode as default if the tracks online/offline video is available.

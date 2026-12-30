@@ -76,7 +76,7 @@ internal fun SystemSoundEffectsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val teal = MaterialTheme.colorScheme.secondary
+    val teal = MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -105,9 +105,9 @@ internal fun SystemSoundEffectsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = teal,
-                checkedBorderColor = teal,
+                checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                 uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
                 uncheckedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
@@ -131,7 +131,7 @@ internal fun VerticalEqualizerGraphicPanel(
     modifier: Modifier = Modifier
 ) {
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val teal = MaterialTheme.colorScheme.secondary
+    val teal = MaterialTheme.colorScheme.primary
     val borderStroke = themeGradientBorderStroke(alpha = if (enabled) 0.72f else 0.30f)
     val gridLineColor = onSurface.copy(alpha = if (enabled) 0.15f else 0.08f)
     val preLabel = stringResource(R.string.eq_preamp_short)
@@ -563,7 +563,7 @@ internal fun CircularAudioKnob(
     valueRange: ClosedFloatingPointRange<Float> = EQ_MIN_DB..EQ_MAX_DB
 ) {
     val onValueChangeState by rememberUpdatedState(onValueChange)
-    val teal = MaterialTheme.colorScheme.secondary
+    val teal = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val clamped = valueDb.coerceIn(valueRange.start, valueRange.endInclusive)

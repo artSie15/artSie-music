@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,10 +63,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -121,6 +124,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -145,6 +149,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -4699,63 +4704,126 @@ private fun NowPlayingQueueOverlay(
     }
 
     val highlightAccent = accentTint ?: MaterialTheme.colorScheme.primary
+    val primaryGlow = lerp(highlightAccent, Color.White, 0.14f)
+    val secondaryGlow = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.22f)
 
-    // Transparent unblurred outer background so the Now Playing screen stays crisp behind the card
+    // Full-screen frosted glass overlay matching the Voice Command layout
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
+                onClick = {}
+            )
+            .testTag("now_playing_queue_overlay")
     ) {
-        LiquidGlassCard(
-            cornerRadius = 24.dp,
-            backdropLayer = backdropLayer,
-            backdropCoordsProvider = backdropCoordsProvider,
-            blurRadiusDp = 4.2.dp,
-            fallbackBlurRadiusDp = 5.5.dp,
-            waveAmpDp = 1.95.dp,
-            accentTint = highlightAccent,
-            isLightOverride = false,
-            reduceAnimation = reduceAnimation,
-            shadowElevation = 22.dp,
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 460.dp)
-                .heightIn(max = 560.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-                .testTag("now_playing_queue_overlay")
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+        if (backdropLayer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                            46f,
+                            46f,
+                            android.graphics.Shader.TileMode.CLAMP
+                        ).asComposeRenderEffect()
+                    }
+                    .drawWithCache {
+                        onDrawWithContent {
+                            if (!backdropLayer.isReleased && backdropLayer.size.width > 0 && backdropLayer.size.height > 0) {
+                                drawLayer(backdropLayer)
+                            }
+                        }
+                    }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.68f))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.80f))
+            )
+        }
+
+        // Ambient radial glows matching VoiceCommandOverlay
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(primaryGlow.copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.58f),
+                    radius = size.maxDimension * 0.54f
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.58f),
+                radius = size.maxDimension * 0.54f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondaryGlow.copy(alpha = 0.12f), Color.Transparent),
+                    center = Offset(size.width * 0.2f, size.height * 0.16f),
+                    radius = size.maxDimension * 0.40f
+                ),
+                center = Offset(size.width * 0.2f, size.height * 0.16f),
+                radius = size.maxDimension * 0.40f
+            )
+        }
+
+        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides Color.White) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 560.dp)
+                    .align(Alignment.Center)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                // Header bar matching Voice Command layout
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Up Next (${queue.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
-                    )
+                    Row(
+                        modifier = Modifier
+                            .border(1.dp, primaryGlow.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                            .background(primaryGlow.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(primaryGlow, CircleShape)
+                        )
+                        Text(
+                            text = "Up Next • ${queue.size}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                    }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close queue", tint = Color.White)
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close queue",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+
+                Spacer(Modifier.height(14.dp))
+
                 LazyColumn(
                     state = queueListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (visibleHistory.isNotEmpty()) {
                         item(key = "history_header") {
@@ -4763,7 +4831,7 @@ private fun NowPlayingQueueOverlay(
                                 text = stringResource(R.string.queue_history_header, visibleHistory.size),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White.copy(alpha = 0.62f),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                         items(
@@ -4775,24 +4843,25 @@ private fun NowPlayingQueueOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White.copy(alpha = 0.05f))
                                     .clickable { onSelectTrack(item) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 ArtworkImage(
                                     artworkUri = item.artworkUri,
                                     contentDescription = item.title,
                                     targetSizePx = 128,
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.title,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         color = Color.White.copy(alpha = 0.72f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -4810,7 +4879,7 @@ private fun NowPlayingQueueOverlay(
                         item(key = "now_playing_divider") {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp)
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
                             )
                         }
                     }
@@ -4824,37 +4893,36 @@ private fun NowPlayingQueueOverlay(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .then(
-                                    if (isCurrent) {
-                                        Modifier
-                                            .background(highlightAccent.copy(alpha = 0.24f))
-                                            .border(
-                                                1.dp,
-                                                Color.White.copy(alpha = 0.18f),
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (isCurrent) highlightAccent.copy(alpha = 0.24f)
+                                    else Color.White.copy(alpha = 0.07f)
+                                )
+                                .border(
+                                    width = if (isCurrent) 1.dp else 0.5.dp,
+                                    color = if (isCurrent) primaryGlow.copy(alpha = 0.62f)
+                                    else Color.White.copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                                 .clickable { onSelectTrack(item) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             ArtworkImage(
                                 artworkUri = item.artworkUri,
                                 contentDescription = item.title,
                                 targetSizePx = 128,
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
                                     color = if (isCurrent) lerp(highlightAccent, Color.White, 0.45f) else Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -4862,9 +4930,16 @@ private fun NowPlayingQueueOverlay(
                                 Text(
                                     text = item.artist,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.72f),
+                                    color = Color.White.copy(alpha = 0.68f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isCurrent) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(primaryGlow, CircleShape)
                                 )
                             }
                         }

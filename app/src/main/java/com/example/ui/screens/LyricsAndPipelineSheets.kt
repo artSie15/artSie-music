@@ -73,10 +73,24 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import com.example.R
+import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.example.ui.theme.contrastingForeground
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -414,7 +428,7 @@ fun ExpandedLyricsDialog(
                                 bpm = bpm,
                                 isPlaying = isPlaying,
                                 accentColor = MaterialTheme.colorScheme.primary,
-                                secondaryColor = palette.teal,
+                                secondaryColor = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.24f),
                                 reduceAnimation = reduceAnimation,
                                 beatOffsetMs = beatOffsetMs,
                                 modifier = Modifier.size(width = 22.dp, height = 14.dp)
@@ -924,83 +938,251 @@ fun ExpandedLyricsDialog(
                 }
             }
         }
-        AlertDialog(
+        val primaryAccent = lerp(glassAccent, Color.White, 0.14f)
+        val secondaryAccent = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.22f)
+        Dialog(
             onDismissRequest = { showEditLyricsDialog = false },
-            title = { Text("Main Lyrics & .LRC Editor") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Paste [mm:ss.xx] LRC or plain lyrics, or import a .LRC file. Saved lyrics become this track's main lyrics and keep your saved offset.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { editorImportLrcLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("lyrics_editor_import_lrc_btn")
-                        ) {
-                            Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Import .LRC")
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            val dialogView = LocalView.current
+            SideEffect {
+                val window = (dialogView.parent as? DialogWindowProvider)?.window
+                if (window != null) {
+                    window.setDimAmount(0f)
+                    window.setBackgroundDrawableResource(android.R.color.transparent)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                        window.attributes = window.attributes.apply {
+                            blurBehindRadius = 56
                         }
-                        if (isOnlineLyrics) {
-                            OutlinedButton(
-                                onClick = {
-                                    onRemoveOnlineLyrics()
-                                    editorText = ""
-                                    editorTouched = true
-                                    editorImportNote = "Removed online lyrics — paste or import a .LRC, then tap Save"
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .testTag("edit_lyrics_fullscreen_overlay")
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(primaryAccent.copy(alpha = 0.24f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.62f),
+                                radius = size.maxDimension * 0.56f
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.62f),
+                            radius = size.maxDimension * 0.56f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(secondaryAccent.copy(alpha = 0.12f), Color.Transparent),
+                                center = Offset(size.width * 0.18f, size.height * 0.16f),
+                                radius = size.maxDimension * 0.42f
+                            ),
+                            center = Offset(size.width * 0.18f, size.height * 0.16f),
+                            radius = size.maxDimension * 0.42f
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 560.dp)
+                            .align(Alignment.Center)
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Top bar matching Voice Command layout
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .border(1.dp, primaryAccent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                    .background(primaryAccent.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(primaryAccent, CircleShape)
+                                )
+                                Text(
+                                    text = "Edit Lyrics",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = { showEditLyricsDialog = false },
+                                modifier = Modifier.testTag("lyrics_editor_close_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close editor",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Paste [mm:ss.xx] LRC or plain lyrics, or import a .LRC file. Saved lyrics become this track's main lyrics.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.68f)
+                            )
+                        }
+
+                        // Frosted glass action buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.10f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("lyrics_editor_remove_online_btn")
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        editorImportLrcLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                                    }
+                                    .testTag("lyrics_editor_import_lrc_btn")
                             ) {
-                                Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Remove Online")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.FileOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import .LRC", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            if (isOnlineLyrics) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            onRemoveOnlineLyrics()
+                                            editorText = ""
+                                            editorTouched = true
+                                            editorImportNote = "Removed online lyrics — paste or import a .LRC, then tap Save"
+                                        }
+                                        .testTag("lyrics_editor_remove_online_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = Color(0xFFFFB4AB), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Remove Online", color = Color(0xFFFFB4AB), style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+
+                        editorImportNote?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = primaryAccent
+                            )
+                        }
+
+                        // Full-height frosted glass text editor
+                        OutlinedTextField(
+                            value = editorText,
+                            onValueChange = {
+                                editorText = it
+                                editorTouched = true
+                            },
+                            placeholder = {
+                                Text(
+                                    text = "[00:12.40] Paste synced .LRC or plain lyrics here…",
+                                    color = Color.White.copy(alpha = 0.42f)
+                                )
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White.copy(alpha = 0.94f),
+                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
+                                cursorColor = primaryAccent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .testTag("lyrics_editor_textfield")
+                        )
+
+                        // Bottom action bar
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showEditLyricsDialog = false },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp)
+                            ) {
+                                Text("Cancel", fontWeight = FontWeight.Medium)
+                            }
+                            Button(
+                                onClick = {
+                                    onSaveCustomLyrics(editorText)
+                                    showEditLyricsDialog = false
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = contrastingForeground(MaterialTheme.colorScheme.primary)
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .heightIn(min = 50.dp)
+                                    .testTag("lyrics_editor_save_main_btn")
+                            ) {
+                                Text("Save as Main Lyrics", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
-                    editorImportNote?.let { note ->
-                        Text(
-                            text = note,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    OutlinedTextField(
-                        value = editorText,
-                        onValueChange = {
-                            editorText = it
-                            editorTouched = true
-                        },
-                        label = { Text("Main lyrics or .LRC") },
-                        minLines = 7,
-                        maxLines = 12,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("lyrics_editor_textfield")
-                    )
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSaveCustomLyrics(editorText)
-                        showEditLyricsDialog = false
-                    },
-                    modifier = Modifier.testTag("lyrics_editor_save_main_btn")
-                ) { Text("Save as Main Lyrics") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditLyricsDialog = false }) { Text("Cancel") }
             }
-        )
+        }
     }
 
     if (showShareCard) {
@@ -1167,7 +1349,7 @@ fun AudioPipelineInspectorDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f))
+            .background(Color.Black.copy(alpha = 0.42f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1175,14 +1357,21 @@ fun AudioPipelineInspectorDialog(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            color = Color(0xFF1F2227).copy(alpha = 0.96f),
-            shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        LiquidGlassCard(
+            cornerRadius = 26.dp,
+            backdropLayer = backdropLayer,
+            backdropCoordsProvider = backdropCoordsProvider,
+            blurRadiusDp = 4.6.dp,
+            fallbackBlurRadiusDp = 6.dp,
+            waveAmpDp = 1.9.dp,
+            accentTint = accentTint ?: MaterialTheme.colorScheme.primary,
+            isLightOverride = false,
+            reduceAnimation = reduceAnimation,
+            shadowElevation = 24.dp,
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .widthIn(max = 356.dp)
-                .heightIn(max = 620.dp)
+                .fillMaxWidth(0.88f)
+                .widthIn(max = 380.dp)
+                .heightIn(max = 640.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1511,8 +1700,8 @@ fun AudioPipelineInspectorDialog(
                         Button(
                             onClick = onDismiss,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFE6E9EE),
-                                contentColor = Color(0xFF15181C)
+                                containerColor = accentTint ?: MaterialTheme.colorScheme.primary,
+                                contentColor = contrastingForeground(accentTint ?: MaterialTheme.colorScheme.primary)
                             ),
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(vertical = 10.dp),

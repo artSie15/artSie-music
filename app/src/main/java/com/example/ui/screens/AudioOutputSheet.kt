@@ -47,7 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.AudioPipelineState
 import com.example.playback.DetectedOutputDevice
+import com.example.ui.components.LiquidGlassCard
 
 @Composable
 fun AudioOutputBottomSheet(
@@ -71,9 +75,16 @@ fun AudioOutputBottomSheet(
     onToggleSpatialAudio: () -> Unit,
     onSetVolumePercent: (Int) -> Unit,
     onOpenAudioPipeline: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    backdropLayer: GraphicsLayer? = null,
+    backdropCoordsProvider: (() -> LayoutCoordinates?)? = null,
+    accentTint: Color? = null,
+    reduceAnimation: Boolean = false
 ) {
     BackHandler(onBack = onDismiss)
+
+    val accent = accentTint ?: MaterialTheme.colorScheme.primary
+    val accentGlow = lerp(accent, Color.White, 0.22f)
 
     val displayDevices = remember(availableOutputs, activeOutput) {
         val list = availableOutputs.toMutableList()
@@ -111,7 +122,7 @@ fun AudioOutputBottomSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.44f))
+            .background(Color.Black.copy(alpha = 0.36f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -119,13 +130,22 @@ fun AudioOutputBottomSheet(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            color = Color(0xFF23262A).copy(alpha = 0.96f),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        LiquidGlassCard(
+            cornerRadius = 28.dp,
+            backdropLayer = backdropLayer,
+            backdropCoordsProvider = backdropCoordsProvider,
+            blurRadiusDp = 4.6.dp,
+            fallbackBlurRadiusDp = 6.dp,
+            waveAmpDp = 1.9.dp,
+            accentTint = accent,
+            isLightOverride = false,
+            reduceAnimation = reduceAnimation,
+            shadowElevation = 24.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -136,9 +156,8 @@ fun AudioOutputBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Centered grabber pill
@@ -148,7 +167,7 @@ fun AudioOutputBottomSheet(
                         .padding(top = 2.dp, bottom = 6.dp)
                         .size(width = 36.dp, height = 4.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f))
+                        .background(Color.White.copy(alpha = 0.32f))
                 )
 
                 Text(
@@ -182,6 +201,8 @@ fun AudioOutputBottomSheet(
                         title = displayName,
                         subtitle = if (isSelected) stringResource(R.string.audio_output_playing_here) else null,
                         selected = isSelected,
+                        accentColor = accent,
+                        accentGlow = accentGlow,
                         trailingCheck = isSelected,
                         trailingChevron = false,
                         testTag = "audio_output_device_${device.id}",
@@ -195,6 +216,8 @@ fun AudioOutputBottomSheet(
                     title = stringResource(R.string.audio_output_cast_title),
                     subtitle = stringResource(R.string.audio_output_cast_subtitle),
                     selected = false,
+                    accentColor = accent,
+                    accentGlow = accentGlow,
                     trailingCheck = false,
                     trailingChevron = true,
                     mutedLook = true,
@@ -208,6 +231,8 @@ fun AudioOutputBottomSheet(
                     title = stringResource(R.string.audio_output_listen_together_title),
                     subtitle = stringResource(R.string.audio_output_listen_together_subtitle),
                     selected = false,
+                    accentColor = accent,
+                    accentGlow = accentGlow,
                     trailingCheck = false,
                     trailingChevron = true,
                     testTag = "audio_output_listen_together_btn",
@@ -224,6 +249,8 @@ fun AudioOutputBottomSheet(
                         stringResource(R.string.audio_output_spatial_subtitle)
                     },
                     selected = spatialAudioEnabled,
+                    accentColor = accent,
+                    accentGlow = accentGlow,
                     trailingCheck = spatialAudioEnabled,
                     trailingChevron = !spatialAudioEnabled,
                     testTag = "audio_output_spatial_btn",
@@ -232,8 +259,9 @@ fun AudioOutputBottomSheet(
 
                 // Volume slider card
                 Surface(
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = Color.White.copy(alpha = 0.09f),
                     shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
@@ -248,7 +276,7 @@ fun AudioOutputBottomSheet(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = stringResource(R.string.cd_volume),
-                            tint = Color.White.copy(alpha = 0.85f),
+                            tint = Color.White.copy(alpha = 0.88f),
                             modifier = Modifier.size(20.dp)
                         )
                         Slider(
@@ -257,7 +285,7 @@ fun AudioOutputBottomSheet(
                             valueRange = 0f..100f,
                             colors = SliderDefaults.colors(
                                 thumbColor = Color.White,
-                                activeTrackColor = Color.White.copy(alpha = 0.92f),
+                                activeTrackColor = accent,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.22f)
                             ),
                             modifier = Modifier
@@ -273,6 +301,8 @@ fun AudioOutputBottomSheet(
                     title = stringResource(R.string.audio_pipeline_title),
                     subtitle = pcmSummary,
                     selected = false,
+                    accentColor = accent,
+                    accentGlow = accentGlow,
                     trailingCheck = false,
                     trailingChevron = true,
                     testTag = "audio_output_pipeline_btn",
@@ -291,6 +321,8 @@ private fun OutputSheetRow(
     title: String,
     subtitle: String?,
     selected: Boolean,
+    accentColor: Color,
+    accentGlow: Color,
     trailingCheck: Boolean,
     trailingChevron: Boolean,
     mutedLook: Boolean = false,
@@ -298,19 +330,19 @@ private fun OutputSheetRow(
     onClick: () -> Unit
 ) {
     val containerColor = if (selected) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.White.copy(alpha = 0.06f)
-    }
-    val border = if (selected) {
-        BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-    } else {
-        null
-    }
-    val iconBgColor = if (selected) {
-        Color.White.copy(alpha = 0.14f)
+        accentColor.copy(alpha = 0.20f)
     } else {
         Color.White.copy(alpha = 0.07f)
+    }
+    val border = if (selected) {
+        BorderStroke(1.dp, accentColor.copy(alpha = 0.48f))
+    } else {
+        BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f))
+    }
+    val iconBgColor = if (selected) {
+        accentColor.copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.08f)
     }
     val contentAlpha = if (mutedLook && !selected) 0.56f else 1f
 
@@ -341,7 +373,7 @@ private fun OutputSheetRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
-                    tint = Color.White.copy(alpha = if (selected) 1f else 0.84f * contentAlpha),
+                    tint = if (selected) accentGlow else Color.White.copy(alpha = 0.84f * contentAlpha),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -364,7 +396,11 @@ private fun OutputSheetRow(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                        color = Color(0xFFA0A7B2).copy(alpha = if (mutedLook && !selected) 0.72f else 1f),
+                        color = if (selected) {
+                            accentGlow.copy(alpha = 0.86f)
+                        } else {
+                            Color.White.copy(alpha = 0.62f * contentAlpha)
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -375,7 +411,7 @@ private fun OutputSheetRow(
                 Icon(
                     imageVector = Icons.Filled.Check,
                     contentDescription = stringResource(R.string.cd_selected),
-                    tint = Color.White,
+                    tint = accentGlow,
                     modifier = Modifier.size(20.dp)
                 )
             } else if (trailingChevron) {
@@ -383,7 +419,7 @@ private fun OutputSheetRow(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.42f * contentAlpha),
+                    tint = Color.White.copy(alpha = 0.48f * contentAlpha),
                     modifier = Modifier.size(20.dp)
                 )
             }
