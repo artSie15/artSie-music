@@ -301,6 +301,7 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
     private val _spotifyPlaylists = MutableStateFlow<List<SpotifyPlaylistSummary>>(emptyList())
     val spotifyPlaylists: StateFlow<List<SpotifyPlaylistSummary>> = _spotifyPlaylists.asStateFlow()
     val readyStreamVideoIds: StateFlow<Set<String>> = container.youTubeMusicRepository.readyStreamVideoIds
+    val trackVideoAvailability: StateFlow<Map<String, Boolean>> = container.youTubeMusicRepository.videoAvailability
     val readyOpenTrackIds: StateFlow<Set<String>> = container.openMusicRepository.readyTrackIds
     val musicSourcesState: StateFlow<MusicSourcesState> = container.openMusicRepository.sourcesState
 

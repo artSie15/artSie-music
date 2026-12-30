@@ -469,14 +469,24 @@ object YouTubeVideoSearchHelper {
         val videoId = vr["videoId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
         val title = readTextField(vr["title"]).ifBlank { return null }
-        val channelName = readTextField(vr["ownerText"])
+        val rawChannelName = readTextField(vr["ownerText"])
             .ifBlank { readTextField(vr["longBylineText"]) }
             .ifBlank { readTextField(vr["shortBylineText"]) }
+            .trim()
+        val isTopicChannel = rawChannelName.endsWith("- Topic", ignoreCase = true)
+        val channelName = rawChannelName
             .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
             .trim()
         val durationText = readTextField(vr["lengthText"]).takeIf { DURATION_REGEX.matches(it) }
         val durationMs = parseDurationMs(durationText)
-        val thumb = extractBestThumbnail(vr["thumbnail"] as? JsonObject)
+        val bestThumbObj = extractBestThumbnailObj(vr["thumbnail"] as? JsonObject)
+        val thumb = bestThumbObj
+            ?.get("url")?.jsonPrimitive?.contentOrNull
+            ?.let { raw -> if (raw.startsWith("//")) "https:$raw" else raw }
+        val thumbW = bestThumbObj?.get("width")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        val thumbH = bestThumbObj?.get("height")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        val isSquareThumb = isLikelySquareArtTrackVideo(thumbW, thumbH)
+        val hasVideo = !isTopicChannel && !isSquareThumb
 
         val artists = if (channelName.isNotBlank()) {
             listOf(ArtistRef(name = channelName, browseId = null))
@@ -497,7 +507,8 @@ object YouTubeVideoSearchHelper {
             artists = artists,
             thumbnailUrl = thumb,
             durationText = durationText,
-            durationMs = durationMs
+            durationMs = durationMs,
+            hasVideo = hasVideo
         )
     }
 
@@ -513,10 +524,14 @@ object YouTubeVideoSearchHelper {
         }.trim()
     }
 
-    private fun extractBestThumbnail(thumbObj: JsonObject?): String? {
+    private fun extractBestThumbnailObj(thumbObj: JsonObject?): JsonObject? {
         val arr = thumbObj?.get("thumbnails") as? JsonArray ?: return null
         return arr.mapNotNull { it as? JsonObject }
             .maxByOrNull { it["width"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0 }
+    }
+
+    private fun extractBestThumbnail(thumbObj: JsonObject?): String? {
+        return extractBestThumbnailObj(thumbObj)
             ?.get("url")?.jsonPrimitive?.contentOrNull
             ?.let { raw -> if (raw.startsWith("//")) "https:$raw" else raw }
     }

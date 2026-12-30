@@ -162,6 +162,9 @@ class AppContainer(application: Application) {
         streamingIsArtTrackOnlyPeek = { track ->
             youTubeMusicRepository.isArtTrackOnlyVideo(track)
         }
+        onTrackVideoAvailabilityDetected = { track, available ->
+            youTubeMusicRepository.recordTrackVideoAvailability(track, available)
+        }
         streamingVideoResolver = { track, forceRefresh ->
             youTubeMusicRepository.resolveVideoTrackForPlaybackResult(track, forceRefresh)
         }

@@ -68,8 +68,10 @@ import com.example.data.model.DownloadStatus
 import com.example.data.model.HomeShelfItem
 import com.example.data.model.ShelfItemType
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.LocalTrackVideoAvailability
 import com.example.ui.components.OnlineSourceBadge
 import com.example.ui.components.WallpaperBackgroundLayer
+import com.example.ui.components.resolveItemVideoAvailable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -360,7 +362,16 @@ fun YouTubeBrowseDetailDialog(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             if (isSong) {
-                                                OnlineSourceBadge(badge = item.sourceBadge, compact = true)
+                                                val videoAvailable = if (item.sourceBadge.equals("Y", ignoreCase = true)) {
+                                                    resolveItemVideoAvailable(item, LocalTrackVideoAvailability.current)
+                                                } else {
+                                                    null
+                                                }
+                                                OnlineSourceBadge(
+                                                    badge = item.sourceBadge,
+                                                    compact = true,
+                                                    videoAvailable = videoAvailable
+                                                )
                                             }
                                             Text(
                                                 text = buildString {

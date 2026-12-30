@@ -190,6 +190,7 @@ class PlaybackManager(
     var streamingVideoFastPeek: ((Track) -> Track?)? = null
     var streamingVideoQualityPeek: ((Track) -> Pair<Int, String?>?)? = null
     var streamingIsArtTrackOnlyPeek: ((Track) -> Boolean)? = null
+    var onTrackVideoAvailabilityDetected: ((Track, Boolean) -> Unit)? = null
     var streamingVideoResolver: (suspend (Track, Boolean) -> Result<Track>)? = null
     var streamingVideoByHeightResolver: (suspend (Track, Boolean, Int) -> Result<Track>)? = null
     var streamingVideoQualitiesResolver: (suspend (Track, Boolean) -> Result<List<VideoQualityOption>>)? = null
@@ -537,10 +538,16 @@ class PlaybackManager(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width <= 0 || videoSize.height <= 0) return
-                if (!YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(videoSize.width, videoSize.height)) return
                 val current = _uiState.value.currentTrack ?: return
+                if (!YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(videoSize.width, videoSize.height)) {
+                    if (_uiState.value.isVideoModeActive || current.hasDirectVideoContainer) {
+                        onTrackVideoAvailabilityDetected?.invoke(current, true)
+                    }
+                    return
+                }
                 if (!current.hasDirectVideoContainer && !_uiState.value.isVideoModeActive) return
                 artTrackOnlyVideoIds.add(current.id)
+                onTrackVideoAvailabilityDetected?.invoke(current, false)
                 resolvedVideoUrlById.remove(current.id)
                 val wasVideoActive = _uiState.value.isVideoModeActive
                 val normalizedTrack = if (current.codec == AudioCodec.WEBM || current.codec == AudioCodec.OPUS) {

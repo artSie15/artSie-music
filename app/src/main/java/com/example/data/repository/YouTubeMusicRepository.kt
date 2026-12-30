@@ -96,6 +96,62 @@ class YouTubeMusicRepository(
     private val _readyStreamVideoIds = MutableStateFlow<Set<String>>(emptySet())
     val readyStreamVideoIds: StateFlow<Set<String>> = _readyStreamVideoIds.asStateFlow()
 
+    private val authoritativeVideoAvailability = ConcurrentHashMap<String, Boolean>()
+    private val videoAvailabilityMap = ConcurrentHashMap<String, Boolean>()
+    private val _videoAvailability = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val videoAvailability: StateFlow<Map<String, Boolean>> = _videoAvailability.asStateFlow()
+
+    fun recordVideoAvailability(videoId: String?, available: Boolean, authoritative: Boolean = true) {
+        val clean = videoId?.removePrefix("ytm_")?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        if (authoritative) {
+            authoritativeVideoAvailability[clean] = available
+            val prev = videoAvailabilityMap.put(clean, available)
+            if (prev != available) {
+                _videoAvailability.value = videoAvailabilityMap.toMap()
+            }
+        } else {
+            if (authoritativeVideoAvailability.containsKey(clean)) return
+            val prev = videoAvailabilityMap.putIfAbsent(clean, available)
+            if (prev == null) {
+                _videoAvailability.value = videoAvailabilityMap.toMap()
+            }
+        }
+    }
+
+    fun recordTrackVideoAvailability(track: Track, available: Boolean) {
+        val vid = extractVideoId(track) ?: return
+        recordVideoAvailability(vid, available, authoritative = true)
+    }
+
+    private fun seedVideoAvailabilityFromItems(items: List<HomeShelfItem>) {
+        if (items.isEmpty()) return
+        var changed = false
+        for (item in items) {
+            val hasVid = item.hasVideo ?: continue
+            val clean = item.videoId?.removePrefix("ytm_")?.trim().orEmpty()
+            if (clean.isEmpty() || authoritativeVideoAvailability.containsKey(clean)) continue
+            if (videoAvailabilityMap.putIfAbsent(clean, hasVid) == null) {
+                changed = true
+            }
+        }
+        if (changed) {
+            _videoAvailability.value = videoAvailabilityMap.toMap()
+        }
+    }
+
+    private fun seedVideoAvailabilityFromFeed(feed: HomeFeedData) {
+        val items = feed.shelves.flatMap { it.items }
+        seedVideoAvailabilityFromItems(items)
+    }
+
+    private fun seedVideoAvailabilityFromDetail(detail: BrowseCollectionDetail) {
+        seedVideoAvailabilityFromItems(detail.tracks)
+        for (shelf in detail.subShelves) {
+            seedVideoAvailabilityFromItems(shelf.items)
+        }
+    }
+
     @Volatile
     var onStreamResolved: ((videoId: String, stream: ResolvedAudioStream) -> Unit)? = null
 
@@ -114,6 +170,7 @@ class YouTubeMusicRepository(
         if (!forceRefresh && cached != null && cached.isSignedInFeed == isSignedIn) {
             val ageMs = System.currentTimeMillis() - cached.fetchedAtMs
             if (ageMs in 0..FEED_CACHE_TTL_MS && cached.shelves.isNotEmpty()) {
+                seedVideoAvailabilityFromFeed(cached)
                 return@withContext Result.success(HomeFeedResult(feed = cached, fromCache = true))
             }
         }
@@ -124,6 +181,7 @@ class YouTubeMusicRepository(
                 if (fresh.shelves.isNotEmpty()) {
                     val personalized = applyTasteReorderingIfGuest(fresh)
                     saveCachedFeed(personalized)
+                    seedVideoAvailabilityFromFeed(personalized)
                     logger.log(
                         "YouTubeMusic",
                         "Loaded ${personalized.shelves.size} Home shelves (${if (isSignedIn) "Signed-in" else "Guest"})"
@@ -159,6 +217,7 @@ class YouTubeMusicRepository(
 
     suspend fun loadMoreHome(continuationToken: String): Result<HomeFeedData> = withContext(Dispatchers.IO) {
         innerTubeClient.fetchHomeFeed(continuationToken = continuationToken).onSuccess { page ->
+            seedVideoAvailabilityFromFeed(page)
             val current = memoryFeedCache
             if (current != null && page.shelves.isNotEmpty()) {
                 val merged = current.copy(
@@ -262,6 +321,7 @@ class YouTubeMusicRepository(
         return if (age in 0..BROWSE_CACHE_DISK_TTL_MS &&
             (entry.detail.tracks.isNotEmpty() || entry.detail.subShelves.isNotEmpty())
         ) {
+            seedVideoAvailabilityFromDetail(entry.detail)
             entry.detail
         } else {
             null
@@ -302,6 +362,7 @@ class YouTubeMusicRepository(
             try {
                 innerTubeClient.fetchBrowseDetail(browseId, params, null).onSuccess { detail ->
                     if (detail.tracks.isNotEmpty() || detail.subShelves.isNotEmpty()) {
+                        seedVideoAvailabilityFromDetail(detail)
                         browseDetailCache[key] = CachedBrowseEntry(
                             fetchedAtMs = System.currentTimeMillis(),
                             detail = detail
@@ -480,19 +541,29 @@ class YouTubeMusicRepository(
     }
 
     suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
-        innerTubeClient.searchSongs(query).getOrDefault(emptyList()).map { it.toTrack() }
+        val items = innerTubeClient.searchSongs(query).getOrDefault(emptyList())
+        seedVideoAvailabilityFromItems(items)
+        items.map { it.toTrack() }
     }
 
     suspend fun searchSongsResult(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
-        innerTubeClient.searchSongs(query).map { list -> list.map { it.toTrack() } }
+        innerTubeClient.searchSongs(query).map { list ->
+            seedVideoAvailabilityFromItems(list)
+            list.map { it.toTrack() }
+        }
     }
 
     suspend fun searchVideos(query: String): List<Track> = withContext(Dispatchers.IO) {
-        innerTubeClient.searchVideos(query).getOrDefault(emptyList()).map { it.toTrack() }
+        val items = innerTubeClient.searchVideos(query).getOrDefault(emptyList())
+        seedVideoAvailabilityFromItems(items)
+        items.map { it.toTrack() }
     }
 
     suspend fun searchVideosResult(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
-        innerTubeClient.searchVideos(query).map { list -> list.map { it.toTrack() } }
+        innerTubeClient.searchVideos(query).map { list ->
+            seedVideoAvailabilityFromItems(list)
+            list.map { it.toTrack() }
+        }
     }
 
     suspend fun searchPlaylists(query: String, maxItems: Int = 14): List<HomeShelfItem> = withContext(Dispatchers.IO) {
@@ -904,6 +975,11 @@ class YouTubeMusicRepository(
                             resolvedVideoId = entry.resolvedVideoId
                         )
                         videoStreamCache.putIfAbsent(vid, stream)
+                        if (stream.widthPx > 0 && stream.heightPx > 0) {
+                            val isArtOnly = com.example.data.remote.YouTubeVideoSearchHelper
+                                .isLikelySquareArtTrackVideo(stream.widthPx, stream.heightPx)
+                            recordVideoAvailability(vid, !isArtOnly, authoritative = true)
+                        }
                         if (!stream.companionAudioUrl.isNullOrBlank()) {
                             VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, entry.resolvedVideoId ?: vid)
                         }
@@ -943,6 +1019,9 @@ class YouTubeMusicRepository(
             runCatching {
                 val map = json.decodeFromString<Map<String, String>>(offlineVideoUriFile.readText())
                 offlineVideoUris.putAll(map)
+                for (vid in map.keys) {
+                    recordVideoAvailability(vid, true, authoritative = true)
+                }
             }
         }
     }
@@ -952,6 +1031,7 @@ class YouTubeMusicRepository(
         if (savedUri.isBlank()) return
         ensureOfflineVideoUrisLoaded()
         offlineVideoUris[vid] = savedUri
+        recordVideoAvailability(vid, true, authoritative = true)
         runCatching {
             offlineVideoUriFile.writeText(json.encodeToString(offlineVideoUris.toMap()))
         }
@@ -1233,6 +1313,11 @@ class YouTubeMusicRepository(
             onSuccess = { stream ->
                 val effectiveVid = stream.resolvedVideoId ?: vid
                 videoStreamCache[vid] = stream
+                if (stream.widthPx > 0 && stream.heightPx > 0) {
+                    val isArtOnly = com.example.data.remote.YouTubeVideoSearchHelper
+                        .isLikelySquareArtTrackVideo(stream.widthPx, stream.heightPx)
+                    recordVideoAvailability(vid, !isArtOnly, authoritative = true)
+                }
                 VideoCompanionAudioRegistry.register(stream.url, stream.companionAudioUrl, effectiveVid)
                 persistVideoCache()
                 val altSuffix = if (effectiveVid != vid) " [alt=$effectiveVid]" else ""

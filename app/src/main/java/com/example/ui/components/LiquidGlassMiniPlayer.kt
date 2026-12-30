@@ -535,7 +535,16 @@ fun LiquidGlassMiniPlayer(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             track.onlineSourceBadge?.let { badge ->
-                                OnlineSourceBadge(badge = badge, compact = true)
+                                val videoAvailable = if (badge.equals("Y", ignoreCase = true)) {
+                                    resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
+                                } else {
+                                    null
+                                }
+                                OnlineSourceBadge(
+                                    badge = badge,
+                                    compact = true,
+                                    videoAvailable = videoAvailable
+                                )
                             }
                             Text(
                                 text = "${track.artist} • ${pipelineState.badge.label}",

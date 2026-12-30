@@ -185,7 +185,8 @@ private enum class LikedFavoriteFilter {
 
 private enum class TracksContentFilter {
     BOTH,
-    VIDEO
+    VIDEO,
+    HI_RES
 }
 
 private enum class TracksSortOption(val labelRes: Int) {
@@ -450,7 +451,6 @@ fun LibraryScreen(
     var albumArtistsSubTab by remember { mutableStateOf(AlbumArtistsSubTab.ARTISTS) }
     var likedFavoriteFilter by remember { mutableStateOf(LikedFavoriteFilter.BOTH) }
     val tabsRowState = rememberLazyListState()
-    var hiResOnly by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var editingTrack by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
@@ -585,12 +585,12 @@ fun LibraryScreen(
     val videoTracks = remember(tracks) {
         tracks.filter { it.hasDirectVideoContainer }.sortedBy { it.title.lowercase() }
     }
-    val displayedTracks = remember(tracks, videoTracks, tracksContentFilter, hiResOnly, tracksSortOption) {
-        val base = when (tracksContentFilter) {
+    val displayedTracks = remember(tracks, videoTracks, tracksContentFilter, tracksSortOption) {
+        val filtered = when (tracksContentFilter) {
             TracksContentFilter.BOTH -> tracks
             TracksContentFilter.VIDEO -> videoTracks
+            TracksContentFilter.HI_RES -> tracks.filter { it.isHiRes }
         }
-        val filtered = if (hiResOnly) base.filter { it.isHiRes } else base
         when (tracksSortOption) {
             TracksSortOption.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
             TracksSortOption.TITLE_DESC -> filtered.sortedByDescending { it.title.lowercase() }
@@ -869,49 +869,32 @@ fun LibraryScreen(
                             fontWeight = if (videoSelected) FontWeight.SemiBold else FontWeight.Medium
                         )
                     },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Videocam,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                         labelColor = MaterialTheme.colorScheme.onSurface,
-                        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     border = null,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("tracks_filter_video")
                 )
+                val hiResSelected = tracksContentFilter == TracksContentFilter.HI_RES
                 FilterChip(
-                    selected = hiResOnly,
-                    onClick = { hiResOnly = !hiResOnly },
+                    selected = hiResSelected,
+                    onClick = { tracksContentFilter = TracksContentFilter.HI_RES },
                     label = {
                         Text(
                             text = stringResource(R.string.tracks_filter_hires),
-                            fontWeight = if (hiResOnly) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.HighQuality,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            fontWeight = if (hiResSelected) FontWeight.SemiBold else FontWeight.Medium
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                         labelColor = MaterialTheme.colorScheme.onSurface,
-                        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     border = null,
                     modifier = Modifier
@@ -931,35 +914,19 @@ fun LibraryScreen(
                 }
                 Box {
                     val sortActive = tracksSortOption != TracksSortOption.TITLE_ASC
-                    FilterChip(
-                        selected = sortActive,
+                    IconButton(
                         onClick = { showTracksSortMenu = true },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.tracks_sort_label),
-                                fontWeight = if (sortActive) FontWeight.SemiBold else FontWeight.Medium
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        border = null,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("tracks_sort_btn")
-                    )
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = stringResource(R.string.tracks_sort_label),
+                            tint = if (sortActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                     DropdownMenu(
                         expanded = showTracksSortMenu,
                         onDismissRequest = { showTracksSortMenu = false }
@@ -1033,11 +1000,10 @@ fun LibraryScreen(
                                         modifier = Modifier.size(36.dp)
                                     )
                                     Text(
-                                        text = when {
-                                            tracksContentFilter == TracksContentFilter.VIDEO && hiResOnly -> stringResource(R.string.tracks_empty_hires)
-                                            tracksContentFilter == TracksContentFilter.VIDEO -> stringResource(R.string.offline_videos_empty)
-                                            hiResOnly -> stringResource(R.string.tracks_empty_hires)
-                                            else -> stringResource(R.string.tracks_empty_both)
+                                        text = when (tracksContentFilter) {
+                                            TracksContentFilter.VIDEO -> stringResource(R.string.offline_videos_empty)
+                                            TracksContentFilter.HI_RES -> stringResource(R.string.tracks_empty_hires)
+                                            TracksContentFilter.BOTH -> stringResource(R.string.tracks_empty_both)
                                         },
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1167,6 +1133,18 @@ fun LibraryScreen(
                 }
                 val artistListState = rememberLazyListState()
                 var expandedArtist by remember { mutableStateOf<String?>(null) }
+                var expandedPlaylistId by remember { mutableStateOf<String?>(null) }
+                val themePalette = LocalThemePalette.current
+                val translucentCardBg = if (themePalette.isLight) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.62f)
+                }
+                val translucentCardBorder = if (themePalette.isLight) {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                }
 
                 Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     // Sub-toolbar: Playlists / Folders / Shuffle All
@@ -1283,8 +1261,9 @@ fun LibraryScreen(
                             }
                         ) {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardBg, contentColor = MaterialTheme.colorScheme.onSurface),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(0.8.dp, translucentCardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("album_artist_card_$artist")
@@ -1401,271 +1380,31 @@ fun LibraryScreen(
                         }
 
                         AlbumArtistsSubTab.FOLDERS -> {
-                if (openedCachedFolder && showCachedSongsFolder) {
-                    val cachedTotalMb = remember(cachedOnlineSongs) {
-                        String.format(Locale.US, "%.1f", cachedOnlineSongs.sumOf { it.sizeBytes } / (1024f * 1024f))
-                    }
-                    val cachedTracksList = remember(cachedOnlineSongs) { cachedOnlineSongs.map { it.track } }
-                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                val cachedTotalMb = remember(cachedOnlineSongs) {
+                    String.format(Locale.US, "%.1f", cachedOnlineSongs.sumOf { it.sizeBytes } / (1024f * 1024f))
+                }
+                val cachedTracksList = remember(cachedOnlineSongs) { cachedOnlineSongs.map { it.track } }
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (showCachedSongsFolder) {
+                        item(key = "folder_cached_online_songs") {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = translucentCardBg, contentColor = MaterialTheme.colorScheme.onSurface),
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("local_folder_cached_online_songs")
                             ) {
-                                IconButton(
-                                    onClick = { openedCachedFolder = false },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("cached_folder_back_btn")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to folders")
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.folder_cached_songs_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${cachedOnlineSongs.size} cached songs • $cachedTotalMb MB",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (cachedOnlineSongs.isEmpty()) {
-                                item {
-                                    Text(
-                                        text = "No online songs are cached right now. Stream songs to cache them for instant replay.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(20.dp)
-                                    )
-                                }
-                            } else {
-                                items(cachedOnlineSongs, key = { it.cacheKey }) { entry ->
-                                    val sizeMb = String.format(Locale.US, "%.1f MB", entry.sizeBytes / (1024f * 1024f))
-                                    Card(
-                                        colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                Column {
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                onPlayTrack(entry.track, cachedTracksList, "cached_${entry.cacheKey}")
-                                            }
-                                            .testTag("cached_song_${entry.cacheKey}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.CloudDone,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = entry.track.title,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${entry.track.artist} • $sizeMb",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { onRemoveCachedSong(entry) },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("remove_cached_song_${entry.cacheKey}")
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Delete,
-                                                    contentDescription = "Remove ${entry.track.title} from cache"
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            item { Spacer(Modifier.height(140.dp)) }
-                        }
-                    }
-                } else if (openedFolder != null) {
-                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = { openedFolderPath = null },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("folder_back_btn")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to folders")
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = openedFolder.displayName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${openedFolder.tracks.size} audio files • ${openedFolder.path}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { removeFolderConfirmEntry = openedFolder },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("opened_folder_remove_btn")
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Delete,
-                                            contentDescription = stringResource(R.string.cd_remove_folder, openedFolder.displayName),
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                }
-                                if (openedFolder.tracks.isNotEmpty()) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = { onShuffleTracks(openedFolder.tracks) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("folder_shuffle_all_btn")
-                                        ) {
-                                            Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Shuffle All")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                openedFolder.tracks.firstOrNull()?.let { first ->
-                                                    onPlayTrack(first, openedFolder.tracks, "lib_folder_${first.id}")
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) {
-                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Play All")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 140.dp)
-                        ) {
-                            if (openedFolder.tracks.isEmpty()) {
-                                item {
-                                    Text(
-                                        text = "No indexed audio tracks inside this folder yet.",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(20.dp)
-                                    )
-                                }
-                            } else {
-                                items(openedFolder.tracks, key = { it.id }, contentType = { "track_row" }) { track ->
-                                    val key = "lib_folder_${openedFolder.path}_${track.id}"
-                                    SwipeToHideTrackRow(
-                                        enabled = true,
-                                        onHide = { onHideTrack(track) },
-                                        onAddToQueue = { if (playNextOnSwipe) onPlayNext(track) else onAddToQueue(track) },
-                                        playNextMode = playNextOnSwipe
-                                    ) {
-                                        TrackRowItem(
-                                            track = track,
-                                            isCurrent = track.id == currentTrackId,
-                                            sharedKey = key,
-                                            onPlay = { onPlayTrack(track, openedFolder.tracks, key) },
-                                            onToggleLike = { onToggleLike(track) },
-                                            onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) },
-                                            onDownload = { onDownload(track) },
-                                            onEditTags = { editingTrack = track },
-                                            onHide = { onHideTrack(track) },
-                                            onAddToPlaylist = { playlistPickerTrack = track },
-                                            onStartRadio = { onStartRadio(track) },
-                                            onChangeArtwork = {
-                                                artworkPickerTrack = track
-                                                artworkPhotoPicker.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
-                                            onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
-                                            onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
-                                            onOpenAlbum = { openAlbumForTrack(track) },
-                                            onOpenArtist = { openArtistForTrack(track) },
-                                            onOpenFolder = { openFolderForTrack(track) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 140.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (showCachedSongsFolder) {
-                            item(key = "folder_cached_online_songs") {
-                                val cachedMb = String.format(Locale.US, "%.1f", cachedOnlineSongs.sumOf { it.sizeBytes } / (1024f * 1024f))
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { openedCachedFolder = true }
-                                        .testTag("local_folder_cached_online_songs")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
+                                            .clickable { openedCachedFolder = !openedCachedFolder }
+                                            .padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(Icons.Filled.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
@@ -1678,54 +1417,131 @@ fun LibraryScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${cachedOnlineSongs.size} cached songs • $cachedMb MB",
+                                                text = "${cachedOnlineSongs.size} cached songs • $cachedTotalMb MB",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        if (cachedTracksList.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { onShuffleTracks(cachedTracksList) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle cached songs")
+                                            }
+                                        }
                                         Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = "Open cached online songs",
+                                            imageVector = if (openedCachedFolder) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                            contentDescription = if (openedCachedFolder) "Collapse cached online songs" else "Expand cached online songs",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-                            }
-                        }
-                        if (localFolderEntries.isEmpty()) {
-                            item {
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("No local audio folders indexed yet.", style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            "Tap Scan to discover audio on your device, or Import to add audio files, videos, or folders.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Button(onClick = onScanDevice) {
-                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Scan Device Audio")
+                                    AnimatedVisibility(visible = openedCachedFolder) {
+                                        Column(modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
+                                            if (cachedOnlineSongs.isEmpty()) {
+                                                Text(
+                                                    text = stringResource(R.string.cached_folder_empty),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                                )
+                                            } else {
+                                                cachedOnlineSongs.forEach { entry ->
+                                                    val sizeMb = String.format(Locale.US, "%.1f MB", entry.sizeBytes / (1024f * 1024f))
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable {
+                                                                onPlayTrack(entry.track, cachedTracksList, "cached_${entry.cacheKey}")
+                                                            }
+                                                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                                                            .testTag("cached_song_${entry.cacheKey}"),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.CloudDone,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.secondary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = entry.track.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${entry.track.artist} • $sizeMb",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = { onRemoveCachedSong(entry) },
+                                                            modifier = Modifier
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("remove_cached_song_${entry.cacheKey}")
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Filled.Delete,
+                                                                contentDescription = "Remove ${entry.track.title} from cache"
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                        items(localFolderEntries, key = { it.path }, contentType = { "folder_entry" }) { entry ->
+                    }
+                    if (localFolderEntries.isEmpty()) {
+                        item {
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { openedFolderPath = entry.path }
-                                    .testTag("local_folder_${entry.displayName}")
+                                colors = CardDefaults.cardColors(containerColor = translucentCardBg, contentColor = MaterialTheme.colorScheme.onSurface),
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(0.8.dp, translucentCardBorder),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("No local audio folders indexed yet.", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Tap Scan to discover audio on your device, or Import to add audio files, videos, or folders.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(onClick = onScanDevice) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Scan Device Audio")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    items(localFolderEntries, key = { it.path }, contentType = { "folder_entry" }) { entry ->
+                        val isExpanded = openedFolderPath == entry.path
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = translucentCardBg, contentColor = MaterialTheme.colorScheme.onSurface),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(0.8.dp, translucentCardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("local_folder_${entry.displayName}")
+                        ) {
+                            Column {
                                 Row(
-                                    modifier = Modifier.padding(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            openedFolderPath = if (isExpanded) null else entry.path
+                                        }
+                                        .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -1745,7 +1561,7 @@ fun LibraryScreen(
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (entry.isAvailable) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -1763,6 +1579,14 @@ fun LibraryScreen(
                                         }
                                         Spacer(Modifier.width(4.dp))
                                     }
+                                    if (entry.tracks.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { onShuffleTracks(entry.tracks) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle ${entry.displayName}")
+                                        }
+                                    }
                                     IconButton(
                                         onClick = { removeFolderConfirmEntry = entry },
                                         modifier = Modifier
@@ -1776,10 +1600,51 @@ fun LibraryScreen(
                                         )
                                     }
                                     Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "Open ${entry.displayName}",
+                                        imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse ${entry.displayName}" else "Expand ${entry.displayName}",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                                AnimatedVisibility(visible = isExpanded) {
+                                    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                                        if (entry.tracks.isEmpty()) {
+                                            Text(
+                                                text = stringResource(R.string.folder_empty_tracks),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                            )
+                                        } else {
+                                            entry.tracks.forEach { track ->
+                                                val key = "lib_folder_${entry.path}_${track.id}"
+                                                TrackRowItem(
+                                                    track = track,
+                                                    isCurrent = track.id == currentTrackId,
+                                                    sharedKey = key,
+                                                    onPlay = { onPlayTrack(track, entry.tracks, key) },
+                                                    onToggleLike = { onToggleLike(track) },
+                                                    onPlayNext = { onPlayNext(track) },
+                                                    onAddToQueue = { onAddToQueue(track) },
+                                                    onDownload = { onDownload(track) },
+                                                    onEditTags = { editingTrack = track },
+                                                    onHide = { onHideTrack(track) },
+                                                    onAddToPlaylist = { playlistPickerTrack = track },
+                                                    onStartRadio = { onStartRadio(track) },
+                                                    onChangeArtwork = {
+                                                        artworkPickerTrack = track
+                                                        artworkPhotoPicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                                    onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                                    onOpenAlbum = { openAlbumForTrack(track) },
+                                                    onOpenArtist = { openArtistForTrack(track) },
+                                                    onOpenFolder = { openFolderForTrack(track) }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1807,33 +1672,97 @@ fun LibraryScreen(
                     }
                     items(playlists, key = { it.id }) { pl ->
                         val plTracks = playlistTracksMap[pl.id].orEmpty()
+                        val isExpanded = expandedPlaylistId == pl.id
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardBg, contentColor = MaterialTheme.colorScheme.onSurface),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(0.8.dp, translucentCardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenPlaylist(pl) }
+                                .testTag("playlist_card_${pl.id}")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(pl.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "${plTracks.size} songs • ${pl.description.ifBlank { "Local synced playlist" }}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            Column {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedPlaylistId = if (isExpanded) null else pl.id
+                                        }
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pl.name, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "${plTracks.size} songs • ${pl.description.ifBlank { "Local synced playlist" }}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (plTracks.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { onShuffleTracks(plTracks) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle ${pl.name}")
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                plTracks.firstOrNull()?.let { first ->
+                                                    onPlayTrack(first, plTracks, "lib_playlist_${pl.id}_${first.id}")
+                                                }
+                                            }
+                                        ) {
+                                            Text("Play")
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse ${pl.name}" else "Expand ${pl.name}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (plTracks.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { onShuffleTracks(plTracks) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle ${pl.name}")
+                                AnimatedVisibility(visible = isExpanded) {
+                                    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                                        if (plTracks.isEmpty()) {
+                                            Text(
+                                                text = stringResource(R.string.playlist_empty_tracks),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                            )
+                                        } else {
+                                            plTracks.forEach { track ->
+                                                val plTrackKey = "lib_playlist_${pl.id}_${track.id}"
+                                                TrackRowItem(
+                                                    track = track,
+                                                    isCurrent = track.id == currentTrackId,
+                                                    sharedKey = plTrackKey,
+                                                    onPlay = { onPlayTrack(track, plTracks, plTrackKey) },
+                                                    onToggleLike = { onToggleLike(track) },
+                                                    onPlayNext = { onPlayNext(track) },
+                                                    onAddToQueue = { onAddToQueue(track) },
+                                                    onDownload = { onDownload(track) },
+                                                    onEditTags = { editingTrack = track },
+                                                    onHide = { onHideTrack(track) },
+                                                    onAddToPlaylist = { playlistPickerTrack = track },
+                                                    onStartRadio = { onStartRadio(track) },
+                                                    onChangeArtwork = {
+                                                        artworkPickerTrack = track
+                                                        artworkPhotoPicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                                    onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                                    onOpenAlbum = { openAlbumForTrack(track) },
+                                                    onOpenArtist = { openArtistForTrack(track) },
+                                                    onOpenFolder = { openFolderForTrack(track) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -128,6 +128,7 @@ import com.example.ui.components.FloatingMorphingArtworkOverlay
 import com.example.ui.components.FocusedTextBoundsRegistry
 import com.example.ui.components.LocalFocusedTextBoundsRegistry
 import com.example.ui.components.LocalSharedTransitionScope
+import com.example.ui.components.LocalTrackVideoAvailability
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.VoiceCommandOverlay
@@ -355,6 +356,7 @@ fun ArtSongRootApp(
     val isSearchingHome by vm.isSearchingHome.collectAsStateWithLifecycle()
     val selectedMoodId by vm.selectedMoodId.collectAsStateWithLifecycle()
     val moodPlaylistsState by vm.moodPlaylistsState.collectAsStateWithLifecycle()
+    val trackVideoAvailability by vm.trackVideoAvailability.collectAsStateWithLifecycle()
     val likedTrackIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
     val downloadStatusByTrackId = remember(downloads) {
         val map = LinkedHashMap<String, DownloadStatus>()
@@ -781,7 +783,8 @@ fun ArtSongRootApp(
     SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalSharedTransitionScope provides this,
-            LocalFocusedTextBoundsRegistry provides rootBoundsRegistry
+            LocalFocusedTextBoundsRegistry provides rootBoundsRegistry,
+            LocalTrackVideoAvailability provides trackVideoAvailability
         ) {
             Box(
                 modifier = Modifier

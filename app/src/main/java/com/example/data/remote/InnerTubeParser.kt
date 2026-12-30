@@ -467,6 +467,20 @@ object InnerTubeParser {
         val durationText = extractDurationText(subtitleRuns)
         val (menuAlbumId, menuAlbumName, menuArtists) = extractMenuLinks(renderer.obj("menu"))
         val finalArtists = if (artists.isNotEmpty()) artists else menuArtists
+        val musicVideoType = extractMusicVideoType(
+            nav?.obj("watchEndpoint"),
+            renderer.obj("overlay")
+                ?.obj("musicItemThumbnailOverlayRenderer")
+                ?.obj("content")
+                ?.obj("musicPlayButtonRenderer")
+                ?.obj("playNavigationEndpoint")
+                ?.obj("watchEndpoint")
+        )
+        val hasVideo = if (itemType == ShelfItemType.SONG) {
+            inferHasVideo(musicVideoType, renderer.obj("thumbnailRenderer") ?: renderer)
+        } else {
+            null
+        }
 
         val id = directVideoId ?: browseId ?: "${title.hashCode()}_${subtitle.hashCode()}"
         return HomeShelfItem(
@@ -483,7 +497,8 @@ object InnerTubeParser {
             thumbnailUrl = thumb,
             durationText = durationText,
             durationMs = parseDurationMs(durationText),
-            isExplicit = hasExplicitBadge(renderer)
+            isExplicit = hasExplicitBadge(renderer),
+            hasVideo = hasVideo
         )
     }
 
@@ -534,6 +549,18 @@ object InnerTubeParser {
         val finalAlbumName = albumTitle ?: menuAlbumName ?: fallbackAlbum
         val finalAlbumId = albumBrowse ?: menuAlbumId
         val stableId = videoId ?: browseId ?: "${title.hashCode()}_${subtitle.hashCode()}"
+        val musicVideoType = extractMusicVideoType(
+            renderer.obj("overlay")?.obj("musicItemThumbnailOverlayRenderer")
+                ?.obj("content")?.obj("musicPlayButtonRenderer")
+                ?.obj("playNavigationEndpoint")?.obj("watchEndpoint"),
+            col0Runs.firstRunEndpoint()?.obj("watchEndpoint"),
+            renderer.obj("navigationEndpoint")?.obj("watchEndpoint")
+        )
+        val hasVideo = if (itemType == ShelfItemType.SONG) {
+            inferHasVideo(musicVideoType, renderer.obj("thumbnail"))
+        } else {
+            null
+        }
 
         return HomeShelfItem(
             id = "${itemType.name.lowercase()}_$stableId",
@@ -549,7 +576,8 @@ object InnerTubeParser {
             thumbnailUrl = thumb,
             durationText = durationText,
             durationMs = parseDurationMs(durationText),
-            isExplicit = hasExplicitBadge(renderer)
+            isExplicit = hasExplicitBadge(renderer),
+            hasVideo = hasVideo
         )
     }
 
@@ -679,12 +707,51 @@ object InnerTubeParser {
     }
 
     private fun extractThumbnailUrl(container: JsonObject): String? {
-        val direct = container.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbUrl()
+        return extractBestThumbnailObj(container)
+            ?.str("url")
+            ?.let { raw ->
+                if (raw.startsWith("//")) "https:$raw" else raw
+            }
+    }
+
+    private fun extractBestThumbnailObj(container: JsonObject?): JsonObject? {
+        if (container == null) return null
+        val direct = container.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbObj()
         if (direct != null) return direct
-        val cropped = container.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbUrl()
+        val cropped = container.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbObj()
         if (cropped != null) return cropped
-        return container.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbUrl()
-            ?: container.obj("thumbnail")?.arr("thumbnails")?.bestThumbUrl()
+        return container.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbObj()
+            ?: container.obj("thumbnail")?.arr("thumbnails")?.bestThumbObj()
+    }
+
+    private fun extractMusicVideoType(vararg watchEndpoints: JsonObject?): String? {
+        for (ep in watchEndpoints) {
+            val type = ep?.obj("watchEndpointMusicSupportedConfigs")
+                ?.obj("watchEndpointMusicConfig")
+                ?.str("musicVideoType")
+                ?.trim()
+            if (!type.isNullOrBlank()) return type
+        }
+        return null
+    }
+
+    private fun inferHasVideo(musicVideoType: String?, thumbnailContainer: JsonObject?): Boolean? {
+        when (musicVideoType) {
+            "MUSIC_VIDEO_TYPE_OMV",
+            "MUSIC_VIDEO_TYPE_UGC",
+            "MUSIC_VIDEO_TYPE_LIVE",
+            "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" -> return true
+            "MUSIC_VIDEO_TYPE_ATV" -> return false
+        }
+        val thumb = extractBestThumbnailObj(thumbnailContainer) ?: return null
+        val w = thumb.int("width") ?: 0
+        val h = thumb.int("height") ?: 0
+        if (w <= 0 || h <= 0) return null
+        return when {
+            YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(w, h) -> false
+            w.toFloat() / h.toFloat() >= 1.25f -> true
+            else -> null
+        }
     }
 
     private fun hasExplicitBadge(renderer: JsonObject): Boolean {
@@ -692,6 +759,11 @@ object InnerTubeParser {
         return badges.any { el ->
             (el as? JsonObject)?.obj("musicInlineBadgeRenderer")?.obj("icon")?.str("iconType") == "MUSIC_EXPLICIT_BADGE"
         }
+    }
+
+    private fun JsonArray.bestThumbObj(): JsonObject? {
+        return mapNotNull { it as? JsonObject }
+            .maxByOrNull { it.int("width") ?: 0 }
     }
 
     private fun JsonArray.bestThumbUrl(): String? {

@@ -545,7 +545,7 @@
     <string name="liked_fav_empty_favorite">No favorite local tracks yet. Tap ♥ on any offline track to save it here.</string>
     <string name="tracks_filter_both">Both</string>
     <string name="tracks_filter_video">Video</string>
-    <string name="tracks_filter_hires">Hi-Res Only</string>
+    <string name="tracks_filter_hires">Hi-Res</string>
     <string name="tracks_shuffle_all">Shuffle All</string>
     <string name="tracks_sort_label">Sort</string>
     <string name="tracks_sort_title_asc">Title (A–Z)</string>
@@ -560,4 +560,9 @@
     <string name="artists_subtab_playlists">Playlists</string>
     <string name="artists_subtab_folders">Folders</string>
     <string name="cd_drag_reorder_track">Drag to reorder %1$s</string>
+    <string name="folder_empty_tracks">No indexed audio tracks inside this folder yet.</string>
+    <string name="playlist_empty_tracks">No songs in this playlist yet.</string>
+    <string name="cached_folder_empty">No online songs are cached right now. Stream songs to cache them for instant replay.</string>
+    <string name="cd_source_video_available">Video available</string>
+    <string name="cd_source_audio_only">Audio only</string>
 </resources>

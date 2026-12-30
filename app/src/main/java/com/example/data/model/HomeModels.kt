@@ -39,7 +39,8 @@ data class HomeShelfItem(
     val sampleRateHz: Int = 0,
     val bitDepth: Int = 0,
     val bitrateKbps: Int = 0,
-    val releaseYear: Int = 0
+    val releaseYear: Int = 0,
+    val hasVideo: Boolean? = null
 ) {
     val openProvider: OpenMusicProvider?
         get() = OpenMusicProvider.fromId(sourceProvider)

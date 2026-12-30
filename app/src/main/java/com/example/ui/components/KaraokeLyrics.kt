@@ -317,10 +317,12 @@ fun computeWordSweepProgress(word: LyricWord, effectivePosMs: Long): Float {
     return ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 }
 
+private val HERO_GROW_EASE = CubicBezierEasing(0.37f, 0.0f, 0.63f, 1.0f)
+
 /**
  * Returns 0..1 indicating how strongly a Poster hero word should expand in layout:
- * 0f before highlight, smoothly ramps up to 1f as the word highlights, and stays at 1f
- * until the lyric line disappears.
+ * 0f before highlight, smoothly grows from 0f to 1f in sync across the full word highlight
+ * sweep, and stays at 1f until the lyric line disappears.
  */
 fun computeHeroHighlightFactor(
     word: LyricWord,
@@ -332,8 +334,7 @@ fun computeHeroHighlightFactor(
     val dur = (word.endMs - word.startMs).coerceAtLeast(1L)
     if (effectivePosMs >= word.endMs) return 1f
     val p = ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-    val rampIn = (p / 0.22f).coerceIn(0f, 1f)
-    return RISE_ENTER_EASE.transform(rampIn)
+    return HERO_GROW_EASE.transform(p)
 }
 
 data class InstrumentalBreakState(

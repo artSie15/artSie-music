@@ -122,10 +122,13 @@ import com.example.data.model.ShelfItemType
 import com.example.data.model.Track
 import com.example.data.model.UserPreferences
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.LocalTrackVideoAvailability
 import com.example.ui.components.OnlineSourceBadge
 import com.example.ui.components.QualityBadgePill
 import com.example.ui.components.ShimmerTrackSkeleton
 import com.example.ui.components.TrackRowItem
+import com.example.ui.components.resolveItemVideoAvailable
+import com.example.ui.components.resolveTrackVideoAvailable
 import com.example.ui.components.trackFocusedInputBounds
 import com.example.ui.theme.LocalThemePalette
 import kotlinx.coroutines.flow.collectLatest
@@ -1074,7 +1077,16 @@ private fun RecentPlayedSquareCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     track.onlineSourceBadge?.let { badge ->
-                        OnlineSourceBadge(badge = badge)
+                        val videoAvailable = if (badge.equals("Y", ignoreCase = true)) {
+                            resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
+                        } else {
+                            null
+                        }
+                        OnlineSourceBadge(
+                            badge = badge,
+                            videoAvailable = videoAvailable,
+                            onArtwork = true
+                        )
                     }
                     Surface(
                         color = Color.Black.copy(alpha = 0.56f),
@@ -1390,9 +1402,16 @@ private fun HomeShelfCard(
                 }
 
                 if (isSong) {
+                    val videoAvailable = if (item.sourceBadge.equals("Y", ignoreCase = true)) {
+                        resolveItemVideoAvailable(item, LocalTrackVideoAvailability.current)
+                    } else {
+                        null
+                    }
                     OnlineSourceBadge(
                         badge = item.sourceBadge,
                         compact = true,
+                        videoAvailable = videoAvailable,
+                        onArtwork = true,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
