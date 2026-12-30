@@ -78,7 +78,7 @@ enum class LibraryTab(val label: String) {
     ALBUM_ARTISTS("Album Artists"),
     FOLDERS("Folders"),
     PLAYLISTS("Playlists"),
-    LIKED("Liked"),
+    LIKED("Liked & Favorite"),
     DOWNLOADS("Downloads"),
     HIDDEN("Hidden")
 }

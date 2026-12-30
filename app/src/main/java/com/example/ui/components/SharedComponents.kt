@@ -74,9 +74,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -128,6 +130,7 @@ import com.example.R
 import com.example.data.model.AudioPipelineState
 import com.example.data.model.DownloadStatus
 import com.example.data.model.QualityBadge
+import com.example.data.model.SourceType
 import com.example.data.model.Track
 import com.example.data.repository.LyricsEngine
 import com.example.data.repository.OnlineArtworkResolver
@@ -615,14 +618,23 @@ fun TrackRowItem(
                 }
             }
 
+            val isOnlineTrack = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
             IconButton(
                 onClick = onToggleLike,
                 modifier = Modifier.minimumInteractiveComponentSize()
             ) {
                 Icon(
-                    imageVector = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = "Toggle like",
-                    tint = if (track.isLiked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (isOnlineTrack) {
+                        if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                    } else {
+                        if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                    },
+                    contentDescription = if (isOnlineTrack) "Toggle like" else "Toggle favorite",
+                    tint = if (track.isLiked) {
+                        if (isOnlineTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
 

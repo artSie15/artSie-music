@@ -165,8 +165,6 @@ fun NowPlayingLayoutPickerDialog(
     var pendingSpeakerDesign by remember(speakerDesign) { mutableStateOf(speakerDesign) }
     var pendingSpinCoverArt by remember(spinCoverArt) { mutableStateOf(spinCoverArt) }
     var pendingVinylCoverDynamicBlur by remember(vinylCoverDynamicBlur) { mutableStateOf(vinylCoverDynamicBlur) }
-    var pendingPosterFontSize by remember(posterLyricsFontSizeSp) { mutableStateOf(posterLyricsFontSizeSp) }
-    var pendingPosterPosition by remember(posterLyricsPosition) { mutableStateOf(posterLyricsPosition) }
     var pendingPosterLineCount by remember(posterLyricsLineCount) { mutableStateOf(posterLyricsLineCount) }
 
     val orderedFinishes = remember {
@@ -394,8 +392,6 @@ fun NowPlayingLayoutPickerDialog(
                                             lyricLine = resolvedLyric,
                                             elapsedText = elapsedText,
                                             showVolumeSlider = showVolumeSlider,
-                                            lyricsFontSizeSp = pendingPosterFontSize,
-                                            lyricsPosition = pendingPosterPosition,
                                             lyricsLineCount = pendingPosterLineCount
                                         )
                                         NowPlayingSkin.SPEAKER -> SpeakerSkinLivePreview(
@@ -482,104 +478,6 @@ fun NowPlayingLayoutPickerDialog(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Lyrics size slider
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(PickerRowBg)
-                                    .border(1.dp, PickerCardBorder, RoundedCornerShape(16.dp))
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.poster_lyrics_size_label),
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp
-                                        ),
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "${pendingPosterFontSize.roundToInt()} sp",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Slider(
-                                    value = pendingPosterFontSize.coerceIn(18f, 60f),
-                                    onValueChange = { pendingPosterFontSize = it },
-                                    valueRange = 18f..60f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                                    ),
-                                    modifier = Modifier.testTag("poster_lyrics_size_slider")
-                                )
-                            }
-
-                            // Lyrics position: Top / Center / Bottom
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = stringResource(R.string.poster_lyrics_position_label),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = PickerSubtitleGray,
-                                    modifier = Modifier.padding(start = 4.dp)
-                                )
-                                Surface(
-                                    color = PickerSegmentTrackBg,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        PosterLyricsPosition.entries.forEach { pos ->
-                                            val active = pendingPosterPosition == pos
-                                            val bg by animateColorAsState(
-                                                targetValue = if (active) PickerSegmentActiveBg else Color.Transparent,
-                                                label = "poster_pos_bg"
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .minimumInteractiveComponentSize()
-                                                    .heightIn(min = 40.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(bg)
-                                                    .semantics { selected = active }
-                                                    .clickable(role = Role.Tab) { pendingPosterPosition = pos }
-                                                    .testTag("poster_lyrics_pos_${pos.name.lowercase()}"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = pos.label,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                                    ),
-                                                    color = if (active) Color.White else Color.White.copy(alpha = 0.78f),
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
                             // Lyrics visible lines: 1 line / 2 lines
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -1058,13 +956,10 @@ fun NowPlayingLayoutPickerDialog(
                                 if (pendingVinylCoverDynamicBlur != vinylCoverDynamicBlur) {
                                     onToggleVinylCoverDynamicBlur?.invoke(pendingVinylCoverDynamicBlur)
                                 }
-                                if (pendingPosterFontSize != posterLyricsFontSizeSp ||
-                                    pendingPosterPosition != posterLyricsPosition ||
-                                    pendingPosterLineCount != posterLyricsLineCount
-                                ) {
+                                if (pendingPosterLineCount != posterLyricsLineCount) {
                                     onUpdatePosterLyricsOptions?.invoke(
-                                        pendingPosterFontSize.coerceIn(18f, 60f),
-                                        pendingPosterPosition,
+                                        posterLyricsFontSizeSp,
+                                        posterLyricsPosition,
                                         pendingPosterLineCount.coerceIn(1, 2)
                                     )
                                 }
@@ -1588,8 +1483,6 @@ private fun PosterSkinLivePreview(
     lyricLine: String?,
     elapsedText: String,
     showVolumeSlider: Boolean = true,
-    lyricsFontSizeSp: Float = 42f,
-    lyricsPosition: PosterLyricsPosition = PosterLyricsPosition.BOTTOM,
     lyricsLineCount: Int = 2
 ) {
     val bgTop = lerp(palette.dominant, Color(0xFF2E121B), 0.50f)
@@ -1664,19 +1557,13 @@ private fun PosterSkinLivePreview(
                             color = ink.copy(alpha = 0.62f)
                         )
                         if (lyricLine != null) {
-                            val previewSize = (lyricsFontSizeSp / 8f).coerceIn(3.6f, 7.2f).sp
-                            val previewAlign = when (lyricsPosition) {
-                                PosterLyricsPosition.TOP -> TextAlign.Start
-                                PosterLyricsPosition.CENTER -> TextAlign.Center
-                                PosterLyricsPosition.BOTTOM -> TextAlign.Start
-                            }
                             Text(
                                 text = lyricLine,
-                                fontSize = previewSize,
-                                lineHeight = (previewSize.value * 1.18f).sp,
+                                fontSize = 5.4.sp,
+                                lineHeight = 6.4.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = ink.copy(alpha = 0.94f),
-                                textAlign = previewAlign,
+                                textAlign = TextAlign.Start,
                                 maxLines = lyricsLineCount.coerceIn(1, 2),
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth()

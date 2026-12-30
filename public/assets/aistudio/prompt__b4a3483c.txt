@@ -1,0 +1,4 @@
+rename the liked folder into "liked & favorite" and add both/liked/favorite button inside, set both as default,
+then the online 🩶 button to like change the icon into 👍 icon that highlight when tap,
+in poster layout remove the lyrics position/size option, then make the lyrics auto resize to fill the lyrics screen but don't overlapp the button and scrubber slider, the oversized word in each lines will only grow bigger when highlighting, while the next word will auto adjust the position so it won't get overlapped.
+make the lyrics auto resize in the default/vinyl/speaker layout to fit the single lines lyrics, and show the lyrics next line but smaller under the current lines, 

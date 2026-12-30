@@ -109,8 +109,10 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -142,6 +144,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -169,7 +172,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2189,6 +2195,7 @@ private fun DefaultControlsBody(
                 )
             }
 
+            val isOnlineDefault = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
             IconButton(
                 onClick = onToggleLike,
                 modifier = Modifier
@@ -2196,8 +2203,12 @@ private fun DefaultControlsBody(
                     .testTag("now_playing_like_btn")
             ) {
                 Icon(
-                    imageVector = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = "Like track",
+                    imageVector = if (isOnlineDefault) {
+                        if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                    } else {
+                        if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                    },
+                    contentDescription = if (isOnlineDefault) "Like track" else "Favorite track",
                     tint = if (track.isLiked) accentColor else foregroundTint.copy(alpha = 0.85f)
                 )
             }
@@ -2603,12 +2614,18 @@ private fun VinylNowPlayingSkin(
                                     tag = "now_playing_av_switch_btn"
                                 )
                             }
+                            val isOnlineVinylLand = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                             VinylGlassCircleButton(
-                                icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = "Like track",
+                                icon = if (isOnlineVinylLand) {
+                                    if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                                } else {
+                                    if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = if (isOnlineVinylLand) "Like track" else "Favorite track",
                                 onClick = onToggleLike,
                                 tintColor = foregroundTint,
-                                iconTint = if (track.isLiked) accent else foregroundTint
+                                iconTint = if (track.isLiked) accent else foregroundTint,
+                                isActive = track.isLiked
                             )
                             VinylGlassCircleButton(
                                 icon = Icons.Filled.MoreHoriz,
@@ -2823,12 +2840,18 @@ private fun VinylNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_more_btn"
                             )
+                            val isOnlineVinylPort = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                             VinylGlassCircleButton(
-                                icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = "Like track",
+                                icon = if (isOnlineVinylPort) {
+                                    if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                                } else {
+                                    if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = if (isOnlineVinylPort) "Like track" else "Favorite track",
                                 onClick = onToggleLike,
                                 tintColor = foregroundTint,
-                                iconTint = if (track.isLiked) accent else foregroundTint
+                                iconTint = if (track.isLiked) accent else foregroundTint,
+                                isActive = track.isLiked
                             )
                             val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
                             val repeatActive = playbackState.repeatMode != RepeatModeState.OFF
@@ -3123,12 +3146,18 @@ private fun SpeakerNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_more_btn"
                             )
+                            val isOnlineSpeakerLand = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                             VinylGlassCircleButton(
-                                icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = "Like track",
+                                icon = if (isOnlineSpeakerLand) {
+                                    if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                                } else {
+                                    if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = if (isOnlineSpeakerLand) "Like track" else "Favorite track",
                                 onClick = onToggleLike,
                                 tintColor = foregroundTint,
-                                iconTint = if (track.isLiked) accent else foregroundTint
+                                iconTint = if (track.isLiked) accent else foregroundTint,
+                                isActive = track.isLiked
                             )
                             VinylGlassCircleButton(
                                 icon = repeatIcon,
@@ -3362,12 +3391,18 @@ private fun SpeakerNowPlayingSkin(
                                 tintColor = foregroundTint,
                                 tag = "now_playing_more_btn"
                             )
+                            val isOnlineSpeakerPort = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                             VinylGlassCircleButton(
-                                icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = "Like track",
+                                icon = if (isOnlineSpeakerPort) {
+                                    if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                                } else {
+                                    if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = if (isOnlineSpeakerPort) "Like track" else "Favorite track",
                                 onClick = onToggleLike,
                                 tintColor = foregroundTint,
-                                iconTint = if (track.isLiked) accent else foregroundTint
+                                iconTint = if (track.isLiked) accent else foregroundTint,
+                                isActive = track.isLiked
                             )
                             VinylGlassCircleButton(
                                 icon = repeatIcon,
@@ -3718,18 +3753,14 @@ private fun PosterNowPlayingSkin(
                     }
                 }
 
-                // Upgraded Rise & Glow lyrics matching video reference
-                val posterLyricsAlign = when (prefs.posterLyricsPosition) {
-                    com.example.data.model.PosterLyricsPosition.TOP -> Alignment.TopStart
-                    com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterStart
-                    com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.BottomStart
-                }
+                // Auto-resized Rise & Glow lyrics filling the safe area between metadata and controls
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 26.dp),
-                    contentAlignment = posterLyricsAlign
+                        .padding(top = 6.dp, bottom = 10.dp)
+                        .clipToBounds(),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     PosterLyricsColumn(
                         track = track,
@@ -3742,10 +3773,8 @@ private fun PosterNowPlayingSkin(
                         isPlaying = playbackState.isPlaying,
                         reduceAnimation = prefs.reduceAnimation,
                         animationStyle = prefs.lyricsAnimationStyle,
-                        baseLyricFontSize = prefs.posterLyricsFontSizeSp.coerceIn(18f, 60f).sp,
-                        lyricsPosition = prefs.posterLyricsPosition,
                         maxVisibleLines = prefs.posterLyricsLineCount.coerceIn(1, 2),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
@@ -3793,12 +3822,18 @@ private fun PosterNowPlayingSkin(
                                 tag = "now_playing_av_switch_btn"
                             )
                         }
+                        val isOnlinePosterLand = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                         VinylGlassCircleButton(
-                            icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Like track",
+                            icon = if (isOnlinePosterLand) {
+                                if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                            } else {
+                                if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                            },
+                            contentDescription = if (isOnlinePosterLand) "Like track" else "Favorite track",
                             onClick = onToggleLike,
                             tintColor = foregroundTint,
                             iconTint = if (track.isLiked) accent else foregroundTint,
+                            isActive = track.isLiked,
                             tag = "now_playing_like_btn"
                         )
                         VinylGlassCircleButton(
@@ -3896,7 +3931,10 @@ private fun PosterNowPlayingSkin(
         // Portrait Poster Skin matching reference video:
         // Sweeping curved artwork (low-left to high-right), lyrics + metadata on left,
         // 6 frosted vertical buttons tucked cleanly under the raised curve on right.
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Compute exact overlap between the 0.56f header and 0.55f lower panel so portrait lyrics
+            // always start strictly below the curved scrubber slider while buttons tuck into the notch.
+            val lyricsTopClearance = (maxHeight * 0.11f + 10.dp).coerceAtLeast(16.dp)
             // Top curved full-bleed poster with curved scrubber hugging bottom edge
             PosterArtworkHeader(
                 track = track,
@@ -3949,18 +3987,15 @@ private fun PosterNowPlayingSkin(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Left column: synced Rise & Glow lyrics cleanly bottom-left anchored right above metadata
-                    val portraitPosterLyricsAlign = when (prefs.posterLyricsPosition) {
-                        com.example.data.model.PosterLyricsPosition.TOP -> Alignment.TopStart
-                        com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterStart
-                        com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.BottomStart
-                    }
+                    // Left column: auto-resized Rise & Glow lyrics kept strictly below the scrubber
+                    // and to the left of the vertical frosted button rail.
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(top = 8.dp, bottom = 28.dp),
-                        contentAlignment = portraitPosterLyricsAlign
+                            .padding(top = lyricsTopClearance, bottom = 10.dp)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.CenterStart
                     ) {
                         PosterLyricsColumn(
                             track = track,
@@ -3973,10 +4008,8 @@ private fun PosterNowPlayingSkin(
                             isPlaying = playbackState.isPlaying,
                             reduceAnimation = prefs.reduceAnimation,
                             animationStyle = prefs.lyricsAnimationStyle,
-                            baseLyricFontSize = prefs.posterLyricsFontSizeSp.coerceIn(18f, 60f).sp,
-                            lyricsPosition = prefs.posterLyricsPosition,
                             maxVisibleLines = prefs.posterLyricsLineCount.coerceIn(1, 2),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
 
@@ -4000,12 +4033,18 @@ private fun PosterNowPlayingSkin(
                             tintColor = foregroundTint,
                             tag = "now_playing_more_btn"
                         )
+                        val isOnlinePosterPort = track.isResolvableOnlineTrack || track.sourceType != SourceType.LOCAL
                         VinylGlassCircleButton(
-                            icon = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Like track",
+                            icon = if (isOnlinePosterPort) {
+                                if (track.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
+                            } else {
+                                if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
+                            },
+                            contentDescription = if (isOnlinePosterPort) "Like track" else "Favorite track",
                             onClick = onToggleLike,
                             tintColor = foregroundTint,
                             iconTint = if (track.isLiked) accent else foregroundTint,
+                            isActive = track.isLiked,
                             tag = "now_playing_like_btn"
                         )
                         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
@@ -4977,18 +5016,89 @@ private fun QuickLyricsRhythmPill(
     val bpm = lyricsDoc?.estimatedBpm ?: 104
     val effectivePos = smoothPositionMs + (lyricsDoc?.offsetMs ?: 0L)
     if (lines.isNotEmpty()) {
-        TwoLineKaraokeLyricsView(
-            lines = lines,
-            effectivePosMs = effectivePos,
-            accentColor = accentColor,
-            textColor = textColor,
-            reduceAnimation = reduceAnimation,
-            baseFontSize = 32.sp,
-            animationStyle = animationStyle,
-            isPosterHeroMode = false,
-            onOpenFullLyrics = onClick,
-            modifier = Modifier.fillMaxWidth()
-        )
+        val activeIdx = remember(lines, effectivePos) {
+            lines.indexOfLast { it.timestampMs <= effectivePos }.coerceAtLeast(0)
+        }
+        val activeLineText = lines.getOrNull(activeIdx)?.text.orEmpty().trim()
+        val textMeasurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val styleFontFamily = if (animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE) {
+            FontFamily.Serif
+        } else {
+            FontFamily.Default
+        }
+        val lineWeight = when (animationStyle) {
+            LyricsAnimationStyle.TYPEWRITER_FADE -> FontWeight.Medium
+            LyricsAnimationStyle.MINIMAL_FOCUS -> FontWeight.SemiBold
+            LyricsAnimationStyle.SPRING_SLIDE -> FontWeight.ExtraBold
+            LyricsAnimationStyle.KARAOKE_GLOW -> FontWeight.SemiBold
+        }
+        val lineTracking = if (animationStyle == LyricsAnimationStyle.TYPEWRITER_FADE) 0.4.sp else (-0.25).sp
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availWidthPx = with(density) { (maxWidth - 2.dp).coerceAtLeast(48.dp).toPx() }
+            val fittedSingleLineFontSizeSp = remember(
+                activeLineText,
+                availWidthPx,
+                styleFontFamily,
+                lineWeight,
+                lineTracking
+            ) {
+                val words = activeLineText.split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (words.isEmpty()) {
+                    24f
+                } else {
+                    val wordSpacingPx = with(density) { 5.dp.toPx() }
+                    val minSp = 11f
+                    val maxSp = 28f
+                    fun fitsSingleLine(candidateSp: Float): Boolean {
+                        val totalWordsW = words.sumOf { w ->
+                            textMeasurer.measure(
+                                text = w,
+                                style = TextStyle(
+                                    fontSize = candidateSp.sp,
+                                    fontWeight = lineWeight,
+                                    fontFamily = styleFontFamily,
+                                    letterSpacing = lineTracking
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            ).size.width.toDouble()
+                        }.toFloat()
+                        val totalSpacing = (words.size - 1).coerceAtLeast(0) * wordSpacingPx
+                        return (totalWordsW + totalSpacing) <= availWidthPx * 0.96f
+                    }
+                    var lo = minSp
+                    var hi = maxSp
+                    var best = minSp
+                    repeat(10) {
+                        val mid = (lo + hi) * 0.5f
+                        if (fitsSingleLine(mid)) {
+                            best = mid
+                            lo = mid
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    best
+                }
+            }
+
+            TwoLineKaraokeLyricsView(
+                lines = lines,
+                effectivePosMs = effectivePos,
+                accentColor = accentColor,
+                textColor = textColor,
+                reduceAnimation = reduceAnimation,
+                baseFontSize = fittedSingleLineFontSizeSp.sp,
+                animationStyle = animationStyle,
+                isPosterHeroMode = false,
+                singleLineMode = true,
+                maxVisibleLines = 2,
+                onOpenFullLyrics = onClick,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     } else {
         Row(
             modifier = Modifier

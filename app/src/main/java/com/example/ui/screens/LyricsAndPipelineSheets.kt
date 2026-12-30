@@ -4,7 +4,10 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -74,7 +77,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import android.os.Build
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsets
@@ -85,11 +87,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import com.example.ui.theme.contrastingForeground
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -117,13 +114,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
@@ -893,81 +894,100 @@ fun ExpandedLyricsDialog(
                 }
             }
         }
-    }
-
-    if (showEditLyricsDialog) {
-        var editorText by remember(track.id) {
-            mutableStateOf(
-                if (lines.isNotEmpty()) {
-                    lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
-                } else ""
-            )
-        }
-        var editorTouched by remember(track.id) { mutableStateOf(false) }
-        var editorImportNote by remember(track.id) { mutableStateOf<String?>(null) }
-        LaunchedEffect(track.id, lines) {
-            if (!editorTouched) {
-                editorText = if (lines.isNotEmpty()) {
-                    lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
-                } else ""
-            }
-        }
-        val editorImportLrcLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri != null) {
-                scope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            LyricsEngine.readLyricsFromUri(context, uri)
-                        }
-                    }.onSuccess { text ->
-                        if (text.isNotBlank()) {
-                            editorText = text
-                            editorTouched = true
-                            val lineCount = text.lines().count { it.isNotBlank() }
-                            editorImportNote = "Imported .LRC ($lineCount lines) — tap Save as Main Lyrics"
-                        } else {
-                            editorImportNote = "Selected .LRC file was empty"
-                            Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
-                        }
-                    }.onFailure {
-                        editorImportNote = "Could not read .LRC file"
-                        Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-        val primaryAccent = lerp(glassAccent, Color.White, 0.14f)
-        val secondaryAccent = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.22f)
-        Dialog(
-            onDismissRequest = { showEditLyricsDialog = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
+        // In-window full-screen frosted glass Edit Lyrics overlay (matching Up Next & Voice Command)
+        AnimatedVisibility(
+            visible = showEditLyricsDialog,
+            enter = fadeIn(tween(if (reduceAnimation) 0 else 160)),
+            exit = fadeOut(tween(if (reduceAnimation) 0 else 140)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            val dialogView = LocalView.current
-            SideEffect {
-                val window = (dialogView.parent as? DialogWindowProvider)?.window
-                if (window != null) {
-                    window.setDimAmount(0f)
-                    window.setBackgroundDrawableResource(android.R.color.transparent)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                        window.attributes = window.attributes.apply {
-                            blurBehindRadius = 56
+            BackHandler { showEditLyricsDialog = false }
+            var editorText by remember(track.id) {
+                mutableStateOf(
+                    if (lines.isNotEmpty()) {
+                        lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
+                    } else ""
+                )
+            }
+            var editorTouched by remember(track.id) { mutableStateOf(false) }
+            var editorImportNote by remember(track.id) { mutableStateOf<String?>(null) }
+            LaunchedEffect(track.id, lines) {
+                if (!editorTouched) {
+                    editorText = if (lines.isNotEmpty()) {
+                        lines.joinToString("\n") { "${LyricsEngine.formatLrcTimestamp(it.timestampMs)}${it.text}" }
+                    } else ""
+                }
+            }
+            val editorImportLrcLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                LyricsEngine.readLyricsFromUri(context, uri)
+                            }
+                        }.onSuccess { text ->
+                            if (text.isNotBlank()) {
+                                editorText = text
+                                editorTouched = true
+                                val lineCount = text.lines().count { it.isNotBlank() }
+                                editorImportNote = "Imported .LRC ($lineCount lines) — tap Save as Main Lyrics"
+                            } else {
+                                editorImportNote = "Selected .LRC file was empty"
+                                Toast.makeText(context, "Selected .LRC file was empty", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure {
+                            editorImportNote = "Could not read .LRC file"
+                            Toast.makeText(context, "Could not read .LRC file", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             }
+            val primaryAccent = lerp(glassAccent, Color.White, 0.14f)
+            val secondaryAccent = lerp(MaterialTheme.colorScheme.primary, Color.White, 0.22f)
             CompositionLocalProvider(LocalContentColor provides Color.White) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                         .testTag("edit_lyrics_fullscreen_overlay")
                 ) {
+                    if (backdropLayer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                                        46f,
+                                        46f,
+                                        android.graphics.Shader.TileMode.CLAMP
+                                    ).asComposeRenderEffect()
+                                }
+                                .drawWithCache {
+                                    onDrawWithContent {
+                                        if (!backdropLayer.isReleased && backdropLayer.size.width > 0 && backdropLayer.size.height > 0) {
+                                            drawLayer(backdropLayer)
+                                        }
+                                    }
+                                }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.68f))
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.80f))
+                        )
+                    }
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawCircle(
                             brush = Brush.radialGradient(

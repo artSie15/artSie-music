@@ -49,11 +49,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -752,111 +753,186 @@ fun PosterLyricsColumn(
         lines.indexOfLast { it.timestampMs <= effectivePosMs }.coerceAtLeast(0)
     }
 
-    val verticalPos = when (lyricsPosition) {
-        com.example.data.model.PosterLyricsPosition.TOP -> Alignment.Top
-        com.example.data.model.PosterLyricsPosition.CENTER -> Alignment.CenterVertically
-        com.example.data.model.PosterLyricsPosition.BOTTOM -> Alignment.Bottom
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val styleFontFamily = if (animationStyle == com.example.data.model.LyricsAnimationStyle.TYPEWRITER_FADE) {
+        FontFamily.Serif
+    } else {
+        FontFamily.Default
     }
-    Column(
+
+    Box(
         modifier = modifier
             .clickable { onOpenFullLyrics() }
             .testTag("poster_skin"),
-        verticalArrangement = Arrangement.spacedBy(8.dp, verticalPos),
-        horizontalAlignment = Alignment.Start
+        contentAlignment = Alignment.CenterStart
     ) {
         if (lines.isEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.Start
             ) {
-                RhythmCadenceBars(
-                    positionMs = effectivePosMs,
-                    bpm = bpm,
-                    isPlaying = isPlaying,
-                    accentColor = accentColor,
-                    secondaryColor = Color.White,
-                    reduceAnimation = reduceAnimation,
-                    beatOffsetMs = lyricsDoc?.beatOffsetMs ?: 0L,
-                    modifier = Modifier.size(width = 24.dp, height = 16.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RhythmCadenceBars(
+                        positionMs = effectivePosMs,
+                        bpm = bpm,
+                        isPlaying = isPlaying,
+                        accentColor = accentColor,
+                        secondaryColor = Color.White,
+                        reduceAnimation = reduceAnimation,
+                        beatOffsetMs = lyricsDoc?.beatOffsetMs ?: 0L,
+                        modifier = Modifier.size(width = 24.dp, height = 16.dp)
+                    )
+                    Text(
+                        text = "Offline Rhythm • $bpm BPM",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentColor
+                    )
+                }
                 Text(
-                    text = "Offline Rhythm • $bpm BPM",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = accentColor
+                    text = "${track.album} • Tap to paste or import .LRC",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = "${track.album} • Tap to paste or import .LRC",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.68f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
         } else {
-            androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val activeWords = remember(lines, activeIdx) {
-                    val text = lines.getOrNull(activeIdx)?.text.orEmpty()
-                    text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            androidx.compose.foundation.layout.BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val activeLine = lines.getOrNull(activeIdx)
+                val nextLine = if (maxVisibleLines >= 2) lines.getOrNull(activeIdx + 1) else null
+                val activeWords = remember(activeLine) {
+                    activeLine?.text.orEmpty()
+                        .trim().split(Regex("\\s+")).filter { it.isNotBlank() }
                 }
                 val heroIdx = remember(activeWords, activeIdx) {
                     if (activeWords.isNotEmpty()) {
                         com.example.ui.components.pickLineHeroWordIndex(activeWords, activeIdx)
                     } else -1
                 }
-                val availableWidth = maxWidth.value * 0.94f
-                val minFloor = baseLyricFontSize.value.coerceAtMost(18f)
-                val maxSafeBaseForWidth = remember(activeWords, heroIdx, availableWidth, baseLyricFontSize, minFloor) {
-                    if (activeWords.isEmpty()) {
-                        baseLyricFontSize.value
-                    } else {
-                        val widestWordFactor = activeWords.indices.maxOf { idx ->
-                            val chars = activeWords[idx].length.coerceAtLeast(1)
-                            val mult = if (idx == heroIdx) 1.36f else 1.0f
-                            chars * 0.64f * mult
-                        }.coerceAtLeast(1f)
-                        (availableWidth / widestWordFactor).coerceAtLeast(minFloor)
-                    }
+                val availWidthPx = with(density) { (maxWidth - 4.dp).coerceAtLeast(48.dp).toPx() }
+                val availHeightPx = if (constraints.hasBoundedHeight) {
+                    with(density) { (maxHeight - 8.dp).coerceAtLeast(48.dp).toPx() }
+                } else {
+                    with(density) { 260.dp.toPx() }
                 }
-                val maxSafeBaseForHeight = remember(activeWords, heroIdx, availableWidth, maxHeight, constraints.hasBoundedHeight, baseLyricFontSize, minFloor, maxVisibleLines) {
-                    if (!constraints.hasBoundedHeight || maxHeight.value <= 0f || activeWords.isEmpty()) {
-                        baseLyricFontSize.value
+                val gapBetweenLinesPx = if (nextLine != null) with(density) { 8.dp.toPx() } else 0f
+                val wordVertGapPx = with(density) { 2.dp.toPx() }
+
+                val fittedBaseFontSizeSp = remember(
+                    activeWords,
+                    nextLine?.text,
+                    heroIdx,
+                    availWidthPx,
+                    availHeightPx,
+                    maxVisibleLines,
+                    styleFontFamily,
+                    animationStyle
+                ) {
+                    if (activeWords.isEmpty()) {
+                        28f
                     } else {
-                        val heightFraction = if (maxVisibleLines >= 2) 0.72f else 0.92f
-                        val targetH = maxHeight.value * heightFraction
-                        var candidate = minOf(baseLyricFontSize.value, maxSafeBaseForWidth)
-                        while (candidate > minFloor) {
-                            var lineWidthUsed = 0f
-                            var lineCount = 1
-                            val spacePx = (candidate * 0.16f).coerceIn(6f, 12f)
-                            var maxLineH = 0f
-                            var totalH = 0f
-                            activeWords.forEachIndexed { idx, w ->
-                                val mult = if (idx == heroIdx) 1.36f else 1.0f
-                                val wordFont = candidate * mult
-                                val wordW = w.length * wordFont * 0.62f
-                                val wordH = wordFont * 1.12f
-                                if (lineWidthUsed > 0f && lineWidthUsed + spacePx + wordW > availableWidth) {
-                                    totalH += maxLineH + 2f
-                                    lineCount++
-                                    lineWidthUsed = wordW
-                                    maxLineH = wordH
+                        val minSp = 13f
+                        val maxSp = 74f
+                        fun fitsAt(candidateSp: Float): Boolean {
+                            val spacePx = with(density) { (candidateSp * 0.16f).coerceIn(6f, 12f).dp.toPx() }
+                            var rowW = 0f
+                            var rowH = 0f
+                            var totalActiveH = 0f
+                            var maxRows = 1
+                            val heroWeight = when (animationStyle) {
+                                com.example.data.model.LyricsAnimationStyle.TYPEWRITER_FADE -> FontWeight.Bold
+                                com.example.data.model.LyricsAnimationStyle.MINIMAL_FOCUS -> FontWeight.SemiBold
+                                com.example.data.model.LyricsAnimationStyle.SPRING_SLIDE -> FontWeight.ExtraBold
+                                com.example.data.model.LyricsAnimationStyle.KARAOKE_GLOW -> FontWeight.ExtraBold
+                            }
+                            val normalWeight = when (animationStyle) {
+                                com.example.data.model.LyricsAnimationStyle.TYPEWRITER_FADE -> FontWeight.Medium
+                                com.example.data.model.LyricsAnimationStyle.MINIMAL_FOCUS -> FontWeight.Normal
+                                com.example.data.model.LyricsAnimationStyle.SPRING_SLIDE -> FontWeight.Bold
+                                com.example.data.model.LyricsAnimationStyle.KARAOKE_GLOW -> FontWeight.SemiBold
+                            }
+                            for (idx in activeWords.indices) {
+                                val isHero = idx == heroIdx
+                                // Measure hero word at its PEAK expanded 1.36x size so highlighting
+                                // never wraps unexpectedly or overlaps neighbors/scrubber/buttons.
+                                val wordSp = if (isHero) candidateSp * 1.36f else candidateSp
+                                val trackingSp = when {
+                                    animationStyle == com.example.data.model.LyricsAnimationStyle.TYPEWRITER_FADE -> 0.4f
+                                    isHero -> -1.0f
+                                    else -> -0.25f
+                                }
+                                val measured = textMeasurer.measure(
+                                    text = activeWords[idx],
+                                    style = TextStyle(
+                                        fontSize = wordSp.sp,
+                                        lineHeight = (wordSp * 1.04f).sp,
+                                        fontWeight = if (isHero) heroWeight else normalWeight,
+                                        fontFamily = styleFontFamily,
+                                        letterSpacing = trackingSp.sp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                val wPx = measured.size.width.toFloat()
+                                val hPx = measured.size.height.toFloat()
+                                if (wPx > availWidthPx) return false
+                                if (rowW > 0f && rowW + spacePx + wPx > availWidthPx) {
+                                    totalActiveH += rowH + wordVertGapPx
+                                    maxRows++
+                                    rowW = wPx
+                                    rowH = hPx
                                 } else {
-                                    lineWidthUsed += (if (lineWidthUsed > 0f) spacePx else 0f) + wordW
-                                    if (wordH > maxLineH) maxLineH = wordH
+                                    rowW += (if (rowW > 0f) spacePx else 0f) + wPx
+                                    if (hPx > rowH) rowH = hPx
                                 }
                             }
-                            totalH += maxLineH
-                            if (totalH <= targetH && lineCount <= 4) break
-                            candidate -= 2f
+                            totalActiveH += rowH
+                            if (maxRows > 5) return false
+
+                            val nextLineH = if (nextLine != null) {
+                                val nextSp = (candidateSp * 0.56f).coerceIn(12f, 26f)
+                                val nextMeasured = textMeasurer.measure(
+                                    text = nextLine.text,
+                                    style = TextStyle(
+                                        fontSize = nextSp.sp,
+                                        lineHeight = (nextSp * 1.22f).sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = styleFontFamily
+                                    ),
+                                    maxLines = 2,
+                                    constraints = androidx.compose.ui.unit.Constraints(
+                                        maxWidth = availWidthPx.toInt().coerceAtLeast(1)
+                                    )
+                                )
+                                nextMeasured.size.height.toFloat() + gapBetweenLinesPx
+                            } else 0f
+
+                            // Leave subtle headroom (~6%) for active glow & line transition bleed
+                            return (totalActiveH + nextLineH) <= (availHeightPx * 0.94f)
                         }
-                        candidate.coerceAtLeast(minFloor)
+
+                        var lo = minSp
+                        var hi = maxSp
+                        var best = minSp
+                        repeat(12) {
+                            val mid = (lo + hi) * 0.5f
+                            if (fitsAt(mid)) {
+                                best = mid
+                                lo = mid
+                            } else {
+                                hi = mid
+                            }
+                        }
+                        best
                     }
                 }
-                val fittedBaseFontSize = minOf(
-                    baseLyricFontSize.value,
-                    maxSafeBaseForWidth,
-                    maxSafeBaseForHeight
-                ).sp
 
                 com.example.ui.components.TwoLineKaraokeLyricsView(
                     lines = lines,
@@ -864,9 +940,10 @@ fun PosterLyricsColumn(
                     accentColor = accentColor,
                     textColor = Color.White,
                     reduceAnimation = reduceAnimation,
-                    baseFontSize = fittedBaseFontSize,
+                    baseFontSize = fittedBaseFontSizeSp.sp,
                     animationStyle = animationStyle,
                     isPosterHeroMode = true,
+                    singleLineMode = false,
                     maxVisibleLines = maxVisibleLines,
                     onLineClick = onSeekToMs,
                     onOpenFullLyrics = onOpenFullLyrics,

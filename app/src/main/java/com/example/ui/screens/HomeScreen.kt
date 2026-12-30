@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Spa
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
@@ -1535,7 +1536,7 @@ fun SongActionDropdownMenu(
         )
         com.example.ui.components.LiquidGlassDropdownMenuItem(
             text = { Text("Like") },
-            leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
+            leadingIcon = { Icon(Icons.Filled.ThumbUp, contentDescription = null) },
             onClick = { onDismiss(); onToggleLike() }
         )
         val downloadLabel = when (downloadStatus) {

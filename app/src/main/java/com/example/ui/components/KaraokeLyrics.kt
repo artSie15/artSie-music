@@ -317,6 +317,33 @@ fun computeWordSweepProgress(word: LyricWord, effectivePosMs: Long): Float {
     return ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 }
 
+/**
+ * Returns 0..1 indicating how strongly a Poster hero word should expand in layout:
+ * 0f before highlight, smoothly ramps up to 1f as the word highlights, holds while active,
+ * and smoothly settles back to 0f shortly after the word finishes.
+ */
+fun computeHeroHighlightFactor(
+    word: LyricWord,
+    effectivePosMs: Long,
+    reduceAnimation: Boolean = false
+): Float {
+    if (effectivePosMs < word.startMs) return 0f
+    if (reduceAnimation) {
+        return if (effectivePosMs <= word.endMs) 1f else 0f
+    }
+    val dur = (word.endMs - word.startMs).coerceAtLeast(1L)
+    if (effectivePosMs <= word.endMs) {
+        val p = ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        val rampIn = (p / 0.22f).coerceIn(0f, 1f)
+        return RISE_ENTER_EASE.transform(rampIn)
+    }
+    val settleMs = 260f
+    val elapsedAfter = (effectivePosMs - word.endMs).toFloat()
+    if (elapsedAfter >= settleMs) return 0f
+    val outP = (elapsedAfter / settleMs).coerceIn(0f, 1f)
+    return (1f - RISE_EXIT_EASE.transform(outP)).coerceIn(0f, 1f)
+}
+
 data class InstrumentalBreakState(
     val showDots: Boolean = false,
     val dotsAlpha: Float = 0f,
@@ -416,6 +443,7 @@ fun KaraokeSweepLine(
     horizontalSpacing: Dp = 5.dp,
     animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
     isPosterHeroMode: Boolean = false,
+    singleLineMode: Boolean = false,
     enterProgressProvider: (() -> Float)? = null,
     exitProgressProvider: (() -> Float)? = null,
     modifier: Modifier = Modifier
@@ -666,14 +694,10 @@ fun KaraokeSweepLine(
         if (isPosterHeroMode) pickLineHeroWordIndex(wordTextList, lineIndex) else -1
     }
 
-    FlowRow(
-        modifier = modifier.then(unclippedTransitionModifier),
-        horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
-        verticalArrangement = Arrangement.spacedBy(wordVerticalGap)
-    ) {
+    val wordsContent: @Composable (Modifier) -> Unit = { wordModifier ->
         val totalWords = words.size
         words.forEachIndexed { wordIdx, word ->
-            val mult = remember(word.text, lineIndex, wordIdx, wordTextList, isPosterHeroMode) {
+            val peakMult = remember(word.text, lineIndex, wordIdx, wordTextList, isPosterHeroMode) {
                 karaokeWordSizeMultiplier(
                     wordText = word.text,
                     lineIndex = lineIndex,
@@ -683,9 +707,21 @@ fun KaraokeSweepLine(
                 )
             }
             val isHeroWord = isPosterHeroMode && wordIdx == heroIndex
-            val staticWordSize = remember(baseFontSize, mult) {
-                (baseFontSize.value * mult).sp
+            val heroFactor = if (isHeroWord) {
+                computeHeroHighlightFactor(
+                    word = word,
+                    effectivePosMs = effectivePosMs,
+                    reduceAnimation = reduceAnimation
+                )
+            } else 0f
+            // In Poster mode, hero word stays normal 1.0f until highlighted, then grows in REAL
+            // layout fontSize so the next word automatically shifts right without overlapping.
+            val dynamicMult = if (isHeroWord) {
+                1f + (peakMult - 1f) * heroFactor
+            } else {
+                peakMult
             }
+            val dynamicWordSize = (baseFontSize.value * dynamicMult).sp
             val staticWeight = remember(isHeroWord, animationStyle) {
                 when (animationStyle) {
                     LyricsAnimationStyle.TYPEWRITER_FADE -> if (isHeroWord) FontWeight.Bold else FontWeight.Medium
@@ -705,7 +741,7 @@ fun KaraokeSweepLine(
 
             StyledLyricWord(
                 text = word.text,
-                fontSize = staticWordSize,
+                fontSize = dynamicWordSize,
                 fontWeight = staticWeight,
                 fontFamily = styleFontFamily,
                 letterSpacing = staticTracking,
@@ -713,6 +749,7 @@ fun KaraokeSweepLine(
                 wordIndex = wordIdx,
                 wordCount = totalWords,
                 isHeroWord = isHeroWord,
+                isPosterHeroMode = isPosterHeroMode,
                 animationStyle = animationStyle,
                 spokenColor = spokenColor,
                 activeWordColor = activeWordColor,
@@ -724,8 +761,26 @@ fun KaraokeSweepLine(
                 reduceAnimation = reduceAnimation,
                 enterProgressProvider = enterProgressProvider,
                 exitProgressProvider = exitProgressProvider,
-                modifier = Modifier.alignByBaseline()
+                modifier = wordModifier
             )
+        }
+    }
+
+    if (singleLineMode) {
+        Row(
+            modifier = modifier.then(unclippedTransitionModifier),
+            horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            wordsContent(Modifier)
+        }
+    } else {
+        FlowRow(
+            modifier = modifier.then(unclippedTransitionModifier),
+            horizontalArrangement = Arrangement.spacedBy(effectiveSpacing),
+            verticalArrangement = Arrangement.spacedBy(wordVerticalGap)
+        ) {
+            wordsContent(Modifier.align(Alignment.Bottom))
         }
     }
 }
@@ -741,6 +796,7 @@ private fun StyledLyricWord(
     wordIndex: Int,
     wordCount: Int,
     isHeroWord: Boolean,
+    isPosterHeroMode: Boolean,
     animationStyle: LyricsAnimationStyle,
     spokenColor: Color,
     activeWordColor: Color,
@@ -814,18 +870,23 @@ private fun StyledLyricWord(
             if (!reduceAnimation) {
                 when (animationStyle) {
                     LyricsAnimationStyle.KARAOKE_GLOW -> {
-                        // Grounded baseline: subtle luminous scale emphasis with zero vertical floating
-                        s = 1f + (if (isHeroWord) 0.04f else 0.01f) * settleMix
-                        if (arcPulse > 0f) {
-                            s += (if (isHeroWord) 0.07f else 0.03f) * arcPulse
+                        // In Poster hero mode, growth is handled strictly by layout fontSize so
+                        // neighboring words shift cleanly with zero overlap.
+                        if (!isPosterHeroMode) {
+                            s = 1f + 0.01f * settleMix
+                            if (arcPulse > 0f) {
+                                s += 0.03f * arcPulse
+                            }
                         }
                         ty = 0f
                         translationX = 0f
                     }
                     LyricsAnimationStyle.SPRING_SLIDE -> {
-                        s = 1f + (if (isHeroWord) 0.05f else 0.02f) * settleMix
-                        if (arcPulse > 0f) {
-                            s += (if (isHeroWord) 0.09f else 0.05f) * arcPulse
+                        if (!isPosterHeroMode) {
+                            s = 1f + 0.02f * settleMix
+                            if (arcPulse > 0f) {
+                                s += 0.04f * arcPulse
+                            }
                         }
                         ty = 0f
                         if (enterProgressProvider != null && exitProgressProvider == null) {
@@ -842,13 +903,12 @@ private fun StyledLyricWord(
                         }
                     }
                     LyricsAnimationStyle.TYPEWRITER_FADE -> {
-                        // Crisp editorial reveal: only hero word subtly settles in poster mode
-                        s = if (isHeroWord) 1f + 0.04f * settleMix else 1f
+                        s = 1f
                         ty = 0f
                         translationX = 0f
                     }
                     LyricsAnimationStyle.MINIMAL_FOCUS -> {
-                        s = if (isHeroWord) 1f + 0.03f * settleMix else 1f
+                        s = 1f
                         ty = 0f
                         translationX = 0f
                     }
@@ -1058,6 +1118,7 @@ fun TwoLineKaraokeLyricsView(
     baseFontSize: TextUnit = 14.sp,
     animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.KARAOKE_GLOW,
     isPosterHeroMode: Boolean = false,
+    singleLineMode: Boolean = false,
     maxVisibleLines: Int = 1,
     onLineClick: ((Long) -> Unit)? = null,
     onOpenFullLyrics: () -> Unit,
@@ -1166,8 +1227,16 @@ fun TwoLineKaraokeLyricsView(
     val nextLineSlideUpPx = remember(density, baseFontSize) {
         with(density) { (baseFontSize.value * 1.35f).dp.toPx() }
     }
-    val nextLineFontSize = remember(baseFontSize, showTwoLines) {
-        if (showTwoLines) (baseFontSize.value * 0.62f).coerceIn(13f, 28f).sp else baseFontSize
+    val nextLineFontSize = remember(baseFontSize, showTwoLines, isPosterHeroMode) {
+        if (showTwoLines) {
+            if (isPosterHeroMode) {
+                (baseFontSize.value * 0.56f).coerceIn(12f, 26f).sp
+            } else {
+                (baseFontSize.value * 0.68f).coerceIn(11f, 18f).sp
+            }
+        } else {
+            baseFontSize
+        }
     }
 
     Column(
@@ -1196,6 +1265,7 @@ fun TwoLineKaraokeLyricsView(
                         reduceAnimation = reduceAnimation,
                         animationStyle = animationStyle,
                         isPosterHeroMode = isPosterHeroMode,
+                        singleLineMode = singleLineMode,
                         exitProgressProvider = transitionProvider
                     )
                 }
@@ -1216,6 +1286,7 @@ fun TwoLineKaraokeLyricsView(
                         reduceAnimation = reduceAnimation,
                         animationStyle = animationStyle,
                         isPosterHeroMode = isPosterHeroMode,
+                        singleLineMode = singleLineMode,
                         exitProgressProvider = exitProvider
                     )
                 }
@@ -1250,6 +1321,7 @@ fun TwoLineKaraokeLyricsView(
                         reduceAnimation = reduceAnimation,
                         animationStyle = animationStyle,
                         isPosterHeroMode = isPosterHeroMode,
+                        singleLineMode = singleLineMode,
                         enterProgressProvider = if (showEnterTransition && !showTwoLines) transitionProvider else null
                     )
                 }
@@ -1276,7 +1348,8 @@ fun TwoLineKaraokeLyricsView(
                     fontWeight = FontWeight.Medium
                 ),
                 color = upcomingColor.copy(alpha = 0.56f),
-                maxLines = 2,
+                maxLines = if (isPosterHeroMode) 2 else 1,
+                softWrap = isPosterHeroMode,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()

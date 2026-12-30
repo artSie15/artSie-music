@@ -534,4 +534,13 @@
     <string name="video_quality_auto_subtitle">Fastest start &amp; adaptive fallback</string>
     <string name="cd_like_track">Like %1$s</string>
     <string name="cd_unlike_track">Remove %1$s from liked</string>
+    <string name="liked_fav_filter_both">Both</string>
+    <string name="liked_fav_filter_liked">Liked</string>
+    <string name="liked_fav_filter_favorite">Favorite</string>
+    <string name="liked_fav_shuffle_both">Shuffle All Liked &amp; Favorite</string>
+    <string name="liked_fav_shuffle_liked">Shuffle All Liked</string>
+    <string name="liked_fav_shuffle_favorite">Shuffle All Favorites</string>
+    <string name="liked_fav_empty_both">No liked or favorite songs yet. Tap 👍 on online songs or ♥ on local tracks.</string>
+    <string name="liked_fav_empty_liked">No liked online songs yet. Tap 👍 on any online track to save it here.</string>
+    <string name="liked_fav_empty_favorite">No favorite local tracks yet. Tap ♥ on any offline track to save it here.</string>
 </resources>

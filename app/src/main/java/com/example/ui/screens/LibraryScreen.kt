@@ -168,6 +168,12 @@ data class LocalAudioFolderEntry(
     val isAvailable: Boolean = true
 )
 
+private enum class LikedFavoriteFilter {
+    BOTH,
+    LIKED,
+    FAVORITE
+}
+
 /**
  * Groups local audio tracks by their actual device/SAF directory path so the Folders tab
  * displays every directory containing audio files, plus any user-added empty/unmounted SAF roots.
@@ -407,6 +413,7 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LibraryTab.TRACKS) }
+    var likedFavoriteFilter by remember { mutableStateOf(LikedFavoriteFilter.BOTH) }
     val tabsRowState = rememberLazyListState()
     var hiResOnly by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -1705,59 +1712,129 @@ fun LibraryScreen(
             }
 
             LibraryTab.LIKED -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 140.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (likedTracks.isNotEmpty()) {
-                        item(key = "liked_shuffle_all") {
-                            ShuffleAllTabBanner(
-                                trackCount = likedTracks.size,
-                                label = "Shuffle All Liked Songs",
-                                testTag = "liked_shuffle_all_btn",
-                                onClick = { onShuffleTracks(likedTracks) },
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                val filteredLikedFavoriteTracks = remember(likedTracks, likedFavoriteFilter) {
+                    when (likedFavoriteFilter) {
+                        LikedFavoriteFilter.BOTH -> likedTracks
+                        LikedFavoriteFilter.LIKED -> likedTracks.filter { it.isResolvableOnlineTrack || it.sourceType != SourceType.LOCAL }
+                        LikedFavoriteFilter.FAVORITE -> likedTracks.filter { !it.isResolvableOnlineTrack && it.sourceType == SourceType.LOCAL }
+                    }
+                }
+                val shuffleLabel = when (likedFavoriteFilter) {
+                    LikedFavoriteFilter.BOTH -> stringResource(R.string.liked_fav_shuffle_both)
+                    LikedFavoriteFilter.LIKED -> stringResource(R.string.liked_fav_shuffle_liked)
+                    LikedFavoriteFilter.FAVORITE -> stringResource(R.string.liked_fav_shuffle_favorite)
+                }
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LikedFavoriteFilter.entries.forEach { filter ->
+                            val isSelected = likedFavoriteFilter == filter
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { likedFavoriteFilter = filter },
+                                label = {
+                                    Text(
+                                        text = when (filter) {
+                                            LikedFavoriteFilter.BOTH -> stringResource(R.string.liked_fav_filter_both)
+                                            LikedFavoriteFilter.LIKED -> stringResource(R.string.liked_fav_filter_liked)
+                                            LikedFavoriteFilter.FAVORITE -> stringResource(R.string.liked_fav_filter_favorite)
+                                        },
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                border = null,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("liked_fav_filter_${filter.name.lowercase()}")
                             )
                         }
                     }
-                    items(likedTracks, key = { it.id }, contentType = { "liked_track_row" }) { track ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column {
-                                IconButton(onClick = { onMoveLiked(track.id, true) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Filled.ArrowUpward, contentDescription = "Move liked track up", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = { onMoveLiked(track.id, false) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Filled.ArrowDownward, contentDescription = "Move liked track down", modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                val likedKey = "lib_liked_${track.id}"
-                                TrackRowItem(
-                                    track = track,
-                                    isCurrent = track.id == currentTrackId,
-                                    sharedKey = likedKey,
-                                    onPlay = { onPlayTrack(track, likedTracks, likedKey) },
-                                    onToggleLike = { onToggleLike(track) },
-                                    onPlayNext = { onPlayNext(track) },
-                                    onAddToQueue = { onAddToQueue(track) },
-                                    onDownload = { onDownload(track) },
-                                    onEditTags = { editingTrack = track },
-                                    onHide = { onHideTrack(track) },
-                                    onAddToPlaylist = { playlistPickerTrack = track },
-                                    onStartRadio = { onStartRadio(track) },
-                                    onChangeArtwork = {
-                                        artworkPickerTrack = track
-                                        artworkPhotoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
-                                    onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
-                                    onOpenAlbum = { openAlbumForTrack(track) },
-                                    onOpenArtist = { openArtistForTrack(track) },
-                                    onOpenFolder = { openFolderForTrack(track) }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 140.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (filteredLikedFavoriteTracks.isNotEmpty()) {
+                            item(key = "liked_shuffle_all") {
+                                ShuffleAllTabBanner(
+                                    trackCount = filteredLikedFavoriteTracks.size,
+                                    label = shuffleLabel,
+                                    testTag = "liked_shuffle_all_btn",
+                                    onClick = { onShuffleTracks(filteredLikedFavoriteTracks) },
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
+                            }
+                        } else {
+                            item(key = "liked_empty_state") {
+                                val emptyMessage = when (likedFavoriteFilter) {
+                                    LikedFavoriteFilter.BOTH -> stringResource(R.string.liked_fav_empty_both)
+                                    LikedFavoriteFilter.LIKED -> stringResource(R.string.liked_fav_empty_liked)
+                                    LikedFavoriteFilter.FAVORITE -> stringResource(R.string.liked_fav_empty_favorite)
+                                }
+                                Text(
+                                    text = emptyMessage,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp)
+                                )
+                            }
+                        }
+                        items(filteredLikedFavoriteTracks, key = { it.id }, contentType = { "liked_track_row" }) { track ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Column {
+                                    IconButton(
+                                        onClick = { onMoveLiked(track.id, true) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Filled.ArrowUpward, contentDescription = "Move liked track up", modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveLiked(track.id, false) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Filled.ArrowDownward, contentDescription = "Move liked track down", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val likedKey = "lib_liked_${track.id}"
+                                    TrackRowItem(
+                                        track = track,
+                                        isCurrent = track.id == currentTrackId,
+                                        sharedKey = likedKey,
+                                        onPlay = { onPlayTrack(track, filteredLikedFavoriteTracks, likedKey) },
+                                        onToggleLike = { onToggleLike(track) },
+                                        onPlayNext = { onPlayNext(track) },
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onDownload = { onDownload(track) },
+                                        onEditTags = { editingTrack = track },
+                                        onHide = { onHideTrack(track) },
+                                        onAddToPlaylist = { playlistPickerTrack = track },
+                                        onStartRadio = { onStartRadio(track) },
+                                        onChangeArtwork = {
+                                            artworkPickerTrack = track
+                                            artworkPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        onRemoveFromLibrary = { removeLibraryConfirmTrack = track },
+                                        onDeleteFromDevice = { deleteDeviceConfirmTrack = track },
+                                        onOpenAlbum = { openAlbumForTrack(track) },
+                                        onOpenArtist = { openArtistForTrack(track) },
+                                        onOpenFolder = { openFolderForTrack(track) }
+                                    )
+                                }
                             }
                         }
                     }
