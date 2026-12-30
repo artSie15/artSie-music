@@ -199,13 +199,11 @@ class PlaybackManager(
 
     private fun isTrackArtTrackOnly(track: Track?): Boolean {
         if (track == null) return false
-        if (track.id in artTrackOnlyVideoIds) return true
-        return if (streamingIsArtTrackOnlyPeek?.invoke(track) == true) {
-            artTrackOnlyVideoIds.add(track.id)
-            true
-        } else {
-            false
+        val peek = streamingIsArtTrackOnlyPeek
+        if (peek != null) {
+            return peek(track)
         }
+        return track.id in artTrackOnlyVideoIds
     }
     var onStreamPlaybackError: ((Track) -> Unit)? = null
     var onStreamPlaybackSuccess: ((Track) -> Unit)? = null
@@ -541,6 +539,7 @@ class PlaybackManager(
                 val current = _uiState.value.currentTrack ?: return
                 if (!YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(videoSize.width, videoSize.height)) {
                     if (_uiState.value.isVideoModeActive || current.hasDirectVideoContainer) {
+                        artTrackOnlyVideoIds.remove(current.id)
                         onTrackVideoAvailabilityDetected?.invoke(current, true)
                     }
                     return
@@ -1026,7 +1025,9 @@ class PlaybackManager(
                     val activeCtrl = ctrl!!
                     val liveVideoActive = _uiState.value.isVideoModeActive &&
                         initialCurrent != null &&
-                        initialCurrent.canPlayVideoMode
+                        initialCurrent.canPlayVideoMode &&
+                        !_uiState.value.isCurrentTrackArtTrackOnly &&
+                        !isTrackArtTrackOnly(initialCurrent)
                     val liveVideoUri = _uiState.value.activeVideoUri ?: initialVideoUri
                     val useInitialVideo = liveVideoActive &&
                         (initialCurrent!!.hasDirectVideoContainer || liveVideoUri != null)
@@ -1050,7 +1051,10 @@ class PlaybackManager(
 
                 val current = workingQueue.getOrNull(startIndex)
                 if (current != null) {
-                    val liveVideoActive = _uiState.value.isVideoModeActive && current.canPlayVideoMode
+                    val liveVideoActive = _uiState.value.isVideoModeActive &&
+                        current.canPlayVideoMode &&
+                        !_uiState.value.isCurrentTrackArtTrackOnly &&
+                        !isTrackArtTrackOnly(current)
                     val liveVideoUri = _uiState.value.activeVideoUri ?: initialVideoUri
                     if (liveVideoActive && !current.hasDirectVideoContainer && liveVideoUri == null) {
                         resolveAndSwitchToVideo(
@@ -1878,6 +1882,20 @@ class PlaybackManager(
         preferredHeightPx: Int = 0,
         silentFallback: Boolean = false
     ) {
+        if (isTrackArtTrackOnly(track)) {
+            _uiState.value = _uiState.value.copy(
+                isVideoModeActive = false,
+                isLoadingVideo = false,
+                activeVideoUri = null,
+                availableVideoQualities = emptyList(),
+                isLoadingVideoQualities = false,
+                activeVideoHeightPx = 0,
+                activeVideoQualityLabel = null,
+                isCurrentTrackArtTrackOnly = true,
+                playbackError = if (silentFallback) null else "Album cover only — no music video available."
+            )
+            return
+        }
         val hasResolver = streamingVideoByHeightResolver != null || streamingVideoResolver != null
         if (!hasResolver) {
             _uiState.value = _uiState.value.copy(

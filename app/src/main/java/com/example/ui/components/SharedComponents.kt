@@ -148,17 +148,15 @@ val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> 
 val LocalTrackVideoAvailability = compositionLocalOf<Map<String, Boolean>> { emptyMap() }
 
 fun resolveTrackVideoAvailable(track: Track, availabilityMap: Map<String, Boolean>): Boolean {
-    if (track.hasDirectVideoContainer || track.hasDirectPlayableVideoUrl) return true
     val vid = when {
         track.uri.startsWith("ytm://play/") -> track.uri.removePrefix("ytm://play/")
         track.id.startsWith("ytm_") -> track.id.removePrefix("ytm_")
         track.uri.contains("/streams/") -> track.uri.substringAfterLast("/streams/")
         else -> null
     }?.trim()?.takeIf { it.isNotBlank() }
-    if (vid != null) {
-        availabilityMap[vid]?.let { return it }
-    }
-    return false
+    val key = vid ?: track.id
+    availabilityMap[key]?.let { return it }
+    return track.hasDirectVideoContainer || track.hasDirectPlayableVideoUrl
 }
 
 fun resolveItemVideoAvailable(item: HomeShelfItem, availabilityMap: Map<String, Boolean>): Boolean {
@@ -446,6 +444,49 @@ fun QualityBadgePill(
 }
 
 @Composable
+fun MediaTypeEmojiBadge(
+    videoAvailable: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onArtwork: Boolean = false,
+    tag: String = if (videoAvailable) "media_badge_video" else "media_badge_audio"
+) {
+    val emoji = if (videoAvailable) "🎬" else "🎶"
+    val cdText = stringResource(
+        if (videoAvailable) R.string.cd_source_video_available else R.string.cd_source_audio_only
+    )
+    val emojiSize = if (compact) 12.sp else 14.sp
+    if (onArtwork) {
+        Surface(
+            color = Color.Black.copy(alpha = 0.56f),
+            shape = RoundedCornerShape(if (compact) 5.dp else 6.dp),
+            modifier = modifier
+                .semantics { contentDescription = cdText }
+                .testTag(tag)
+        ) {
+            Text(
+                text = emoji,
+                fontSize = emojiSize,
+                lineHeight = emojiSize,
+                modifier = Modifier.padding(
+                    horizontal = if (compact) 3.dp else 4.dp,
+                    vertical = if (compact) 1.5.dp else 2.dp
+                )
+            )
+        }
+    } else {
+        Text(
+            text = emoji,
+            fontSize = emojiSize,
+            lineHeight = emojiSize,
+            modifier = modifier
+                .semantics { contentDescription = cdText }
+                .testTag(tag)
+        )
+    }
+}
+
+@Composable
 fun OnlineSourceBadge(
     badge: String,
     modifier: Modifier = Modifier,
@@ -455,40 +496,13 @@ fun OnlineSourceBadge(
 ) {
     val label = badge.uppercase()
     if (label == "Y") {
-        val hasVideo = videoAvailable == true
-        val emoji = if (hasVideo) "🎬" else "🎶"
-        val cdText = stringResource(
-            if (hasVideo) R.string.cd_source_video_available else R.string.cd_source_audio_only
+        MediaTypeEmojiBadge(
+            videoAvailable = videoAvailable == true,
+            modifier = modifier,
+            compact = compact,
+            onArtwork = onArtwork,
+            tag = "source_badge_y"
         )
-        val emojiSize = if (compact) 12.sp else 14.sp
-        if (onArtwork) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.56f),
-                shape = RoundedCornerShape(if (compact) 5.dp else 6.dp),
-                modifier = modifier
-                    .semantics { contentDescription = cdText }
-                    .testTag("source_badge_y")
-            ) {
-                Text(
-                    text = emoji,
-                    fontSize = emojiSize,
-                    lineHeight = emojiSize,
-                    modifier = Modifier.padding(
-                        horizontal = if (compact) 3.dp else 4.dp,
-                        vertical = if (compact) 1.5.dp else 2.dp
-                    )
-                )
-            }
-        } else {
-            Text(
-                text = emoji,
-                fontSize = emojiSize,
-                lineHeight = emojiSize,
-                modifier = modifier
-                    .semantics { contentDescription = cdText }
-                    .testTag("source_badge_y")
-            )
-        }
         return
     }
     val bgColor = when (label) {
@@ -618,14 +632,19 @@ fun TrackRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    track.onlineSourceBadge?.let { badge ->
-                        val videoAvailable = if (badge.equals("Y", ignoreCase = true)) {
+                    val sourceBadge = track.onlineSourceBadge
+                    if (sourceBadge == null) {
+                        MediaTypeEmojiBadge(
+                            videoAvailable = resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
+                        )
+                    } else {
+                        val videoAvailable = if (sourceBadge.equals("Y", ignoreCase = true)) {
                             resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
                         } else {
                             null
                         }
                         OnlineSourceBadge(
-                            badge = badge,
+                            badge = sourceBadge,
                             videoAvailable = videoAvailable
                         )
                     }

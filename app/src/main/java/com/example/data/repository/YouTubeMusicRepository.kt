@@ -119,9 +119,11 @@ class YouTubeMusicRepository(
         }
     }
 
+    private fun availabilityKey(track: Track): String = extractVideoId(track) ?: track.id
+
     fun recordTrackVideoAvailability(track: Track, available: Boolean) {
-        val vid = extractVideoId(track) ?: return
-        recordVideoAvailability(vid, available, authoritative = true)
+        val key = availabilityKey(track)
+        recordVideoAvailability(key, available, authoritative = true)
     }
 
     private fun seedVideoAvailabilityFromItems(items: List<HomeShelfItem>) {
@@ -1246,17 +1248,31 @@ class YouTubeMusicRepository(
     }
 
     /**
-     * Returns true when a track's resolved video stream (after already searching for a real
-     * widescreen official music video alternate) is still a 1:1 square static Art Track.
+     * Returns true when a track is known to be an Art Track / static square video (either from a
+     * resolved square stream, explicit playback detection, or metadata such as MUSIC_VIDEO_TYPE_ATV,
+     * Topic channel, or square cover art thumbnail) with no real widescreen or offline video.
      */
     fun isArtTrackOnlyVideo(track: Track): Boolean {
-        val vid = extractVideoId(track) ?: return false
+        val vid = extractVideoId(track)
+        if (vid == null) {
+            return if (track.hasDirectVideoContainer) {
+                authoritativeVideoAvailability[track.id] == false
+            } else {
+                false
+            }
+        }
+        if (track.hasDirectVideoContainer || findOfflineLocalVideoUri(vid) != null) return false
         ensureVideoCacheLoaded()
-        val cached = videoStreamCache[vid] ?: return false
-        return com.example.data.remote.YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(
-            cached.widthPx,
-            cached.heightPx
-        )
+        val cached = videoStreamCache[vid]
+        if (cached != null && cached.widthPx > 0 && cached.heightPx > 0) {
+            return com.example.data.remote.YouTubeVideoSearchHelper.isLikelySquareArtTrackVideo(
+                cached.widthPx,
+                cached.heightPx
+            )
+        }
+        authoritativeVideoAvailability[vid]?.let { return !it }
+        videoAvailabilityMap[vid]?.let { return !it }
+        return false
     }
 
     suspend fun resolveVideoTrackForPlaybackResult(

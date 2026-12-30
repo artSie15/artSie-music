@@ -534,14 +534,20 @@ fun LiquidGlassMiniPlayer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            track.onlineSourceBadge?.let { badge ->
-                                val videoAvailable = if (badge.equals("Y", ignoreCase = true)) {
+                            val sourceBadge = track.onlineSourceBadge
+                            if (sourceBadge == null) {
+                                MediaTypeEmojiBadge(
+                                    videoAvailable = resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current),
+                                    compact = true
+                                )
+                            } else {
+                                val videoAvailable = if (sourceBadge.equals("Y", ignoreCase = true)) {
                                     resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
                                 } else {
                                     null
                                 }
                                 OnlineSourceBadge(
-                                    badge = badge,
+                                    badge = sourceBadge,
                                     compact = true,
                                     videoAvailable = videoAvailable
                                 )

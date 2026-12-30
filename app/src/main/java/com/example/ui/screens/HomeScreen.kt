@@ -123,6 +123,7 @@ import com.example.data.model.Track
 import com.example.data.model.UserPreferences
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.LocalTrackVideoAvailability
+import com.example.ui.components.MediaTypeEmojiBadge
 import com.example.ui.components.OnlineSourceBadge
 import com.example.ui.components.QualityBadgePill
 import com.example.ui.components.ShimmerTrackSkeleton
@@ -1076,14 +1077,20 @@ private fun RecentPlayedSquareCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    track.onlineSourceBadge?.let { badge ->
-                        val videoAvailable = if (badge.equals("Y", ignoreCase = true)) {
+                    val sourceBadge = track.onlineSourceBadge
+                    if (sourceBadge == null) {
+                        MediaTypeEmojiBadge(
+                            videoAvailable = resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current),
+                            onArtwork = true
+                        )
+                    } else {
+                        val videoAvailable = if (sourceBadge.equals("Y", ignoreCase = true)) {
                             resolveTrackVideoAvailable(track, LocalTrackVideoAvailability.current)
                         } else {
                             null
                         }
                         OnlineSourceBadge(
-                            badge = badge,
+                            badge = sourceBadge,
                             videoAvailable = videoAvailable,
                             onArtwork = true
                         )
