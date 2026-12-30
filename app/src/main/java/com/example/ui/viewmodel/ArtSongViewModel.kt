@@ -74,11 +74,8 @@ import java.io.File
 
 enum class LibraryTab(val label: String) {
     TRACKS("Tracks"),
-    VIDEOS("Videos"),
-    ALBUM_ARTISTS("Album Artists"),
-    FOLDERS("Folders"),
-    PLAYLISTS("Playlists"),
     LIKED("Liked & Favorite"),
+    ALBUM_ARTISTS("Album Artists"),
     DOWNLOADS("Downloads"),
     HIDDEN("Hidden")
 }
@@ -1894,6 +1891,28 @@ class ArtSongViewModel(application: Application) : AndroidViewModel(application)
             list[idx] = list[swapIdx]
             list[swapIdx] = temp
             list.forEachIndexed { i, t ->
+                trackDao.setLiked(t.id, true, i + 1)
+            }
+        }
+    }
+
+    fun reorderLikedTracks(orderedSubsetIds: List<String>) {
+        if (orderedSubsetIds.size < 2) return
+        viewModelScope.launch {
+            val current = likedTracks.value
+            if (current.size < 2) return@launch
+            val subsetSet = orderedSubsetIds.toSet()
+            val reorderedSubset = orderedSubsetIds.mapNotNull { id -> current.firstOrNull { it.id == id } }
+            if (reorderedSubset.size != orderedSubsetIds.size) return@launch
+            var subsetCursor = 0
+            val merged = current.map { track ->
+                if (track.id in subsetSet && subsetCursor < reorderedSubset.size) {
+                    reorderedSubset[subsetCursor++]
+                } else {
+                    track
+                }
+            }
+            merged.forEachIndexed { i, t ->
                 trackDao.setLiked(t.id, true, i + 1)
             }
         }

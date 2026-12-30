@@ -543,4 +543,21 @@
     <string name="liked_fav_empty_both">No liked or favorite songs yet. Tap 👍 on online songs or ♥ on local tracks.</string>
     <string name="liked_fav_empty_liked">No liked online songs yet. Tap 👍 on any online track to save it here.</string>
     <string name="liked_fav_empty_favorite">No favorite local tracks yet. Tap ♥ on any offline track to save it here.</string>
+    <string name="tracks_filter_both">Both</string>
+    <string name="tracks_filter_video">Video</string>
+    <string name="tracks_filter_hires">Hi-Res Only</string>
+    <string name="tracks_shuffle_all">Shuffle All</string>
+    <string name="tracks_sort_label">Sort</string>
+    <string name="tracks_sort_title_asc">Title (A–Z)</string>
+    <string name="tracks_sort_title_desc">Title (Z–A)</string>
+    <string name="tracks_sort_artist_asc">Artist (A–Z)</string>
+    <string name="tracks_sort_album_asc">Album (A–Z)</string>
+    <string name="tracks_sort_recent">Recently Added</string>
+    <string name="tracks_sort_duration">Duration (Longest)</string>
+    <string name="tracks_sort_quality">Quality (Hi-Res First)</string>
+    <string name="tracks_empty_hires">No hi-res tracks found.</string>
+    <string name="tracks_empty_both">No audio or video tracks yet.</string>
+    <string name="artists_subtab_playlists">Playlists</string>
+    <string name="artists_subtab_folders">Folders</string>
+    <string name="cd_drag_reorder_track">Drag to reorder %1$s</string>
 </resources>

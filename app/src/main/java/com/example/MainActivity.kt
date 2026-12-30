@@ -1150,6 +1150,7 @@ fun ArtSongRootApp(
                                                 onShuffleTracks = vm::shuffleAll,
                                                 onToggleLike = vm::toggleLike,
                                                 onMoveLiked = vm::moveLikedTrack,
+                                                onReorderLikedTracks = vm::reorderLikedTracks,
                                                 onPlayNext = vm::enqueueNext,
                                                 onAddToQueue = vm::enqueueLater,
                                                 onDownload = { t -> vm.downloadTrack(t) },

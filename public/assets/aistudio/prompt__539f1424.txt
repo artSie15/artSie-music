@@ -1,0 +1,4 @@
+add "both" tab inside the Tracks tab, then move the video tab inside the Tracks tab in replacement of select button, the Hi-Res Only button when not active use card bg color not bored line and accept color if active, then move the shuffle all button at the right side of hi-res button, then add sort button at the right side, so it will look like this both/video/hi-res/shuffle all/sort button.
+replace the arrow up/down inside the liked & favorite tab with the = button and it is able to drag & drop to change the tracks lineup, the move the shuffle all button at the right side of favorite button.
+move the liked & favorite tab next to tracks tab.
+move the Playlists/Folders tab inside the Album Artists tab, so it will look like this Playlists/Folders/Shuffle all.

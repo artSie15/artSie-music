@@ -319,8 +319,8 @@ fun computeWordSweepProgress(word: LyricWord, effectivePosMs: Long): Float {
 
 /**
  * Returns 0..1 indicating how strongly a Poster hero word should expand in layout:
- * 0f before highlight, smoothly ramps up to 1f as the word highlights, holds while active,
- * and smoothly settles back to 0f shortly after the word finishes.
+ * 0f before highlight, smoothly ramps up to 1f as the word highlights, and stays at 1f
+ * until the lyric line disappears.
  */
 fun computeHeroHighlightFactor(
     word: LyricWord,
@@ -328,20 +328,12 @@ fun computeHeroHighlightFactor(
     reduceAnimation: Boolean = false
 ): Float {
     if (effectivePosMs < word.startMs) return 0f
-    if (reduceAnimation) {
-        return if (effectivePosMs <= word.endMs) 1f else 0f
-    }
+    if (reduceAnimation) return 1f
     val dur = (word.endMs - word.startMs).coerceAtLeast(1L)
-    if (effectivePosMs <= word.endMs) {
-        val p = ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-        val rampIn = (p / 0.22f).coerceIn(0f, 1f)
-        return RISE_ENTER_EASE.transform(rampIn)
-    }
-    val settleMs = 260f
-    val elapsedAfter = (effectivePosMs - word.endMs).toFloat()
-    if (elapsedAfter >= settleMs) return 0f
-    val outP = (elapsedAfter / settleMs).coerceIn(0f, 1f)
-    return (1f - RISE_EXIT_EASE.transform(outP)).coerceIn(0f, 1f)
+    if (effectivePosMs >= word.endMs) return 1f
+    val p = ((effectivePosMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val rampIn = (p / 0.22f).coerceIn(0f, 1f)
+    return RISE_ENTER_EASE.transform(rampIn)
 }
 
 data class InstrumentalBreakState(
