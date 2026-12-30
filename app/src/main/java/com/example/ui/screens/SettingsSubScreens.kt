@@ -299,7 +299,7 @@ internal fun ContentPreferencesCategoryScreen(
             SettingsGroupedCard {
                 SettingsToggleRow(
                     title = "Prefer Music-Only Mode",
-                    subtitle = "Audio-first playback for local video files (online video disabled)",
+                    subtitle = "Audio-first playback for local and online video",
                     checked = prefs.preferMusicOnly,
                     onCheckedChange = { v -> onUpdatePrefs { it.copy(preferMusicOnly = v) } },
                     testTag = "settings_prefer_music_only_switch"

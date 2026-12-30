@@ -153,18 +153,23 @@ data class Track(
         }
 
     /**
-     * True when the Now Playing audio/video switch should be offered for this track:
-     * local/offline video containers, online YouTube Music tracks, or tracks with a direct playable video URL.
+     * True when this track points to a local/offline video container file on device storage.
      */
-    val canPlayVideoMode: Boolean
+    val isLocalVideoFile: Boolean
         get() {
             val cleanUri = uri.substringBefore('?').substringBefore('#').lowercase()
             val isLocalUri = cleanUri.startsWith("file://") ||
                 cleanUri.startsWith("content://") ||
                 cleanUri.startsWith("/")
-            val hasLocalVideo = isLocalUri && !isUnresolvedRemoteUri && hasDirectVideoContainer
-            return hasLocalVideo || isYouTubeMusicTrack || hasDirectPlayableVideoUrl
+            return isLocalUri && !isUnresolvedRemoteUri && hasDirectVideoContainer
         }
+
+    /**
+     * True when the Now Playing audio/video switch should be offered for this track:
+     * local/offline video containers, online YouTube Music tracks, or tracks with a direct playable video URL.
+     */
+    val canPlayVideoMode: Boolean
+        get() = isLocalVideoFile || isYouTubeMusicTrack || hasDirectPlayableVideoUrl
 
     /**
      * Token-free, stable logical URI safe to store in recent plays, Room, and download records.

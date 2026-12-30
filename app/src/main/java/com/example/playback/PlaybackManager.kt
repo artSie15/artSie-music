@@ -205,6 +205,12 @@ class PlaybackManager(
         }
         return track.id in artTrackOnlyVideoIds
     }
+
+    private fun shouldAutoStartVideo(track: Track?, artTrackOnly: Boolean, activePrefs: UserPreferences = prefs): Boolean =
+        track != null &&
+            track.canPlayVideoMode &&
+            !artTrackOnly &&
+            !activePrefs.preferMusicOnly
     var onStreamPlaybackError: ((Track) -> Unit)? = null
     var onStreamPlaybackSuccess: ((Track) -> Unit)? = null
     var onVideoStreamPlaybackError: ((Track, String?) -> Unit)? = null
@@ -434,7 +440,7 @@ class PlaybackManager(
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
                             (!expectedVideoUri.isNullOrBlank() && transitioningUri == expectedVideoUri)
                         )
-                val autoStartVideo = !sameTrack && current != null && current.canPlayVideoMode && !artTrackOnly
+                val autoStartVideo = !sameTrack && shouldAutoStartVideo(current, artTrackOnly)
                 val keepVideoForNext = isSwappingSameTrackToVideo || autoStartVideo
                 val nextActiveVideoUri = when {
                     !keepVideoForNext || current == null -> null
@@ -959,7 +965,7 @@ class PlaybackManager(
         initialCurrent?.let { extractVideoId(it) }?.let { onCancelPrewarmForVideo?.invoke(it) }
         val needsRemoteStart = isRemoteTrack(initialCurrent)
         val artTrackOnly = isTrackArtTrackOnly(initialCurrent)
-        val startInVideoMode = initialCurrent != null && initialCurrent.canPlayVideoMode && !artTrackOnly
+        val startInVideoMode = shouldAutoStartVideo(initialCurrent, artTrackOnly)
         val initialVideoUri = when {
             !startInVideoMode || initialCurrent == null -> null
             initialCurrent.hasDirectVideoContainer -> initialCurrent.uri
